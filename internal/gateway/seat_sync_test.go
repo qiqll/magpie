@@ -3,6 +3,7 @@ package gateway
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/yetone/magpie/internal/access"
@@ -114,5 +115,35 @@ func TestAgentAccountsDontHoldUsersBound(t *testing.T) {
 	}
 	if held(true) {
 		t.Fatal("bound by user: the agent's request is held to its key")
+	}
+}
+
+// Bound by user, a routing group's classifier isn't held to magpie's own
+// requests' accounts (OwnAgent) either: those may be on none of the
+// user's seats, and every classifier ask would find nothing to go on.
+func TestClassifierNotHeldToOwnAgentBoundByUser(t *testing.T) {
+	got, _ := agentRelay(t)
+	if err := provider.SetAgentAccount("relay", OwnAgent, provider.KeyID("sk-B")); err != nil {
+		t.Fatal(err)
+	}
+	ask := func(s *Server) []string {
+		noRests()
+		r := httptest.NewRequest("POST", "/v1/messages", nil)
+		r.Header.Set(UserHeader, "alice")
+		ctx := s.forUser(heldCtx(t, "codex"), r)
+		s.askWaited(ctx, ctx)(access.Identity{}, "relay/m", []string{"code", "chat"}, before{}, false, "hi")
+		return relayKeys(got())
+	}
+	if keys := ask(New()); len(keys) == 0 || slices.ContainsFunc(keys, func(k string) bool { return k != "sk-B" }) {
+		t.Fatalf("unbound: the classifier went on %v, want sk-B", keys)
+	}
+	// the provider's other keys are taken again, as a turn spreads: one
+	// of a few asks off sk-B is enough
+	var seen []string
+	for range 4 {
+		seen = append(seen, ask(byUser(New()))...)
+	}
+	if !slices.ContainsFunc(seen, func(k string) bool { return k != "sk-B" }) {
+		t.Fatalf("bound by user: the classifier is held to magpie's own requests' key, went on %v", seen)
 	}
 }

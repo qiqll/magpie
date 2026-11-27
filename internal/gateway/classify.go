@@ -654,9 +654,15 @@ func (s *Server) askWaited(ctx, asking context.Context) classifier {
 	// for it (accountHolds): only the accounts, not the key's models, as
 	// the classifier is the group's pick, not the caller's. They are
 	// magpie's own requests: with those set to some accounts (OwnAgent),
-	// those hold them in place of the agent's
+	// those hold them in place of the agent's. Bound by user, they don't:
+	// a user's own accounts do (ownHeldUnbound), or the decision model
+	// would be held to accounts none of the user's seats are on
 	caller := access.Caller(ctx)
 	own := provider.AgentAccounts(OwnAgent)
+	if len(own) > 0 && s.bind.byUser() {
+		agentHoldIgnored(OwnAgent)
+		own = nil
+	}
 	if len(own) > 0 {
 		caller = beforeAgent(ctx)
 	}

@@ -1971,6 +1971,10 @@ func forHost(choice string) string {
 	switch c := strings.TrimSpace(choice); c {
 	case "", "direct":
 		return c
+	case netproxy.IPTakenBack:
+		// an area's IP taken back: nowhere, as plainly as a gone saved
+		// proxy, not a path on a port Bun may read otherwise
+		return netproxy.DeadProxy
 	default:
 		// an area's proxy, at the address checked public (netproxy's
 		// publiconly.go)

@@ -104,8 +104,9 @@ func claudeAccountProxy(user string) string {
 		return ""
 	}
 	u, err := netproxy.Parse(v)
-	if err != nil && settings.IsProxyRef(v) {
-		// a saved proxy that is gone: sessions fail, they don't leave direct
+	if err != nil && (settings.IsProxyRef(v) || v == netproxy.IPTakenBack) {
+		// a saved proxy that is gone, or an area's IP taken back: sessions
+		// fail, they don't leave direct
 		return netproxy.DeadProxy
 	}
 	if err != nil || u.Host == "" {

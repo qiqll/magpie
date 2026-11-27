@@ -281,4 +281,12 @@ func TestClaudeAccountSavedProxy(t *testing.T) {
 	if v := claudeEnvOf(t, settingsPath, "HTTPS_PROXY"); v != netproxy.DeadProxy {
 		t.Fatalf("with the saved proxy gone HTTPS_PROXY = %q, want a proxy that goes nowhere", v)
 	}
+	// an area's IP taken back (SweepAreaProxies): nowhere too, never the
+	// user's own env, the system's or direct
+	if err := Save(Provider{ID: "claude", AccountProxies: map[string]string{"b@example.com": netproxy.IPTakenBack}}); err != nil {
+		t.Fatal(err)
+	}
+	if v := claudeEnvOf(t, settingsPath, "HTTPS_PROXY"); v != netproxy.DeadProxy {
+		t.Fatalf("with the area's IP taken back HTTPS_PROXY = %q, want a proxy that goes nowhere", v)
+	}
 }
