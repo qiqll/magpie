@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/gateway"
 )
@@ -53,6 +54,13 @@ import (
 // magpie writes both files, so an older ZCode sees its models too. A model
 // the user set by hand in ZCode (a manual rule) keeps what they set.
 //
+// A running ZCode needs no restart for magpie's changes: from 3.14 to 4.0.0
+// it reads provider_config.json again every second (its
+// NodePersonalProviderConfigRepository polls it, pollingIntervalMs 1000)
+// and its picker follows (ProviderConfigService's "personal:poll-changed"),
+// and config.json is only imported from when provider_config.json isn't
+// there yet. So ZCode has no notice and no Restart (bitssly on X).
+//
 // magpie's gateway answers all three of ZCode's API formats at the same
 // address (/v1/messages, /chat/completions, /responses), so the format the
 // user picked in ZCode's provider settings is theirs: a sync keeps it in both
@@ -80,12 +88,6 @@ func zcode(home string) *Agent {
 		Dir: dir, Path: path,
 		// its picker lists the models picked for it, in both files (#1508)
 		ListsModels: true,
-		Notice: func() string {
-			if Running(`ZCode\.app/`, `(^|/)ZCode( |$)`) {
-				return noticeZcode.String()
-			}
-			return ""
-		},
 		Sync: func() error {
 			if !wired() {
 				return nil
@@ -132,15 +134,13 @@ func zcode(home string) *Agent {
 func zcodeProviderJSON(path string, keep bool) any {
 	was, own := zcodeDefaultLevels(path), zcodeLevelOptions(path)
 	ms := map[string]any{}
+	format := zcodeFormat(filepath.Dir(path))
 	for _, m := range sharedModels("zcode") {
 		window := m.Context
 		if window == 0 {
-			window = 200000
+			window = unknownWindow(200000)
 		}
-		in := []string{"text"}
-		if m.Images {
-			in = append(in, "image")
-		}
+		in := zcodeInputs(m, format)
 		limit := map[string]any{"context": window}
 		// without it ZCode caps every reply at 32000 tokens
 		if out := outputOr(m, zcodeOutput(maxTokens(m))); out > 0 {
@@ -155,6 +155,7 @@ func zcodeProviderJSON(path string, keep bool) any {
 		}
 		ms[m.ID] = e
 	}
+	zcodeOutputsKept(path, ms)
 	on := true
 	if v, ok := edit.GetJSON(path, "provider."+magpieID+".enabled"); ok && v == "false" {
 		on = false
@@ -163,8 +164,64 @@ func zcodeProviderJSON(path string, keep bool) any {
 	if keep {
 		base, token = zcodeKept(filepath.Dir(path))
 	}
-	return map[string]any{"name": "magpie", "kind": zcodeKinds[zcodeFormat(filepath.Dir(path))], "enabled": on, "source": "custom",
+	return map[string]any{"name": "magpie", "kind": zcodeKinds[format], "enabled": on, "source": "custom",
 		"options": map[string]any{"apiKey": token, "baseURL": base}, "models": ms}
+}
+
+// zcodeInputs are the kinds ZCode is told model m takes on format: text,
+// an image when it takes one, and a video when its source lists one and
+// format is Messages or Chat. ZCode attaches a video only to a model whose
+// rule says supportsVideo (its own built-in rules say it per model), and
+// sends it as a Messages video block or a Chat video_url, both of which the
+// gateway carries on (video_input.go); on Responses ZCode refuses a video
+// before asking. A PDF is not offered: a translated request still loses one
+// (#5452). Flandern1211 on X, #5098.
+func zcodeInputs(m catalog.Model, format string) []string {
+	in := []string{"text"}
+	if m.Images {
+		in = append(in, "image")
+	}
+	if (format == "anthropic-messages" || format == "openai-chat-completions") && slices.Contains(m.InputModalities, "video") {
+		in = append(in, "video")
+	}
+	return in
+}
+
+// zcodeOutputsKept keeps a limit.output the user typed into one of
+// magpie's models in config.json at path, in ms, the models magpie writes
+// (outputsKept).
+func zcodeOutputsKept(path string, ms map[string]any) {
+	want := map[string]int{}
+	for id, e := range ms {
+		m, _ := e.(map[string]any)
+		l, _ := m["limit"].(map[string]any)
+		if n := numberOf(l["output"]); n > 0 {
+			want[id] = n
+		}
+	}
+	if len(want) == 0 {
+		return
+	}
+	have := map[string]int{}
+	if raw, ok := edit.GetJSON(path, "provider."+magpieID+".models"); ok {
+		var cur map[string]struct {
+			Limit struct {
+				Output int `json:"output"`
+			} `json:"limit"`
+		}
+		if json.Unmarshal([]byte(raw), &cur) == nil {
+			for id, c := range cur {
+				have[id] = c.Limit.Output
+			}
+		}
+	}
+	kept := outputsKept(path, want, have)
+	for id, e := range ms {
+		m, _ := e.(map[string]any)
+		if l, _ := m["limit"].(map[string]any); l != nil && kept[id] > 0 {
+			l["output"] = kept[id]
+		}
+	}
 }
 
 // zcodeDefaultLevels is the default level each of magpie's models has in
@@ -533,6 +590,21 @@ func zcodeRules(path string, on, keep bool) error {
 		format := zcodeFormat(filepath.Dir(path))
 		searched, known := zcodeSearched()
 		var ids []string
+		// a maxOutputTokens typed into a model's rule in ZCode's settings
+		// stays; magpie's is put where the user set none (outputsKept)
+		wantOut, haveOut := map[string]int{}, map[string]int{}
+		for _, m := range sharedModels("zcode") {
+			if n := outputOr(m, zcodeOutput(maxTokens(m))); n > 0 && !byHand[m.ID] {
+				wantOut[m.ID] = n
+			}
+			if r := ours[m.ID]; r != nil {
+				c, _ := r["config"].(map[string]any)
+				s, _ := c["optionSpecs"].(map[string]any)
+				o, _ := s["maxOutputTokens"].(map[string]any)
+				haveOut[m.ID] = numberOf(o["max"])
+			}
+		}
+		keptOut := outputsKept(path, wantOut, haveOut)
 		for _, m := range sharedModels("zcode") {
 			ids = append(ids, m.ID)
 			if byHand[m.ID] {
@@ -541,7 +613,11 @@ func zcodeRules(path string, on, keep bool) error {
 				delete(searched, m.ID)
 				continue
 			}
-			props := map[string]any{"inputFormat": map[string]any{"supportsImage": m.Images}}
+			inputFormat := map[string]any{"supportsImage": m.Images}
+			if slices.Contains(zcodeInputs(m, format), "video") {
+				inputFormat["supportsVideo"] = true
+			}
+			props := map[string]any{"inputFormat": inputFormat}
 			if m.Context > 0 {
 				props["contextWindow"] = m.Context
 			}
@@ -552,7 +628,7 @@ func zcodeRules(path string, on, keep bool) error {
 			// ZCode's own rules give a model it doesn't know 32000 tokens
 			// out and thinking only on or off
 			specs := map[string]any{}
-			if out := outputOr(m, zcodeOutput(maxTokens(m))); out > 0 {
+			if out := keptOut[m.ID]; out > 0 {
 				specs["maxOutputTokens"] = map[string]any{"max": out}
 			}
 			if levels := zcodeLevels(m.Efforts); levels != nil {
@@ -727,8 +803,3 @@ func zcodeNonNil(l []any) []any {
 	}
 	return l
 }
-
-// what zcode says after a change (notice.go)
-var (
-	noticeZcode = newNotice("ZCode reads its providers at start-up — restart ZCode to see magpie's models in its picker.")
-)

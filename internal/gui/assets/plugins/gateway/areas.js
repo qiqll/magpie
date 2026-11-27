@@ -3,7 +3,7 @@
 // subscriptions its admin may add, gives it accounts magpie has already
 // or takes them back, and copies or rotates its admin key. The console's
 // key, which reads every area and makes them, and the admin allow list,
-// the addresses the console may reach /v1/magpie/admin from, are here
+// the addresses the console may reach /v1/magpie/area-admin from, are here
 // too. What an area's admin does is the gateway's admin routes', from
 // magpie-console; nothing here routes a request.
 //

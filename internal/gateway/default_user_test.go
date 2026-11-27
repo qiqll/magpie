@@ -82,11 +82,11 @@ func TestNoUserAuthHoldHoldsItsCaller(t *testing.T) {
 	until := now.Add(time.Duration(settings.DefaultAuthHoldHours) * time.Hour)
 	s := byUser(New())
 	sess := map[string]string{SessionHeader: "sess-1"}
-	heldAnswer(t, claudeAsk(s, sess), until, now)
+	heldAnswer(t, claudeHeldAsk(s, sess), until, now)
 	if hs, _ := AuthHolds(); len(hs) != 1 || hs[0].Kind != "session" || hs[0].Who != "sess-1" {
 		t.Fatalf("holds %+v", hs)
 	}
-	heldAnswer(t, claudeAsk(s, sess), until, now)
+	heldAnswer(t, claudeHeldAsk(s, sess), until, now)
 	if runs := runsOf(t, log); runs != "own" {
 		t.Fatalf("a held request without a user ran Claude Code: %q", runs)
 	}

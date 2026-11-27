@@ -28,6 +28,11 @@ func sandboxHome(t *testing.T) string {
 	t.Setenv("USERPROFILE", h)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(h, ".config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(h, ".cache"))
+	// the data and state folders too: testenv's are the whole binary's, and
+	// a test before this one that ran an agent's CLI (OpenCode's --version
+	// probe makes ~/.local/share/opencode) leaves its folders there (#6222)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(h, ".local", "share"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(h, ".local", "state"))
 	t.Setenv("PATH", "")
 	for _, v := range agentenv.Vars {
 		t.Setenv(v, "")

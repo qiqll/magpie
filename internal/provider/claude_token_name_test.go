@@ -12,7 +12,7 @@ func TestClaudeTokenNameNeverWritesOver(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	const tok = "sk-ant-oat01-first-token-aaaaaaaaaaaaaaaa"
-	user, err := ClaudeTokenUser(tok)
+	user, err := ClaudeSetupTokenUser(tok)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestClaudeTokenNameNeverWritesOver(t *testing.T) {
 	if _, _, err := AddClaudeSetupTokenThrough("sk-ant-oat01-other-token-bbbbbbbbbbbbbbbb", nil); err != nil {
 		t.Fatal(err)
 	}
-	other, _ := ClaudeTokenUser("sk-ant-oat01-other-token-bbbbbbbbbbbbbbbb")
+	other, _ := ClaudeSetupTokenUser("sk-ant-oat01-other-token-bbbbbbbbbbbbbbbb")
 	if other == user {
 		t.Fatal("two tokens, one name")
 	}

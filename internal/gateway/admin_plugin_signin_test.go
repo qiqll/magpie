@@ -87,7 +87,7 @@ func logsOf(t *testing.T) func() string {
 func waitSignIn(t *testing.T, do adminDo, key, id string) adminSignInState {
 	t.Helper()
 	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-		c, body := do("GET", AdminPath+"/signin/"+id, lanPeer, key, "")
+		c, body := do("GET", AreaAdminPath+"/signin/"+id, lanPeer, key, "")
 		var st adminSignInState
 		json.Unmarshal([]byte(body), &st)
 		if c != http.StatusOK || st.State != "waiting" {
@@ -105,7 +105,7 @@ func waitSignIn(t *testing.T, do adminDo, key, id string) adminSignInState {
 // offered is 400, and a way that no longer matches its index 409.
 func TestAdminPluginSignInOffered(t *testing.T) {
 	do, console, _, key, spec := pluginArea(t, wayPasteCode)
-	c, body := do("GET", AdminPath+"/options", lanPeer, key, "")
+	c, body := do("GET", AreaAdminPath+"/options", lanPeer, key, "")
 	var opts struct{ SignIns []adminSignInWay }
 	json.Unmarshal([]byte(body), &opts)
 	if c != http.StatusOK || len(opts.SignIns) != 1 {
@@ -117,41 +117,41 @@ func TestAdminPluginSignInOffered(t *testing.T) {
 		si.Methods[1].Method != 1 || si.Methods[1].Way != wayPasteCode || !si.Methods[1].Asks {
 		t.Fatal("fakeco offered:", body)
 	}
-	if c, body := do("GET", AdminPath+"/catalog", lanPeer, console, ""); c != http.StatusOK || !strings.Contains(body, `"agent":"fakeco"`) {
+	if c, body := do("GET", AreaAdminPath+"/catalog", lanPeer, console, ""); c != http.StatusOK || !strings.Contains(body, `"agent":"fakeco"`) {
 		t.Fatal("catalog:", c, body)
 	}
 
 	_, other := makeArea(t, do, console, "B")
 	for _, path := range []string{"/signin/plugin", "/signin/plugin/prompt"} {
-		if c, body := do("POST", AdminPath+path, lanPeer, other, `{"agent":"fakeco","method":0,"way":"api-key","key":"k-b"}`); c != http.StatusNotFound {
+		if c, body := do("POST", AreaAdminPath+path, lanPeer, other, `{"agent":"fakeco","method":0,"way":"api-key","key":"k-b"}`); c != http.StatusNotFound {
 			t.Fatal(path, "for an area not given fakeco:", c, body)
 		}
 	}
-	if c, body := do("POST", AdminPath+"/signin", lanPeer, key, `{"agent":"fakeco"}`); c != http.StatusBadRequest {
+	if c, body := do("POST", AreaAdminPath+"/signin", lanPeer, key, `{"agent":"fakeco"}`); c != http.StatusBadRequest {
 		t.Fatal("a plugin's subscription at the built-ins' route:", c, body)
 	}
-	if c, body := do("POST", AdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":0,"way":"paste-code"}`); c != http.StatusConflict || !strings.Contains(body, "reload options") {
+	if c, body := do("POST", AreaAdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":0,"way":"paste-code"}`); c != http.StatusConflict || !strings.Contains(body, "reload options") {
 		t.Fatal("a way that isn't the index's now:", c, body)
 	}
-	if c, body := do("POST", AdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":7,"way":"device"}`); c != http.StatusBadRequest {
+	if c, body := do("POST", AreaAdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":7,"way":"device"}`); c != http.StatusBadRequest {
 		t.Fatal("a method not offered:", c, body)
 	}
 	offerPlugin(t, areaPlugin{spec, []areaPluginMethod{{"api", "API key", wayAPIKey}}})
-	if c, body := do("POST", AdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":1,"way":"paste-code"}`); c != http.StatusBadRequest {
+	if c, body := do("POST", AreaAdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":1,"way":"paste-code"}`); c != http.StatusBadRequest {
 		t.Fatal("a method an area isn't offered:", c, body)
 	}
 	offerPlugin(t, areaPlugin{"@someone/else", []areaPluginMethod{{"api", "API key", wayAPIKey}}})
-	if c, body := do("POST", AdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":0,"way":"api-key","key":"k-a"}`); c != http.StatusConflict || !strings.Contains(body, adminPluginUnavailable) {
+	if c, body := do("POST", AreaAdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":0,"way":"api-key","key":"k-a"}`); c != http.StatusConflict || !strings.Contains(body, adminPluginUnavailable) {
 		t.Fatal("another package serving fakeco:", c, body)
 	}
 	offerPlugin(t, areaPlugin{spec, []areaPluginMethod{{"api", "API key", wayAPIKey}}})
 	if err := plugin.SetOff(spec, true); err != nil {
 		t.Fatal(err)
 	}
-	if c, body := do("POST", AdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":0,"way":"api-key","key":"k-a"}`); c != http.StatusConflict || !strings.Contains(body, adminPluginUnavailable) {
+	if c, body := do("POST", AreaAdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":0,"way":"api-key","key":"k-a"}`); c != http.StatusConflict || !strings.Contains(body, adminPluginUnavailable) {
 		t.Fatal("the plugin turned off:", c, body)
 	}
-	if c, body := do("GET", AdminPath+"/options", lanPeer, key, ""); !strings.Contains(body, `"signIns":[]`) {
+	if c, body := do("GET", AreaAdminPath+"/options", lanPeer, key, ""); !strings.Contains(body, `"signIns":[]`) {
 		t.Fatal("options with the plugin off:", c, body)
 	}
 }
@@ -165,7 +165,7 @@ func TestAdminPluginKey(t *testing.T) {
 	if _, err := plugin.APIKey(ctx, "fakeco", 0, nil, "k-owner", plugin.NewAccount); err != nil {
 		t.Fatal(err)
 	}
-	c, body := do("POST", AdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":0,"way":"api-key","key":"k-area","proxy":{"direct":true}}`)
+	c, body := do("POST", AreaAdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":0,"way":"api-key","key":"k-area","proxy":{"direct":true}}`)
 	var acc adminAccount
 	json.Unmarshal([]byte(body), &acc)
 	if c != http.StatusCreated || acc.Provider != "fakeco" || acc.Proxy == nil || !acc.Proxy.Direct || strings.Contains(body, "k-area") {
@@ -175,14 +175,14 @@ func TestAdminPluginKey(t *testing.T) {
 		t.Fatalf("the key's account %s isn't the area's: %+v %v", acc.ID, a, err)
 	}
 	for _, k := range []string{"k-area", "k-owner"} {
-		if c, body := do("POST", AdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":0,"way":"api-key","key":"`+k+`"}`); c != http.StatusConflict || strings.Contains(body, k) {
+		if c, body := do("POST", AreaAdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":0,"way":"api-key","key":"`+k+`"}`); c != http.StatusConflict || strings.Contains(body, k) {
 			t.Fatal(k, "again:", c, body)
 		}
 	}
 	if a, _ := area.Get(id); len(a.Accounts) != 1 {
 		t.Fatalf("the area has %d accounts", len(a.Accounts))
 	}
-	if c, body := do("POST", AdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":0,"way":"api-key","key":"k-3","opened":"2026-11-01"}`); c != http.StatusBadRequest {
+	if c, body := do("POST", AreaAdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":0,"way":"api-key","key":"k-3","opened":"2026-11-01"}`); c != http.StatusBadRequest {
 		t.Fatal("a key with opened:", c, body)
 	}
 }
@@ -201,7 +201,7 @@ func TestAdminPluginSignInByCode(t *testing.T) {
 		Error  string
 	}) {
 		t.Helper()
-		c, b := do("POST", AdminPath+"/signin/plugin/prompt", lanPeer, key, body)
+		c, b := do("POST", AreaAdminPath+"/signin/plugin/prompt", lanPeer, key, body)
 		if c != http.StatusOK {
 			t.Fatal("prompt:", c, b)
 		}
@@ -230,7 +230,7 @@ func TestAdminPluginSignInByCode(t *testing.T) {
 
 	start := func() adminSignInState {
 		t.Helper()
-		c, body := do("POST", AdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":1,"way":"paste-code","inputs":{"where":"work","team":"blue"}}`)
+		c, body := do("POST", AreaAdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":1,"way":"paste-code","inputs":{"where":"work","team":"blue"}}`)
 		var st adminSignInState
 		json.Unmarshal([]byte(body), &st)
 		if c != http.StatusOK || st.State != "waiting" || st.Paste != "code" || st.Instructions != "Paste the code" {
@@ -240,7 +240,7 @@ func TestAdminPluginSignInByCode(t *testing.T) {
 		return st
 	}
 	st := start()
-	if c, body := do("POST", AdminPath+"/signin/"+st.ID+"/callback", lanPeer, key, `{"code":"good"}`); c != http.StatusNoContent {
+	if c, body := do("POST", AreaAdminPath+"/signin/"+st.ID+"/callback", lanPeer, key, `{"code":"good"}`); c != http.StatusNoContent {
 		t.Fatal("the code:", c, body)
 	}
 	done := waitSignIn(t, do, key, st.ID)
@@ -251,7 +251,7 @@ func TestAdminPluginSignInByCode(t *testing.T) {
 		t.Fatalf("the account isn't the area's: %+v %v", a, err)
 	}
 	st = start()
-	do("POST", AdminPath+"/signin/"+st.ID+"/callback", lanPeer, key, `{"code":"good"}`)
+	do("POST", AreaAdminPath+"/signin/"+st.ID+"/callback", lanPeer, key, `{"code":"good"}`)
 	if again := waitSignIn(t, do, key, st.ID); again.State != "conflict" || again.Account != nil {
 		t.Fatalf("the same account again: %+v", again)
 	}
@@ -266,14 +266,14 @@ func TestAdminPluginSignInByCode(t *testing.T) {
 func TestAdminPluginFailureSaidInTheLogAlone(t *testing.T) {
 	do, _, _, key, _ := pluginArea(t, wayPasteCode)
 	logs := logsOf(t)
-	c, body := do("POST", AdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":1,"way":"paste-code","inputs":{"where":"work","team":"red"}}`)
+	c, body := do("POST", AreaAdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":1,"way":"paste-code","inputs":{"where":"work","team":"red"}}`)
 	var st adminSignInState
 	json.Unmarshal([]byte(body), &st)
 	if c != http.StatusOK {
 		t.Fatal("start:", c, body)
 	}
 	t.Cleanup(func() { provider.CancelSignIn(st.ID) })
-	c, body = do("POST", AdminPath+"/signin/"+st.ID+"/callback", lanPeer, key, `{"code":"expired"}`)
+	c, body = do("POST", AreaAdminPath+"/signin/"+st.ID+"/callback", lanPeer, key, `{"code":"expired"}`)
 	if c != http.StatusBadRequest || strings.Contains(body, "expired") || !strings.Contains(body, provider.ErrPluginFailed.Error()) {
 		t.Fatal("the paste's answer:", c, body)
 	}
@@ -286,7 +286,7 @@ func TestAdminPluginFailureSaidInTheLogAlone(t *testing.T) {
 	}
 
 	// a page opened on this computer is no way an area can finish
-	if c, body := do("POST", AdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":1,"way":"paste-code","inputs":{"where":"work","team":"cli-opened"}}`); c != http.StatusBadRequest || strings.Contains(body, `"id"`) {
+	if c, body := do("POST", AreaAdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":1,"way":"paste-code","inputs":{"where":"work","team":"cli-opened"}}`); c != http.StatusBadRequest || strings.Contains(body, `"id"`) {
 		t.Fatal("a page opened here:", c, body)
 	}
 }
@@ -297,7 +297,7 @@ func TestAdminPluginFailureSaidInTheLogAlone(t *testing.T) {
 func TestAdminPluginSignInByAddress(t *testing.T) {
 	t.Setenv("FAKE_LOOPBACK", "1")
 	do, _, id, key, spec := pluginArea(t, wayPasteURL)
-	c, body := do("POST", AdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":1,"way":"paste-url","inputs":{"where":"work","team":"green"}}`)
+	c, body := do("POST", AreaAdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":1,"way":"paste-url","inputs":{"where":"work","team":"green"}}`)
 	var st adminSignInState
 	json.Unmarshal([]byte(body), &st)
 	if c != http.StatusOK || st.Paste != "url" {
@@ -306,7 +306,7 @@ func TestAdminPluginSignInByAddress(t *testing.T) {
 	t.Cleanup(func() { provider.CancelSignIn(st.ID) })
 	page, _ := url.Parse(st.URL)
 	b, _ := json.Marshal(map[string]string{"url": page.Query().Get("redirect_uri") + "?state=" + page.Query().Get("state") + "&code=good"})
-	if c, body := do("POST", AdminPath+"/signin/"+st.ID+"/callback", lanPeer, key, string(b)); c != http.StatusNoContent {
+	if c, body := do("POST", AreaAdminPath+"/signin/"+st.ID+"/callback", lanPeer, key, string(b)); c != http.StatusNoContent {
 		t.Fatal("the address:", c, body)
 	}
 	if done := waitSignIn(t, do, key, st.ID); done.State != "done" || done.Account == nil || done.Account.Name != "green@fake" {
@@ -314,7 +314,7 @@ func TestAdminPluginSignInByAddress(t *testing.T) {
 	}
 
 	offerPlugin(t, areaPlugin{spec, []areaPluginMethod{{"oauth", "Browser", wayPasteCode}}})
-	if c, body := do("POST", AdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":1,"way":"paste-code","inputs":{"where":"work","team":"violet"}}`); c != http.StatusConflict || !strings.Contains(body, "reload options") {
+	if c, body := do("POST", AreaAdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":1,"way":"paste-code","inputs":{"where":"work","team":"violet"}}`); c != http.StatusConflict || !strings.Contains(body, "reload options") {
 		t.Fatal("a method that comes out another way:", c, body)
 	}
 	if a, _ := area.Get(id); len(a.Accounts) != 1 {
@@ -346,14 +346,14 @@ func TestAdminPluginSignInLeavesTheOwners(t *testing.T) {
 		return ""
 	}
 	ownerKey := refreshOf()
-	c, body := do("POST", AdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":1,"way":"paste-code","inputs":{"where":"work","team":"owner"}}`)
+	c, body := do("POST", AreaAdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":1,"way":"paste-code","inputs":{"where":"work","team":"owner"}}`)
 	var st adminSignInState
 	json.Unmarshal([]byte(body), &st)
 	if c != http.StatusOK {
 		t.Fatal("start:", c, body)
 	}
 	t.Cleanup(func() { provider.CancelSignIn(st.ID) })
-	do("POST", AdminPath+"/signin/"+st.ID+"/callback", lanPeer, key, `{"code":"good"}`)
+	do("POST", AreaAdminPath+"/signin/"+st.ID+"/callback", lanPeer, key, `{"code":"good"}`)
 	if ended := waitSignIn(t, do, key, st.ID); ended.State != "conflict" || ended.Account != nil || strings.Contains(ended.Message, "owner@fake") {
 		t.Fatalf("a sign-in to the owner's account: %+v", ended)
 	}
@@ -377,7 +377,7 @@ func TestAdminPluginSignInLeavesTheOwners(t *testing.T) {
 func TestAdminPluginStartChecksAnswers(t *testing.T) {
 	do, _, _, key, _ := pluginArea(t, wayPasteCode)
 	for _, in := range []string{`{"where":"work"}`, `{"where":"work","team":"blue","extra":"x"}`, `{"where":"moon"}`, `{"where":"work","team":"echo-1234"}`} {
-		c, body := do("POST", AdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":1,"way":"paste-code","inputs":`+in+`}`)
+		c, body := do("POST", AreaAdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":1,"way":"paste-code","inputs":`+in+`}`)
 		if c != http.StatusBadRequest || strings.Contains(body, `"id"`) || strings.Contains(body, "echo-1234") {
 			t.Fatal(in, c, body)
 		}
@@ -397,7 +397,7 @@ func TestAdminPluginSignInByPastedKey(t *testing.T) {
 	}
 	start := func() (int, adminSignInState) {
 		t.Helper()
-		c, body := do("POST", AdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":1,"way":"paste-key","inputs":{"where":"work","team":"blue"}}`)
+		c, body := do("POST", AreaAdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":1,"way":"paste-key","inputs":{"where":"work","team":"blue"}}`)
 		var st adminSignInState
 		json.Unmarshal([]byte(body), &st)
 		if c == http.StatusOK {
@@ -412,7 +412,7 @@ func TestAdminPluginSignInByPastedKey(t *testing.T) {
 	if c != http.StatusOK {
 		t.Fatal("start:", c)
 	}
-	if c, body := do("POST", AdminPath+"/signin/"+st.ID+"/callback", lanPeer, key, `{"key":"k-area"}`); c != http.StatusNoContent {
+	if c, body := do("POST", AreaAdminPath+"/signin/"+st.ID+"/callback", lanPeer, key, `{"key":"k-area"}`); c != http.StatusNoContent {
 		t.Fatal("the key:", c, body)
 	}
 	if done := waitSignIn(t, do, key, st.ID); done.State != "done" || done.Account == nil {
@@ -433,7 +433,7 @@ func TestAdminPluginSignInByPastedKey(t *testing.T) {
 		if c != http.StatusOK {
 			t.Fatal("start:", c)
 		}
-		do("POST", AdminPath+"/signin/"+st.ID+"/callback", lanPeer, key, `{"key":"k-owner"}`)
+		do("POST", AreaAdminPath+"/signin/"+st.ID+"/callback", lanPeer, key, `{"key":"k-owner"}`)
 		if ended := waitSignIn(t, do, key, st.ID); ended.State != "conflict" {
 			t.Fatalf("the owner's key: %+v", ended)
 		}
@@ -507,15 +507,15 @@ func TestAdminPluginCallsHeld(t *testing.T) {
 	}
 	started := make(chan int, 1)
 	go func() {
-		c, _ := do("POST", AdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":1,"way":"paste-code","inputs":{"where":"home"}}`)
+		c, _ := do("POST", AreaAdminPath+"/signin/plugin", lanPeer, key, `{"agent":"fakeco","method":1,"way":"paste-code","inputs":{"where":"home"}}`)
 		started <- c
 	}()
 	<-in
-	if b := heldUnasked("the area's prompt while its start runs", "POST", AdminPath+"/signin/plugin/prompt", key, ask); !strings.Contains(b, "still running") {
+	if b := heldUnasked("the area's prompt while its start runs", "POST", AreaAdminPath+"/signin/plugin/prompt", key, ask); !strings.Contains(b, "still running") {
 		t.Fatal("the area's prompt while its start runs:", b)
 	}
 	_, other := area("B")
-	if c, body := do("POST", AdminPath+"/signin/plugin/prompt", lanPeer, other, ask); c != http.StatusOK {
+	if c, body := do("POST", AreaAdminPath+"/signin/plugin/prompt", lanPeer, other, ask); c != http.StatusOK {
 		t.Fatal("another area's prompt meanwhile:", c, body)
 	}
 	once.Do(func() { close(release) })
@@ -523,19 +523,19 @@ func TestAdminPluginCallsHeld(t *testing.T) {
 		t.Fatal("the start held:", c)
 	}
 	startAreaPluginSignIn = was
-	if c, body := do("POST", AdminPath+"/signin/plugin/prompt", lanPeer, key, ask); c != http.StatusOK {
+	if c, body := do("POST", AreaAdminPath+"/signin/plugin/prompt", lanPeer, key, ask); c != http.StatusOK {
 		t.Fatal("the area's prompt once its start ended:", c, body)
 	}
 
 	_, spent := area("C")
 	for i := range pluginCallsMost {
-		if c, body := do("POST", AdminPath+"/signin/plugin/prompt", lanPeer, spent, ask); c != http.StatusOK {
+		if c, body := do("POST", AreaAdminPath+"/signin/plugin/prompt", lanPeer, spent, ask); c != http.StatusOK {
 			t.Fatal("prompt", i, c, body)
 		}
 	}
-	heldUnasked("a prompt past the area's line", "POST", AdminPath+"/signin/plugin/prompt", spent, ask)
-	heldUnasked("a start past the area's line", "POST", AdminPath+"/signin/plugin", spent, `{"agent":"fakeco","method":0,"way":"api-key","key":"k-c"}`)
-	if c, body := do("POST", AdminPath+"/signin/plugin/prompt", lanPeer, key, ask); c != http.StatusOK {
+	heldUnasked("a prompt past the area's line", "POST", AreaAdminPath+"/signin/plugin/prompt", spent, ask)
+	heldUnasked("a start past the area's line", "POST", AreaAdminPath+"/signin/plugin", spent, `{"agent":"fakeco","method":0,"way":"api-key","key":"k-c"}`)
+	if c, body := do("POST", AreaAdminPath+"/signin/plugin/prompt", lanPeer, key, ask); c != http.StatusOK {
 		t.Fatal("another area's prompt once one is held:", c, body)
 	}
 
@@ -545,12 +545,12 @@ func TestAdminPluginCallsHeld(t *testing.T) {
 	for _, n := range []int32{198, 199} {
 		_, k := area(fmt.Sprint("mid", n))
 		for range n {
-			if c, body := do("POST", AdminPath+"/signin/plugin/prompt", lanPeer, k, ask); c != http.StatusOK {
+			if c, body := do("POST", AreaAdminPath+"/signin/plugin/prompt", lanPeer, k, ask); c != http.StatusOK {
 				t.Fatal("prompt:", c, body)
 			}
 		}
 		before := asked.Load()
-		c, body := do("POST", AdminPath+"/signin/plugin/prompt", lanPeer, k, `{"agent":"fakeco","method":1,"value":"home"}`)
+		c, body := do("POST", AreaAdminPath+"/signin/plugin/prompt", lanPeer, k, `{"agent":"fakeco","method":1,"value":"home"}`)
 		if !held(c, body) || asked.Load()-before != pluginCallsMost-n {
 			t.Fatal("an answer with", n, "spent:", c, body, "host asked", asked.Load()-before, "times")
 		}
@@ -561,18 +561,18 @@ func TestAdminPluginCallsHeld(t *testing.T) {
 	e, _ := area("E")
 	for _, id := range []string{d, e} {
 		for i := range consolePluginCallsMost / 2 {
-			if c, body := do("POST", AdminPath+"/areas/"+id+"/signin/plugin/prompt", lanPeer, console, ask); c != http.StatusOK {
+			if c, body := do("POST", AreaAdminPath+"/areas/"+id+"/signin/plugin/prompt", lanPeer, console, ask); c != http.StatusOK {
 				t.Fatal("the console's prompt", i, "for", id, c, body)
 			}
 		}
 	}
 	// the console's calls for D spent D's count too: D's line is reached
-	heldUnasked("the area's own prompt once the console spent its line", "POST", AdminPath+"/signin/plugin/prompt", dKey, ask)
+	heldUnasked("the area's own prompt once the console spent its line", "POST", AreaAdminPath+"/signin/plugin/prompt", dKey, ask)
 	f, fKey := area("F")
-	if b := heldUnasked("the console's prompt past its line", "POST", AdminPath+"/areas/"+f+"/signin/plugin/prompt", console, ask); !strings.Contains(b, "the console") {
+	if b := heldUnasked("the console's prompt past its line", "POST", AreaAdminPath+"/areas/"+f+"/signin/plugin/prompt", console, ask); !strings.Contains(b, "the console") {
 		t.Fatal("the console's prompt past its line:", b)
 	}
-	if c, body := do("POST", AdminPath+"/signin/plugin/prompt", lanPeer, fKey, ask); c != http.StatusOK {
+	if c, body := do("POST", AreaAdminPath+"/signin/plugin/prompt", lanPeer, fKey, ask); c != http.StatusOK {
 		t.Fatal("the area's own prompt once the console is held:", c, body)
 	}
 }

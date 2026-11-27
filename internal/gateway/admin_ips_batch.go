@@ -47,7 +47,7 @@ func proxyShown(p string) string {
 	return "[proxy]"
 }
 
-func (s *Server) adminProbeProxy(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) adminProbeProxy(w http.ResponseWriter, r *http.Request, c areaCall) {
 	// spent first, whatever comes of it: judging a name public resolves it
 	wait, console, ok := s.proxyChecks.begin(budgets(c), time.Now())
 	if !ok {
@@ -116,7 +116,7 @@ type batchRow struct {
 // and judges a host that is an IP public, and does no more: it resolves
 // no name, connects nowhere, writes nothing and judges no owner, so it
 // tells nothing of other IPs.
-func (s *Server) adminBatchIPs(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) adminBatchIPs(w http.ResponseWriter, r *http.Request, c areaCall) {
 	r.Body = http.MaxBytesReader(w, r.Body, batchBodyMost)
 	var in struct {
 		Text   string `json:"text"`
@@ -261,7 +261,7 @@ func (s *Server) adminBatchIPs(w http.ResponseWriter, r *http.Request, c adminCa
 // batchWriteErr answers a batch's write that failed as ipWriteErr does,
 // but a whole-list check's text (CheckIPs), which can name an IP not the
 // area's, is logged and not told (security review L2).
-func batchWriteErr(w http.ResponseWriter, c adminCall, err error) {
+func batchWriteErr(w http.ResponseWriter, c areaCall, err error) {
 	if errors.Is(err, renewal.ErrIPsUnreadable) || errors.Is(err, renewal.ErrIPNotFound) {
 		ipWriteErr(w, err)
 		return
@@ -283,7 +283,7 @@ type rereadMove struct {
 // area.MoveProxy): to an IP the area made, else a new one of the area's.
 // An exit magpie has as no IP the area made is failed, whose not said,
 // and counted with the conflicts. An IP the owner gave is not read.
-func (s *Server) adminRereadIPs(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) adminRereadIPs(w http.ResponseWriter, r *http.Request, c areaCall) {
 	r.Body = http.MaxBytesReader(w, r.Body, probeBodyMost)
 	var in struct{}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil && !errors.Is(err, io.EOF) {

@@ -720,9 +720,58 @@ func (u *UserBound) shown(seats []userSeat) {
 func (u *UserBound) owns(pin string) (_ userSeat, ok bool) {
 	i := slices.IndexFunc(u.seats, func(s userSeat) bool { return pinsSeat(pin, s) })
 	if i < 0 {
+		i = seatByID(pin, u.seats)
+	}
+	if i < 0 {
 		return userSeat{}, false
 	}
 	return u.seats[i], true
+}
+
+// seatByID is the index in seats of the one pin names by its stable id,
+// as AccountsPath lists it and pinTo takes it (pinTargets):
+// "<provider>/<id>", or the id alone; -1 for none. Read only once no seat
+// is named by its account or trace id, as it reads logins.json.
+func seatByID(pin string, seats []userSeat) int {
+	want := pinnedName(pin)
+	pid, id, scoped := strings.Cut(want, "/")
+	if !scoped {
+		pid, id = "", want
+	}
+	if id = strings.TrimSpace(id); id == "" {
+		return -1
+	}
+	byProvider := map[string][]provider.AccountRef{}
+	for i, s := range seats {
+		at := strings.IndexAny(s.Who, "@#")
+		if at <= 0 {
+			continue
+		}
+		sp := s.Who[:at]
+		if pid != "" && !strings.EqualFold(pid, sp) {
+			continue
+		}
+		refs, read := byProvider[sp]
+		if !read {
+			if p, err := provider.Find(sp); err == nil {
+				refs = p.AccountIDs()
+			}
+			byProvider[sp] = refs
+		}
+		for _, a := range refs {
+			if !strings.EqualFold(a.ID, id) {
+				continue
+			}
+			who := sp + "@" + a.User
+			if a.Key {
+				who = sp + "#" + a.ID
+			}
+			if strings.EqualFold(who, s.Who) {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 // pinsSeat says pin, AccountHeader as sent, names seat: by its account
@@ -1100,8 +1149,13 @@ func leftIs(w Weighed, pid, who string) bool {
 // is of the tier its binding keeps instead, the default for a binding
 // that keeps none or one user-tiers.json no longer has, and the binding
 // is left as it is: the default never written, so a binding follows
-// the file's default as it changes.
-func bindUser(keyID, user string, tier Tier, named bool, p provider.Provider, cands []candidate, pl planned) ([]candidate, planned, *UserBound, userRefusal) {
+// the file's default as it changes. prefer is the account the request's
+// conversation was answered on, kept (stuckOn): a user bound afresh —
+// first, or its seats let go while it was idle — is bound to that one
+// when it has a seat for tier, for the conversation to go on in its
+// cache rather than move (the owner's decision of 2026-11-27, D4); ""
+// for none.
+func bindUser(keyID, user string, tier Tier, named bool, p provider.Provider, cands []candidate, pl planned, prefer string) ([]candidate, planned, *UserBound, userRefusal) {
 	tiers, _ := loadTiers() // read already by tierOf: what it said
 	// with the provider's own shares, Settings', read before the lock
 	tiers, tier, sharesErr := tiersFor(tiers, tier, p.ID)
@@ -1211,7 +1265,7 @@ func bindUser(keyID, user string, tier Tier, named bool, p provider.Provider, ca
 		}
 		uses := seatUsesBy(keyID, p.ID, tiers, user, budget, tier.Share)
 		uses.withLowUse(low)
-		pick := firstOf(p.ID, cands, pl, tier, uses, lapsedWho)
+		pick := firstOf(p.ID, cands, pl, tier, uses, lapsedWho, prefer)
 		if pick < 0 {
 			if slices.ContainsFunc(cands, func(c candidate) bool { return c.p.ID == p.ID && !uses.of(c).takes(tier) }) {
 				// some are another's alone, or shared by as many as can:
@@ -1532,7 +1586,16 @@ func (uses seatUses) of(c candidate) seatUse { return uses[strings.ToLower(c.who
 // to first: as spareOf picks, and when every one is past routes.LowShare,
 // the one of those not resting nor marked revoked all the same. -1 for
 // none. Called with userBinds held.
-func firstOf(pid string, cands []candidate, pl planned, tier Tier, uses seatUses, lapsedWho map[string]string) int {
+func firstOf(pid string, cands []candidate, pl planned, tier Tier, uses seatUses, lapsedWho map[string]string, prefer string) int {
+	if prefer != "" {
+		// where the conversation was answered, when it takes the user:
+		// not resting, nor to be signed in again, with a seat for tier
+		for i, c := range cands {
+			if c.p.ID == pid && strings.EqualFold(c.who(), prefer) && uses.of(c).takes(tier) && !resting(c) && lapsedWho[strings.ToLower(c.who())] == "" {
+				return i
+			}
+		}
+	}
 	if i := spareOf(pid, cands, pl, nil, true, tier, uses, lapsedWho); i >= 0 {
 		return i
 	}
@@ -1549,7 +1612,7 @@ func firstOf(pid string, cands []candidate, pl planned, tier Tier, uses seatUses
 // the accounts before they pair up, so two on one don't run it out and
 // move on together (the owner's choice A, 2026-11-25, T-287; until then a
 // tier of share 2 or more took the one most were on, to leave the empty
-// ones for users that have theirs alone). The plan's order (Smart's)
+// ones for users that have theirs alone). The plan's order (Quota first's)
 // between those alike.
 // Those held at a cap aren't among cands. -1 for none. Called with
 // userBinds held.
@@ -2233,10 +2296,12 @@ func ownedBy(seats []userSeat, pid string, cands []candidate, pl planned) ([]can
 }
 
 // ownedOf is pl's left, held, capped, lapsed and unlisted narrowed to
-// seats of provider pid, with no order.
+// seats of provider pid, with no order; the routing a group was planned
+// by is kept as it was (planned.routing), for the user's own to be
+// spread by it (leastHeldAt).
 func ownedOf(seats []userSeat, pid string, pl planned) planned {
 	mine := func(c candidate) bool { return c.p.ID == pid && seatIn(seats, c.who()) }
-	var n planned
+	n := planned{routing: pl.routing, grouped: pl.grouped}
 	for _, w := range pl.left {
 		if slices.ContainsFunc(seats, func(s userSeat) bool { return leftIs(w, pid, s.Who) }) {
 			n.left = append(n.left, w)

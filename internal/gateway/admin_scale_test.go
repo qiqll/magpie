@@ -34,7 +34,7 @@ func TestAdminUsageAtScale(t *testing.T) {
 		_, k := makeArea(t, w.do, w.console, note, "plan")
 		secret := "sk-area" + note + "-000000001"
 		b, _ := json.Marshal(map[string]string{"provider": "plan", "name": "key of " + note, "key": secret})
-		if c, body := w.do("POST", AdminPath+"/accounts/key", lanPeer, k, string(b)); c != http.StatusCreated {
+		if c, body := w.do("POST", AreaAdminPath+"/accounts/key", lanPeer, k, string(b)); c != http.StatusCreated {
 			t.Fatal(c, body)
 		}
 		keys[note] = k
@@ -114,13 +114,13 @@ func TestAdminUsageAtScale(t *testing.T) {
 	}
 	day := w.now.In(time.Local)
 	p92 := day.AddDate(0, 0, -91).Format("2006-01-02") + ".." + day.Format("2006-01-02")
-	timed("first read (index built), console 7d", w.console, AdminPath+"/usage/requests?period=7d", 200)
+	timed("first read (index built), console 7d", w.console, AreaAdminPath+"/usage/requests?period=7d", 200)
 	for _, who := range []string{"A", "console"} {
 		secret := keys["A"]
 		if who == "console" {
 			secret = w.console
 		}
-		path := AdminPath + "/usage/requests?period=" + p92
+		path := AreaAdminPath + "/usage/requests?period=" + p92
 		body := timed(who+" requests 92d page 1", secret, path, 200)
 		for page := 2; page <= 10; page++ {
 			var p requestsPage
@@ -139,10 +139,10 @@ func TestAdminUsageAtScale(t *testing.T) {
 		timed(who+" requests 92d page at day 90", secret, path+"&cursor="+c.String(), 200)
 	}
 	p366 := day.AddDate(0, 0, -365).Format("2006-01-02") + ".." + day.Format("2006-01-02")
-	timed("A stats 92d (day)", keys["A"], AdminPath+"/usage/stats?period="+p92, 200)
-	timed("A stats 366d (week)", keys["A"], AdminPath+"/usage/stats?period="+p366+"&granularity=week", 200)
-	timed("console stats 366d (week)", w.console, AdminPath+"/usage/stats?period="+p366+"&granularity=week", 200)
-	timed("console stats 366d week groupBy=model", w.console, AdminPath+"/usage/stats?period="+p366+"&granularity=week&groupBy=model", 200)
-	timed("A stats 7d hour groupBy=callerKey,model top=100 (refused)", keys["A"], AdminPath+"/usage/stats?period=7d&granularity=hour&groupBy=callerKey,model&top=100", 400)
-	timed("console stats 366d week groupBy=callerKey,model top=100 (refused)", w.console, AdminPath+"/usage/stats?period="+p366+"&granularity=week&groupBy=callerKey,model&top=100", 400)
+	timed("A stats 92d (day)", keys["A"], AreaAdminPath+"/usage/stats?period="+p92, 200)
+	timed("A stats 366d (week)", keys["A"], AreaAdminPath+"/usage/stats?period="+p366+"&granularity=week", 200)
+	timed("console stats 366d (week)", w.console, AreaAdminPath+"/usage/stats?period="+p366+"&granularity=week", 200)
+	timed("console stats 366d week groupBy=model", w.console, AreaAdminPath+"/usage/stats?period="+p366+"&granularity=week&groupBy=model", 200)
+	timed("A stats 7d hour groupBy=callerKey,model top=100 (refused)", keys["A"], AreaAdminPath+"/usage/stats?period=7d&granularity=hour&groupBy=callerKey,model&top=100", 400)
+	timed("console stats 366d week groupBy=callerKey,model top=100 (refused)", w.console, AreaAdminPath+"/usage/stats?period="+p366+"&granularity=week&groupBy=callerKey,model&top=100", 400)
 }

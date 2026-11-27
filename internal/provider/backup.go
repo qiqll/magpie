@@ -60,8 +60,10 @@ func Restore(ps []Provider) (added, replaced int, err error) {
 		// mark is made once (GraduatedRead), so one a backup from before
 		// T-150 drops would never be made again (T-150 review H1)
 		grad := keptGraduated(f.Providers[i].AccountGraduated, p.AccountGraduated, p.AccountAdded)
+		keepThis := f.Providers[i].ThisDevice
 		f.Providers[i] = KeepSecrets(p, f.Providers[i], p.Key == "" && len(p.Keys) == 0)
 		f.Providers[i].KeepSelf = keepSelf
+		f.Providers[i].ThisDevice = f.Providers[i].ThisDevice || keepThis // a restore doesn't send it away
 		f.Providers[i].AccountGraduated = grad
 		replaced++
 	}
@@ -114,8 +116,19 @@ func RestoreGroups(gs []Group) error {
 // restarted to follow (RestartApp), and whether a Remote magpie that is
 // this magpie is used anyway (KeepSelf), is this computer's own:
 // one person signs in to a personal account at home and a work account at
-// the office, and sync set each computer to the other's every day.
-func Mirror(ps []Provider, gs []Group) error {
+// the office, and sync set each computer to the other's every day. A
+// provider kept on this computer (ThisDevice) is neither replaced nor
+// removed by them.
+func Mirror(ps []Provider, gs []Group) error { return mirror(ps, gs, false) }
+
+// MirrorKeepingSettings is Mirror with each provider here keeping its own
+// settings (WithSettingsOf), as a computer whose provider settings stay
+// on it (davsync's Config.ProviderSettingsHere) takes another's list and
+// keys: a provider new here takes the settings it came with, which it
+// needs some of.
+func MirrorKeepingSettings(ps []Provider, gs []Group) error { return mirror(ps, gs, true) }
+
+func mirror(ps []Provider, gs []Group, settingsHere bool) error {
 	if err := providersMu.Take(); err != nil {
 		return err
 	}
@@ -134,6 +147,12 @@ func Mirror(ps []Provider, gs []Group) error {
 		if p.ID == "" || p.ID != Slug(p.ID) || p.ID == "magpie" {
 			continue
 		}
+		// a provider kept on this computer isn't replaced by another
+		// computer's copy of its id, and one another computer kept is not
+		// here to be taken in
+		if p.ThisDevice || here[p.ID].ThisDevice {
+			continue
+		}
 		if h, ok := here[p.ID]; ok {
 			p = KeepSecrets(p, h, p.Key == "" && len(p.Keys) == 0)
 			// an account's first use here is kept, the earlier of the two
@@ -150,6 +169,9 @@ func Mirror(ps []Provider, gs []Group) error {
 			p.AccountBindIdle = keptOpened(h.AccountBindIdle, p.AccountBindIdle, p.AccountAdded)
 			p.KeepLogin, p.KeepLoginAs, p.SwitchOnly, p.RestartApp = h.KeepLogin, h.KeepLoginAs, h.SwitchOnly, h.RestartApp
 			p.KeepSelf = h.KeepSelf
+			if settingsHere {
+				p = WithSettingsOf(p, h)
+			}
 		} else {
 			// marks only of the accounts it has (T-150 review M3)
 			p.AccountGraduated = keptGraduated(nil, p.AccountGraduated, p.AccountAdded)
@@ -158,9 +180,26 @@ func Mirror(ps []Provider, gs []Group) error {
 		}
 		out = append(out, p)
 	}
+	for _, h := range f.Providers { // and those kept here stay, whatever the others have
+		if h.ThisDevice {
+			out = append(out, h)
+		}
+	}
 	f.Providers = out
+	before := f.Groups
 	f.Groups = slices.DeleteFunc(slices.Clone(gs), func(g Group) bool { return g.ID == "" || g.ID != GroupSlug(g.ID) })
-	return store(f)
+	if err := store(f); err != nil {
+		return err
+	}
+	// the groups the other computer doesn't have are gone here too
+	var gone []string
+	for _, g := range before {
+		if !g.Hidden && !slices.ContainsFunc(f.Groups, func(n Group) bool { return n.ID == g.ID && !n.Hidden }) {
+			gone = append(gone, g.ID)
+		}
+	}
+	groupsGone(gone)
+	return nil
 }
 
 // Carried is the plugins a backup or a sync carries: those added from npm
@@ -214,10 +253,10 @@ func withoutSecretOptions(opts map[string]any) map[string]any {
 }
 
 // AddPlugins installs the plugins another computer has (Carried) that
-// aren't here, the way Settings → Plugins adds one, and hands each a
+// aren't here, the way the Plugins page adds one, and hands each a
 // deprecated built-in it serves (HandOver). It never takes a plugin away
-// or changes one already here: a plugin removed on one computer stays on
-// the others. It returns the specs added and why the others couldn't be.
+// or changes one already here; a removal is davsync's, which tracks the
+// plugins both sides had at the last sync. It returns the specs added and why the others couldn't be.
 func AddPlugins(ctx context.Context, es []plugin.Entry) (added []string, failed map[string]error) {
 	here := map[string]bool{}
 	for _, e := range plugin.Load().Plugins {
@@ -306,4 +345,28 @@ func keptOpened[V any](here, came map[string]V, added map[string]time.Time) map[
 		out[k] = at
 	}
 	return out
+}
+
+// SetThisDevice keeps a provider on this computer, out of sync, or lets it
+// sync again (Provider.ThisDevice).
+func SetThisDevice(id string, only bool) error {
+	p, err := Find(id)
+	if err != nil {
+		return err
+	}
+	p.ThisDevice = only
+	return Save(*p)
+}
+
+// SyncedOnly is the providers and their order without those kept on this
+// computer (ThisDevice): what sync sends out.
+func SyncedOnly(ps []Provider, order []string) ([]Provider, []string) {
+	here := map[string]bool{}
+	out := slices.DeleteFunc(slices.Clone(ps), func(p Provider) bool {
+		if p.ThisDevice {
+			here[p.ID] = true
+		}
+		return p.ThisDevice
+	})
+	return out, slices.DeleteFunc(slices.Clone(order), func(id string) bool { return here[id] })
 }

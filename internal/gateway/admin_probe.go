@@ -33,7 +33,7 @@ const consoleBudget = "\x00console"
 
 // budgets are the counts a call spends: its area's, then the console's
 // own when the console acts for the area.
-func budgets(c adminCall) []string {
+func budgets(c areaCall) []string {
 	if c.console {
 		return []string{c.area.ID, consoleBudget}
 	}
@@ -116,8 +116,8 @@ func (w *statusOf) WriteHeader(code int) {
 
 // probeHeld runs an area's add route h, counting the 409s it answers, and
 // answers 429 in its place while the area is held.
-func (s *Server) probeHeld(h func(http.ResponseWriter, *http.Request, adminCall)) func(http.ResponseWriter, *http.Request, adminCall) {
-	return func(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) probeHeld(h func(http.ResponseWriter, *http.Request, areaCall)) func(http.ResponseWriter, *http.Request, areaCall) {
+	return func(w http.ResponseWriter, r *http.Request, c areaCall) {
 		now := time.Now()
 		if s.heldAnswered(w, c, now) {
 			return
@@ -132,7 +132,7 @@ func (s *Server) probeHeld(h func(http.ResponseWriter, *http.Request, adminCall)
 
 // conflictHeld is how long c is still held at now, 0 for not, and
 // whether the console's total is what holds it.
-func (s *Server) conflictHeld(c adminCall, now time.Time) (wait time.Duration, console bool) {
+func (s *Server) conflictHeld(c areaCall, now time.Time) (wait time.Duration, console bool) {
 	for _, id := range budgets(c) {
 		if w := s.conflicts.held(id, now); w > wait {
 			wait, console = w, id == consoleBudget
@@ -144,7 +144,7 @@ func (s *Server) conflictHeld(c adminCall, now time.Time) (wait time.Duration, c
 // conflicted counts a conflict c was told of at now, to each count c
 // spends, and says whether c is held from now on. Reaching a line is
 // logged with the count, never the key.
-func (s *Server) conflicted(c adminCall, now time.Time) bool {
+func (s *Server) conflicted(c areaCall, now time.Time) bool {
 	held := false
 	for _, id := range budgets(c) {
 		n, most := s.conflicts.conflicted(id, now), conflictLimit(id)
@@ -184,7 +184,7 @@ func importFailLimit(id string) int {
 
 // importFailed counts an imported account that failed for c, to each
 // count c spends. Reaching a line is logged with the count alone.
-func (s *Server) importFailed(c adminCall, now time.Time) {
+func (s *Server) importFailed(c areaCall, now time.Time) {
 	for _, id := range budgets(c) {
 		if n := s.importFails.conflicted(id, now); n == importFailLimit(id) {
 			if id == consoleBudget {
@@ -198,7 +198,7 @@ func (s *Server) importFailed(c adminCall, now time.Time) {
 
 // importFailsLeft is how many more of c's imported accounts may fail in
 // the window at now: its area's, and the console's when it acts.
-func (s *Server) importFailsLeft(c adminCall, now time.Time) (area, console int) {
+func (s *Server) importFailsLeft(c areaCall, now time.Time) (area, console int) {
 	area = importFailMost - s.importFails.count(c.area.ID, now)
 	console = consoleImportFailMost
 	if c.console {

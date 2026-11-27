@@ -24,6 +24,7 @@ import (
 	"github.com/yetone/magpie/internal/mcpauth"
 	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/proc"
+	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/wslrun"
 )
 
@@ -48,7 +49,9 @@ type ServerHealth struct {
 	// protocol, home (exits in home, works in a project: Project),
 	// novar (a ${NAME} magpie's environment hasn't: Detail names
 	// them), wsldown (a command only agents in WSL start, whose distros,
-	// Detail, aren't running: it wasn't checked)
+	// Detail, aren't running: it wasn't checked), nobrowser (it listed its
+	// Tools, and starts a Chrome the container it runs in hasn't: Detail
+	// is its option for one it can reach, mcp_browser.go)
 	Why    string `json:"why,omitempty"`
 	Code   int    `json:"code,omitempty"`   // the exit code, or the HTTP status
 	Detail string `json:"detail,omitempty"` // the last line it wrote to stderr, or the error's text
@@ -104,7 +107,21 @@ var checkClient = &http.Client{Transport: checkTransport()}
 func checkTransport() http.RoundTripper {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.Proxy = netproxy.Func
-	return netproxy.Dispatch(t)
+	return viaRemoteMagpie{netproxy.Dispatch(t)}
+}
+
+// viaRemoteMagpie sends a request to a Remote magpie's MCP router through
+// that provider's own transport (provider.Via): its proxy, its client
+// certificate and the server certificate it trusts, as its model calls go.
+// Only the router's path is looked up, so no other server's request reads
+// providers.json.
+type viaRemoteMagpie struct{ next http.RoundTripper }
+
+func (t viaRemoteMagpie) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), gateway.HubMCPAll) {
+		r = r.WithContext(provider.ViaRemoteMagpieAt(r.Context(), r.URL))
+	}
+	return t.next.RoundTrip(r)
 }
 
 // checked is the last check of each server, by name, with what the
@@ -136,7 +153,8 @@ func healthKey(s *Server, own ownSignIns) string {
 	}
 	// and the agents signed in to it themselves: one signed in since
 	// isn't left as "needs sign-in"
-	return fmt.Sprintf("%s|%v|%v|%d|%q|%q", b, st.SignedIn, st.Dead, st.At, sides, own.of(s))
+	// and a renewal's wait for a 429 (#7451): checked again once it is over
+	return fmt.Sprintf("%s|%v|%v|%d|%d|%q|%q", b, st.SignedIn, st.Dead, st.At, st.RetryAt, sides, own.of(s))
 }
 
 // CheckServers checks the library's servers called names (every one when
@@ -233,6 +251,12 @@ func checkServer(ctx context.Context, s *Server, own ownSignIns) ServerHealth {
 	default:
 		h = checkHTTP(ctx, s)
 	}
+	if h.State == "ok" && s.Transport == "stdio" {
+		// it lists its tools, and every one fails for want of a Chrome
+		if opt := noBrowser(s); opt != "" {
+			h.State, h.Why, h.Detail = "error", "nobrowser", opt
+		}
+	}
 	h.At = time.Now().UnixMilli()
 	if s.Transport == "http" {
 		// only a server magpie is signed in to has one to report
@@ -292,6 +316,7 @@ func timedOut(ctx context.Context) ServerHealth {
 type rpcMsg struct {
 	ID     json.RawMessage `json:"id"`
 	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
 	Result json.RawMessage `json:"result"`
 	Error  *struct {
 		Code    int    `json:"code"`
@@ -551,11 +576,11 @@ func startServer(ctx context.Context, s *Server, distro, dir string) (tree *proc
 	fail := func(h ServerHealth) (*proc.Tree, io.WriteCloser, io.ReadCloser, *tail, func(), *ServerHealth) {
 		return nil, nil, nil, nil, nil, &h
 	}
-	env, unset := expandAll(s.Env)
+	command, args, own := launchCmd(s, distro)
+	env, unset := expandAll(own)
 	if len(unset) > 0 {
 		return fail(failed("novar", strings.Join(unset, ", ")))
 	}
-	command, args := launchCmd(s, distro)
 	var cmd *exec.Cmd
 	var t wslrun.Tool
 	stop = func() {}
@@ -805,6 +830,7 @@ func exitHealth(err error, errs *tail) ServerHealth {
 // remoteHeaders are the server's own headers, with magpie's token when it
 // is signed in to it: the agents reach it with that too.
 func remoteHeaders(ctx context.Context, s *Server) (http.Header, *ServerHealth) {
+	s = s.live()
 	h := http.Header{}
 	headers, unset := expandAll(s.Headers)
 	if len(unset) > 0 {
@@ -822,11 +848,23 @@ func remoteHeaders(ctx context.Context, s *Server) (http.Header, *ServerHealth) 
 	if s.Transport == "http" && mcpauth.SignedIn(s.Name, s.URL) {
 		tok, err := mcpauth.Token(ctx, s.Name)
 		if err != nil {
-			return nil, &ServerHealth{State: "auth", OAuth: true, Detail: err.Error()}
+			return nil, renewHealth(err, 0)
 		}
 		h.Set("Authorization", "Bearer "+tok)
 	}
 	return h, nil
+}
+
+// renewHealth is a sign-in whose token couldn't be had: one the server
+// rate-limited the renewal of is still signed in, and waits, not "needs
+// sign-in" beside "Signed in" (#7451, Asher-S-Wu); any other asks for a
+// sign-in.
+func renewHealth(err error, code int) *ServerHealth {
+	if errors.Is(err, mcpauth.ErrRateLimited) {
+		h := failed("ratelimited", err.Error())
+		return &h
+	}
+	return &ServerHealth{State: "auth", Code: code, OAuth: true, Detail: err.Error()}
 }
 
 // netHealth puts a failed request in the page's words.
@@ -913,7 +951,8 @@ func (c *httpSession) post(ctx context.Context, body []byte) (*http.Response, er
 }
 
 // call posts a request and reads its reply, as JSON or from an event
-// stream.
+// stream; what else the stream says about it goes to ctx's call
+// (mcp_hub_notes.go).
 func (c *httpSession) call(ctx context.Context, id int, body []byte) (*rpcMsg, *ServerHealth) {
 	res, err := c.post(ctx, body)
 	if err != nil {
@@ -931,7 +970,7 @@ func (c *httpSession) call(ctx context.Context, id int, body []byte) (*rpcMsg, *
 			io.Copy(io.Discard, io.LimitReader(res.Body, 1<<16))
 			fresh, err := mcpauth.Renew(ctx, c.s.Name, tok)
 			if err != nil {
-				return nil, &ServerHealth{State: "auth", Code: 401, OAuth: true, Detail: err.Error()}
+				return nil, renewHealth(err, 401)
 			}
 			c.mu.Lock()
 			c.renewed, c.tok = true, fresh
@@ -953,7 +992,7 @@ func (c *httpSession) call(ctx context.Context, id int, body []byte) (*rpcMsg, *
 		c.session = sid
 		c.mu.Unlock()
 	}
-	m, err := replyOf(res, id)
+	m, err := replyOf(res, id, notesOf(ctx))
 	if err != nil {
 		if ctx.Err() != nil {
 			h := timedOut(ctx)
@@ -1036,7 +1075,7 @@ func endSession(u string, hdr http.Header, session string) {
 
 // replyOf is the reply to id in a response: its JSON body, or the event
 // stream's message that carries it.
-func replyOf(res *http.Response, id int) (*rpcMsg, error) {
+func replyOf(res *http.Response, id int, notes *callNotes) (*rpcMsg, error) {
 	ct := res.Header.Get("Content-Type")
 	if strings.HasPrefix(ct, "text/event-stream") {
 		done := make(chan struct{})
@@ -1046,8 +1085,15 @@ func replyOf(res *http.Response, id int) (*rpcMsg, error) {
 				continue
 			}
 			var m rpcMsg
-			if json.Unmarshal([]byte(e.data), &m) == nil && m.is(id) {
+			if json.Unmarshal([]byte(e.data), &m) != nil {
+				continue
+			}
+			if m.is(id) {
 				return &m, nil
+			}
+			if m.Method != "" && len(m.ID) == 0 {
+				// sent on this request's stream: about it
+				notes.take(&m)
 			}
 		}
 		return nil, errors.New("the event stream ended without a reply")

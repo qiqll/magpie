@@ -13,13 +13,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/redact"
 )
@@ -175,7 +175,18 @@ type candidate struct {
 // A CPU without what pf-serve is built for runs pf-serve-base, on the
 // CPU alone: pf-serve-vulkan is built like pf-serve, and would end the
 // same way.
+//
+// On Windows on Arm pf-serve runs emulated (onArmWindows): on the CPU,
+// since the x64 pf-serve-vulkan has no x64 Vulkan driver to load there,
+// pf-serve and then pf-serve-base, for an emulation without AVX2.
 func candidates(cpu bool) []candidate {
+	if onArmWindows() {
+		out := []candidate{{exe("pf-serve"), true}}
+		if _, err := os.Stat(exe("pf-serve-base")); err == nil {
+			out = append(out, candidate{exe("pf-serve-base"), true})
+		}
+		return out
+	}
 	if !fullX86() {
 		if _, err := os.Stat(exe("pf-serve-base")); err == nil {
 			return []candidate{{exe("pf-serve-base"), true}}
@@ -280,6 +291,23 @@ func startOne(path string, cpu bool, stop <-chan struct{}) (*helper, error) {
 	if !cpu {
 		wait = gpuLoadTimeout
 	}
+	h, err := startHelper(cmd, wait, onWhat(cpu), stop)
+	if err != nil {
+		// the name it was given ("failed to read GGUF: <name>"), as the
+		// path the user can find
+		if msg := strings.ReplaceAll(err.Error(), " "+modelName(), " "+modelPath()); msg != err.Error() {
+			err = errors.New(msg)
+		}
+	}
+	return h, err
+}
+
+// startHelper starts cmd, a program that speaks pf-serve's protocol on its
+// stdin and stdout, and waits up to wait for its hello line: Privacy
+// Filter's pf-serve, or a plugin's detector (external.go). onWhat ends a
+// load that took too long's error.
+func startHelper(cmd *exec.Cmd, wait time.Duration, onWhat string, stop <-chan struct{}) (*helper, error) {
+	path := cmd.Path
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -313,7 +341,7 @@ func startOne(path string, cpu bool, stop <-chan struct{}) (*helper, error) {
 	case s = <-line:
 	case <-giveUp(wait):
 		h.kill()
-		return nil, fmt.Errorf("%s: the model didn't load in %s%s", baseName(path), wait, onWhat(cpu))
+		return nil, fmt.Errorf("%s: the model didn't load in %s%s", baseName(path), wait, onWhat)
 	case <-stop:
 		h.kill()
 		return nil, errStopped
@@ -324,9 +352,6 @@ func startOne(path string, cpu bool, stop <-chan struct{}) (*helper, error) {
 		if why == "" {
 			why = h.died()
 		}
-		// the name it was given ("failed to read GGUF: <name>"), as the
-		// path the user can find
-		why = strings.ReplaceAll(why, " "+modelName(), " "+modelPath())
 		return nil, fmt.Errorf("%s: %s", baseName(path), why)
 	}
 	return h, nil
@@ -373,14 +398,14 @@ func (h *helper) died() string {
 
 // startup are the lines ggml writes as it starts, every time, on a GPU
 // and on the CPU alike: what the device is, the kernels it built.
-var startup = regexp.MustCompile(`^(ggml_metal_(device_init|library_init|init|free|library_compile_pipeline)|ggml_vulkan|load_backend|register_backend|register_device):`)
+var startup = lazyre.New(`^(ggml_metal_(device_init|library_init|init|free|library_compile_pipeline)|ggml_vulkan|load_backend|register_backend|register_device):`)
 
 // trouble is a line that says something went wrong, startup's or not.
-var trouble = regexp.MustCompile(`(?i)error|fail|assert|abort|unable|cannot|can't|could not|out of memory|exception|lost`)
+var trouble = lazyre.New(`(?i)error|fail|assert|abort|unable|cannot|can't|could not|out of memory|exception|lost`)
 
 // deviceLost is a GPU the driver reset under pf-serve, as ggml's Vulkan
 // says it (vk::DeviceLostError, VK_ERROR_DEVICE_LOST) and Metal's.
-var deviceLost = regexp.MustCompile(`(?i)DeviceLost|device[ _]lost`)
+var deviceLost = lazyre.New(`(?i)DeviceLost|device[ _]lost`)
 
 // lastSaid is the last n lines of stderr that say more than ggml's
 // startup, joined.
@@ -521,7 +546,7 @@ func heldBack() error {
 	if srv.lastErr == nil || !time.Now().Before(srv.retryAt) {
 		return nil
 	}
-	return fmt.Errorf("%w; it is tried again in %s, and until then a request it hasn't read is held back at once. To send requests masked by the rules alone, turn the model off in Settings → Privacy",
+	return fmt.Errorf("%w; it is tried again in %s, and until then a request it hasn't read is held back at once. To send requests masked by the rules alone, turn the model off in Settings › Privacy",
 		srv.lastErr, time.Until(srv.retryAt).Round(time.Second))
 }
 
@@ -660,7 +685,7 @@ func (h *helper) classify(texts []string) ([][]redact.Found, error) {
 		}
 	}()
 	if _, err := h.in.Write(b.Bytes()); err != nil {
-		return nil, fmt.Errorf("pf-serve %s (%v)", h.died(), err)
+		return nil, fmt.Errorf("%s %s (%v)", baseName(h.cmd.Path), h.died(), err)
 	}
 	beforeRead(h)
 	r := &reader{r: h.out}

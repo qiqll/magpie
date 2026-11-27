@@ -554,16 +554,16 @@ func (s *statsSlots) give(id string) {
 	}
 }
 
-func (s *Server) adminUsageStats(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) adminUsageStats(w http.ResponseWriter, r *http.Request, c areaCall) {
 	scope, ok := adminScope(w, r, c)
 	if !ok {
 		return
 	}
-	sc, ok := scopeOf(w, scope)
+	sc, ok := areaScopeOf(w, scope)
 	if !ok {
 		return
 	}
-	console := c.who.Admin == access.AdminConsole
+	console := c.who.Role == access.RoleConsole
 	q, ok := readStatsQuery(w, r, console, scopedAccounts(sc), usage.Clock())
 	if !ok {
 		return

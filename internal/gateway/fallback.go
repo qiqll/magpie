@@ -25,7 +25,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -34,6 +33,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
@@ -98,17 +98,30 @@ type candidate struct {
 	// what a member listed after it stands in for (standsInFor)
 	member string
 	place  int
+	// redact is what the groups the member is in say of masking
+	// (Member.Masking): "" for one that is in none, or none says
+	redact string
 	// reserve is set, to the provider's AtOnce, on an account or key held
 	// back past the first that many (keepAtOnce): tried after them, never
 	// given a request for want of a slot (laneMate) nor kept on by a
 	// conversation (affine)
 	reserve int
+	// off is an account or key the user turned off, sent a request pinned
+	// to it (pinOff): its failure rests nothing, as a test sent to it
+	// writes nothing, and routing goes on leaving it out
+	off bool
 }
+
+// unmasked says a request to the try goes as written: its groups say so,
+// or none says otherwise and its provider is set to (provider.UnmaskedBy).
+func (c candidate) unmasked() bool { return provider.UnmaskedBy(c.redact, c.p) }
 
 // capHold is how an account is held at its usage cap: the cap of the
 // fullest window at or past its own cap, that window's share used, and when the last such window
 // renews (zero when one doesn't say). noCredits: it is a Codex account
-// held at 100% as it is set not to spend its credits (cap is 100 then).
+// held at 100% as it is set not to spend its credits (cap is 100 then),
+// or with extra a Claude account as it is set not to spend extra usage
+// (provider.ClaudeExtraUsage) or its extra usage is at its cap.
 type capHold struct {
 	cap  int
 	used float64
@@ -118,9 +131,13 @@ type capHold struct {
 	unit          string
 	back          time.Time
 	noCredits     bool
+	extra         bool
 	// unread: held by a careful provider as its usage can't be told, why
 	// (carefulDoubt), cap then the account's own
 	unread string
+	// turn: held short of cap, as a turn there is taken to spend this
+	// many points, and those come back no reading has yet (nearCapHeld)
+	turn float64
 	// spend: a key held at the spend cap set on it (provider.SpendCap),
 	// cap then 100 and used the share of it spent
 	spend *spendHold
@@ -147,6 +164,18 @@ func spendHeld(p provider.Provider, k provider.KeyAccount, now time.Time) *capHo
 		return nil
 	}
 	return &capHold{cap: 100, used: 100 * spent / sc.USD, back: reset, spend: &spendHold{usd: sc.USD, spent: spent, period: sc.Period, since: start}}
+}
+
+// keyCapHeld is how the key k of p is held at the usage cap set on it (the
+// share of its own windows, provider/account_caps.go) for model at now, nil
+// when nothing holds it. A key whose windows aren't known (not read yet, or
+// the read failed) is not held: unknown is not spent.
+func keyCapHeld(p provider.Provider, k provider.KeyAccount, model string, now time.Time) *capHold {
+	h := p.KeyCapHeld(k, model, now, keyAllowance)
+	if h == nil {
+		return nil
+	}
+	return &capHold{cap: h.Cap, used: h.Used, back: h.Back, amount: h.Amount, count: h.Count, unit: h.Unit}
 }
 
 // label names a candidate in a call's record: the provider, and the key
@@ -438,6 +467,9 @@ func perKeyEvery(p provider.Provider, model string, from provider.Protocol) (out
 	spends := map[int]*capHold{}
 	on, unlisted, off, noURL := p.KeysFor(model, func(k provider.KeyOn) bool {
 		h := spendHeld(p, k.KeyAccount, now)
+		if h == nil {
+			h = keyCapHeld(p, k.KeyAccount, model, now)
+		}
 		if h != nil {
 			spends[k.Rank] = h
 		}
@@ -561,6 +593,9 @@ func (s *Server) planPaused(p provider.Provider, model string, from provider.Pro
 		pl.order = append(pl.order, asideOf(aside, q, fallback, from)...)
 		cs = append(cs, aside...)
 		for _, c := range left {
+			if fallback && q.NoStandIn && !p.NoStandIn {
+				continue // no last resort for another's request either
+			}
 			w := weighed(c, q, weighing{}, fallback, from)
 			w.Unlisted = true
 			pl.left = append(pl.left, w)
@@ -603,16 +638,45 @@ func (s *Server) planPaused(p provider.Provider, model string, from provider.Pro
 		seen[fp.ID+"/"+fm] = true
 		out = append(out, add(fp, fm, true)...)
 	}
+	out, pl.order, pl.left, _ = standInsOut(out, pl.order, pl.left, !p.NoStandIn)
 	return restLast(out, pl)
 }
 
+// standInsOut leaves out, of cs in the order planned (before a failure
+// rests one or a rate limit sinks it, so a local model that is down still
+// counts as first), each key or account of a provider set never to take
+// another model's request (provider.NoStandIn) that comes after one of a
+// provider not so set, and says so on left (sonnnnnnnnnnnna on X: a local
+// uncensored model that fails must not hand its request to a vendor that
+// bans for it). other is true when the request went first to a provider
+// not so set, which may have nothing planned (its model off, its accounts
+// at their caps), and comes back true once one such was seen. order is
+// cs's rows, as restLast takes them.
+func standInsOut(cs []candidate, order, left []Weighed, other bool) ([]candidate, []Weighed, []Weighed, bool) {
+	keep := cs[:0:0]
+	kept := order[:0:0]
+	for i, c := range cs {
+		if !c.p.NoStandIn {
+			other = true
+		} else if other {
+			w := order[i]
+			w.StandIn, w.Unlisted = true, true
+			left = append(left, w)
+			continue
+		}
+		keep, kept = append(keep, c), append(kept, order[i])
+	}
+	return keep, append(kept, order[len(cs):]...), left, other
+}
+
 // groupsAfter is p with the routing groups the user built that have p's
-// model in them (provider.GroupsAfter) added after its own fallbacks,
-// those it has already left out; ok is false when there are none to add.
-func groupsAfter(p provider.Provider, model string) (provider.Provider, bool) {
+// model in them (provider.GroupsAfter), then also, added after its own
+// fallbacks, those it has already left out; ok is false when there are
+// none to add.
+func groupsAfter(p provider.Provider, model string, also ...string) (provider.Provider, bool) {
 	var add []string
-	for _, id := range provider.GroupsAfter(p.ID + "/" + model) {
-		if !slices.Contains(p.Fallback, id) {
+	for _, id := range append(provider.GroupsAfter(p.ID+"/"+model), also...) {
+		if !slices.Contains(p.Fallback, id) && !slices.Contains(add, id) {
 			add = append(add, id)
 		}
 	}
@@ -666,10 +730,15 @@ func planFallbackGroup(g provider.Group, ms []provider.Member, from provider.Pro
 // too, within its own order (#2255), before g's Sink orders the whole.
 // A member's fallbacks are not the group's.
 func (s *Server) planGroup(g provider.Group, ms []provider.Member, from provider.Protocol) ([]candidate, planned) {
-	var pl planned
+	pl := planned{routing: g.Routing, grouped: true}
 	var asides []candidate
 	var wAsides []Weighed
 	out := planLevel(g, ms, 0, from, &pl, &asides, &wAsides, nil)
+	// a member never another's stand-in goes only where the group's
+	// first, or those before it, are so set too
+	var other bool
+	out, pl.order, pl.left, other = standInsOut(out, pl.order, pl.left, false)
+	asides, wAsides, pl.left, _ = standInsOut(asides, wAsides, pl.left, other)
 	if sinks(g.Sinks(), g.Routing) {
 		out, pl.order = sinkPlanned(out, pl.order)
 	}
@@ -751,8 +820,9 @@ func planLevel(g provider.Group, ms []provider.Member, depth int, from provider.
 		// the same model at another effort is another member's
 		for _, l := range [][]candidate{cs, aside, left, barred} {
 			for i := range l {
-				l[i].effort, l[i].levels, l[i].effortMap, l[i].fast = m.Effort, m.Levels, m.EffortMap, m.Fast
+				l[i].effort, l[i].levels, l[i].effortMap, l[i].fast, l[i].ultra = m.Effort, m.Levels, m.EffortMap, m.Fast, m.Ultra
 				l[i].firstToken = innerFirstToken(m)
+				l[i].redact = m.Masking()
 				l[i].patience = innerPatience(m)
 				if len(m.Path) > 0 {
 					l[i].member = m.Path[0]
@@ -956,7 +1026,8 @@ func ownRouting(p provider.Provider, g provider.Group) bool {
 
 // capHeld is how the account acct of p is held at its usage cap for
 // model at now — a window at or past its own cap, else the account's — or
-// at 100% as a Codex account set not to spend its credits; nil when
+// at 100% as a Codex account set not to spend its credits or a Claude
+// account not to spend extra usage; nil when
 // nothing holds it or every window is below its share. Its windows
 // are those last read (allowances), as smart routing weighs them.
 func capHeld(p, acct provider.Provider, model string, now time.Time) *capHold {
@@ -986,7 +1057,7 @@ func capHeld(p, acct provider.Provider, model string, now time.Time) *capHold {
 		}
 		return nil
 	}
-	return &capHold{cap: h.Cap, used: h.Used, back: h.Back, noCredits: h.Credits, amount: h.Amount, count: h.Count, unit: h.Unit}
+	return &capHold{cap: h.Cap, used: h.Used, back: h.Back, noCredits: h.Credits, extra: h.Credits && a.Agent == "claude", amount: h.Amount, count: h.Count, unit: h.Unit}
 }
 
 // cappedError says why a request for model went nowhere when every account
@@ -1014,15 +1085,15 @@ func cappedError(model string, ws []Weighed, now time.Time) (string, time.Time) 
 		return msg + "; and " + strings.Join(spends, "; ") + " (to use it, " + spendAdvice + ")", soonest
 	}
 	if unread(ws) {
-		return fmt.Sprintf("usage cap reached: every account that serves %q is held at the usage cap set on it in magpie, or held as its usage can't be told right now — %s. magpie reads it again at the next request and uses it once it is under its cap; %s, or turn off Check usage near the cap (Providers → the provider's accounts, or magpie provider pool <id> --careful off)", model, strings.Join(held, "; "), heldAdvice(capped, noCredits)), soonest
+		return fmt.Sprintf("usage cap reached: every account that serves %q is held at the usage cap set on it in magpie, or held as its usage can't be told right now — %s. magpie reads it again at the next request and uses it once it is under its cap; %s, or turn off Check usage near the cap (Providers → the provider's accounts, or magpie provider pool <id> --careful off)", model, strings.Join(held, "; "), heldAdvice(ws)), soonest
 	}
 	switch {
 	case !noCredits:
-		return fmt.Sprintf("usage cap reached: every account that serves %q is held at the usage cap set on it in magpie — %s. magpie uses it again once that window renews; %s", model, strings.Join(held, "; "), heldAdvice(capped, noCredits)), soonest
+		return fmt.Sprintf("usage cap reached: every account that serves %q is held at the usage cap set on it in magpie — %s. magpie uses it again once that window renews; %s", model, strings.Join(held, "; "), heldAdvice(ws)), soonest
 	case !capped:
-		return fmt.Sprintf("usage limit reached: every account that serves %q has used up its allowance and is set in magpie not to spend its credits — %s. magpie uses it again once that window renews; %s", model, strings.Join(held, "; "), heldAdvice(capped, noCredits)), soonest
+		return fmt.Sprintf("usage limit reached: every account that serves %q has used up its allowance and is set in magpie not to spend %s — %s. magpie uses it again once that window renews; %s", model, notSpent(ws), strings.Join(held, "; "), heldAdvice(ws)), soonest
 	}
-	return fmt.Sprintf("usage limit reached: every account that serves %q is held by magpie — %s. magpie uses it again once that window renews; %s", model, strings.Join(held, "; "), heldAdvice(capped, noCredits)), soonest
+	return fmt.Sprintf("usage limit reached: every account that serves %q is held by magpie — %s. magpie uses it again once that window renews; %s", model, strings.Join(held, "; "), heldAdvice(ws)), soonest
 }
 
 // checkpointCappedError is cappedError for a request whose native
@@ -1031,8 +1102,7 @@ func cappedError(model string, ws []Weighed, now time.Time) (string, time.Time) 
 // not because they are held too (#2517).
 func checkpointCappedError(model string, cp checkpointWriter, ws []Weighed, now time.Time) (string, time.Time) {
 	held, soonest := heldReasons(ws, now)
-	capped, noCredits := heldBy(ws)
-	return fmt.Sprintf("usage limit reached on the one account this conversation can go to — %s. The conversation was compacted natively by %s, and only that key or account can read the compaction it sealed, so magpie doesn't send it to another account that serves %q, which would refuse it; the routing mode and how conversations stay don't change that. magpie uses it again once that window renews; %s, or start a new conversation", strings.Join(held, "; "), cp.Who, model, heldAdvice(capped, noCredits)), soonest
+	return fmt.Sprintf("usage limit reached on the one account this conversation can go to — %s. The conversation was compacted natively by %s, and only that key or account can read the compaction it sealed, so magpie doesn't send it to another account that serves %q, which would refuse it; the routing mode and how conversations stay don't change that. magpie uses it again once that window renews; %s, or start a new conversation", strings.Join(held, "; "), cp.Who, model, heldAdvice(ws)), soonest
 }
 
 // heldReasons is what holds each account of ws held at a share, and the
@@ -1045,6 +1115,9 @@ func heldReasons(ws []Weighed, now time.Time) ([]string, time.Time) {
 			continue
 		}
 		s := fmt.Sprintf("%s (%s) is at %.0f%% of a usage window, past its %d%% cap", w.Name, w.Who, w.Used, w.Capped)
+		if w.CapTurn > 0 && w.Used < float64(w.Capped) {
+			s = fmt.Sprintf("%s (%s) is at %.0f%% of a usage window, and its next turn would take it past its %d%% cap: a turn there has spent up to %s points", w.Name, w.Who, w.Used, w.Capped, amountText(w.CapTurn))
+		}
 		if w.CapAmount > 0 {
 			s = fmt.Sprintf("%s (%s) has used %s %s of a usage window, past its cap of %s", w.Name, w.Who, amountText(w.CapCount), w.CapUnit, amountText(w.CapAmount))
 		}
@@ -1053,6 +1126,9 @@ func heldReasons(ws []Weighed, now time.Time) ([]string, time.Time) {
 		}
 		if w.NoCredits {
 			s = fmt.Sprintf("%s (%s) has used up a usage window and is set not to spend its credits", w.Name, w.Who)
+			if w.ExtraUsage {
+				s = fmt.Sprintf("%s (%s) has used up a usage window and is set not to spend extra usage", w.Name, w.Who)
+			}
 		}
 		if w.Unread != "" {
 			s = fmt.Sprintf("%s (%s) is held, as %s and its provider is set to check usage near the cap", w.Name, w.Who, w.Unread)
@@ -1112,15 +1188,48 @@ func spendPeriod(period string, since *time.Time, now time.Time) string {
 	return "for today"
 }
 
-// heldAdvice is how to go on now past what heldBy says holds.
-func heldAdvice(capped, noCredits bool) string {
-	switch {
-	case !noCredits:
+// heldAdvice is how to go on now past what heldBy says holds, by what
+// ws holds back from being spent: a Codex account's credits, a Claude
+// account's extra usage, or both.
+func heldAdvice(ws []Weighed) string {
+	capped, noCredits := heldBy(ws)
+	if !noCredits {
 		return "raise or lift the cap in magpie (Providers → the account's cap, or magpie provider account-cap)"
-	case !capped:
-		return "to go on now, if an account holds credits, let it spend them (Usage → the account's Use credits, or magpie quota credits <account> on)"
 	}
-	return "to go on now, raise or lift a cap (Providers → the account's cap, or magpie provider account-cap) or, if an account holds credits, let it spend them (Usage → the account's Use credits, or magpie quota credits <account> on)"
+	credits, extra := heldSpends(ws)
+	var let []string
+	if credits {
+		let = append(let, "if an account holds credits, let it spend them (Usage → the account's Use credits, or magpie quota credits <account> on)")
+	}
+	if extra {
+		let = append(let, "let a Claude account spend extra usage (Providers → Claude → Advanced → Spend extra usage on, or magpie settings set claudeNoExtraUsage off) or lift the cap on its Usage credits")
+	}
+	if !capped {
+		return "to go on now, " + strings.Join(let, ", or ")
+	}
+	return "to go on now, raise or lift a cap (Providers → the account's cap, or magpie provider account-cap) or " + strings.Join(let, ", or ")
+}
+
+// heldSpends says what the accounts of ws held at 100% are held from
+// spending: a Codex account's credits, a Claude account's extra usage.
+func heldSpends(ws []Weighed) (credits, extra bool) {
+	for _, w := range ws {
+		if w.Capped > 0 && w.NoCredits {
+			credits, extra = credits || !w.ExtraUsage, extra || w.ExtraUsage
+		}
+	}
+	return credits, extra
+}
+
+// notSpent names what heldSpends says ws's accounts don't spend.
+func notSpent(ws []Weighed) string {
+	switch credits, extra := heldSpends(ws); {
+	case extra && credits:
+		return "its credits or extra usage"
+	case extra:
+		return "extra usage"
+	}
+	return "its credits"
 }
 
 // heldBy says what holds the accounts of ws held at a share: a usage cap
@@ -1141,9 +1250,9 @@ func checkpointCappedRecord(ws []Weighed) string {
 	case !noCredits:
 		return "native compaction's account at its usage cap"
 	case !capped:
-		return "native compaction's account held: set not to spend its credits"
+		return "native compaction's account held: set not to spend " + notSpent(ws)
 	}
-	return "native compaction's account held: at its usage cap or set not to spend its credits"
+	return "native compaction's account held: at its usage cap or set not to spend " + notSpent(ws)
 }
 
 // cappedRecord is the call's record of the same refusal as cappedError,
@@ -1159,9 +1268,9 @@ func cappedRecord(ws []Weighed) string {
 	case !noCredits:
 		return "every account at its usage cap"
 	case !capped:
-		return "every account held: set not to spend its credits"
+		return "every account held: set not to spend " + notSpent(ws)
 	}
-	return "every account held: at its usage cap or set not to spend its credits"
+	return "every account held: at its usage cap or set not to spend " + notSpent(ws)
 }
 
 // unread says whether one of ws is held as its usage can't be told
@@ -1318,7 +1427,7 @@ func lapsedFail(c candidate, fail string, status int, body []byte) bool {
 }
 
 // lapseWords are a vendor's words of a sign-in gone, in a 403.
-var lapseWords = regexp.MustCompile(`(?i)\btoken_(revoked|invalidated|expired)\b|invalid_grant|unauthori[sz]ed|authenticat|oauth|sign(ed)?[- ]?in|(token|session|credential)s? (has |have )?(expired|been revoked|was revoked)`)
+var lapseWords = lazyre.New(`(?i)\btoken_(revoked|invalidated|expired)\b|invalid_grant|unauthori[sz]ed|authenticat|oauth|sign(ed)?[- ]?in|(token|session|credential)s? (has |have )?(expired|been revoked|was revoked)`)
 
 // lapsedRetryAfter marks h, a 429 a caller with no user bound is told
 // when the account its request would go to has to be signed in again (the
@@ -1448,7 +1557,7 @@ func barredOf(cs []candidate, q provider.Provider, fallback bool, from provider.
 		w := weighed(c, q, weighing{}, fallback, from)
 		w.Unlisted, w.Via = true, via
 		if h := c.capped; h != nil {
-			w.Capped, w.Used, w.NoCredits, w.Unread = h.cap, h.used, h.noCredits, h.unread
+			w.Capped, w.Used, w.NoCredits, w.ExtraUsage, w.Unread, w.CapTurn = h.cap, h.used, h.noCredits, h.extra, h.unread, h.turn
 			w.CapAmount, w.CapCount, w.CapUnit = h.amount, h.count, h.unit
 			if sp := h.spend; sp != nil {
 				w.SpendCap, w.Spent, w.SpendPeriod = sp.usd, sp.spent, sp.period
@@ -1562,8 +1671,15 @@ func busyOf(c candidate, over int, now time.Time) (float64, bool) {
 // rests a member (only the model, by restID), so it isn't left out over
 // those. The trace keeps every member, the resting ones with their rest.
 func probeOne(cs []candidate) []candidate {
+	out, _ := probeLeft(cs)
+	return out
+}
+
+// probeLeft is probeOne, with the resting candidates it left out too, in
+// their order.
+func probeLeft(cs []candidate) (asked, left []candidate) {
 	if len(cs) < 2 {
-		return cs
+		return cs, nil
 	}
 	soonest := -1
 	var until time.Time
@@ -1583,13 +1699,52 @@ func probeOne(cs []candidate) []candidate {
 		}
 	}
 	if rests < 2 {
-		return cs
+		return cs, nil
 	}
 	out := make([]candidate, 0, len(cs)-rests+1)
 	for i, c := range cs {
 		if i == soonest || !rest[i] {
 			out = append(out, c)
+		} else {
+			left = append(left, c)
 		}
+	}
+	return out, left
+}
+
+// briefLeftOf is, of the candidates probeLeft left out, those resting
+// only for a while magpie guessed: a moment's rate limit (a 429 naming no
+// time), an outage (a 5xx, a timeout, no connection) or a slow first
+// token, each a minute and longer each time again. The one back soonest
+// comes first. When the last candidate a request asks fails for anything
+// about itself rather than the request, they are asked next, one at a
+// time, before the last one is asked again or the agent is told
+// (justforlxz on X: a group's member answered 429 again and again, and
+// its other member, resting from a 429 of its own a while before, was
+// never asked; "其他的错误码也要处理", a 5xx or a bad key the same). A
+// rest for quota, credit, a refused key, a restriction, or till a time
+// its vendor named still keeps its member out (#1799): a guess at one
+// provider's moment says nothing of another's, and those say when.
+func briefLeftOf(left []candidate) []candidate {
+	type held struct {
+		c     candidate
+		until time.Time
+	}
+	var hs []held
+	for _, c := range left {
+		r, ok := restOf(c.restKey())
+		if !ok && c.restID() != c.restKey() {
+			r, ok = restOf(c.restID())
+		}
+		if !ok || r.Why != failRate && r.Why != failOther && r.Why != failSlow || r.there || vendorTimed(c, r) {
+			continue
+		}
+		hs = append(hs, held{c, r.Until})
+	}
+	slices.SortStableFunc(hs, func(a, b held) int { return a.until.Compare(b.until) })
+	out := make([]candidate, 0, len(hs))
+	for _, h := range hs {
+		out = append(out, h.c)
 	}
 	return out
 }
@@ -1782,7 +1937,69 @@ var restingUntil = struct {
 	// found, from whichever page lifted it (zoecats on Discord: Try now
 	// in the provider's editor left Routing at 429 until a restart)
 	lifted map[string]time.Time
+	// renewAsked is, by the key it rests by, the end of a rest the vendor
+	// timed that a reading's renewal had asked again once
+	// (askOnRenewalLocked): not asked so again till another time is named
+	renewAsked map[string]time.Time
+	// askedResting is when each candidate was last asked while it rested,
+	// by the key it rests by: the one probeOne kept, or one handed a
+	// request (briefLeftOf). One asked so lately isn't handed another
+	// (handOnEvery)
+	askedResting map[string]time.Time
 }{m: map[string]time.Time{}, note: map[string]Rest{}, lifted: map[string]time.Time{}}
+
+// handOnEvery is how often at most a member resting for a while magpie
+// guessed is handed a request another failed (briefLeftOf), counting the
+// requests that asked it as the one back soonest (#1799). A group that is
+// down whole is asked one member a request, as before, and each other
+// member once in handOnEvery, not once a request.
+var handOnEvery = 30 * time.Second
+
+// noteAskedResting notes that c is asked now while it rests.
+func noteAskedResting(c candidate) {
+	if _, ok := restingOf(c); !ok {
+		return
+	}
+	now := time.Now()
+	restingUntil.Lock()
+	defer restingUntil.Unlock()
+	if restingUntil.askedResting == nil {
+		restingUntil.askedResting = map[string]time.Time{}
+	}
+	for k, at := range restingUntil.askedResting {
+		if now.Sub(at) >= handOnEvery {
+			delete(restingUntil.askedResting, k)
+		}
+	}
+	restingUntil.askedResting[c.restKey()] = now
+}
+
+// askedLately tells whether c was asked while it rested in the last
+// handOnEvery.
+func askedLately(c candidate) bool {
+	restingUntil.Lock()
+	defer restingUntil.Unlock()
+	at, ok := restingUntil.askedResting[c.restKey()]
+	return ok && time.Since(at) < handOnEvery
+}
+
+// nextBrief takes from left the first not asked lately while it rested,
+// noting it asked, and returns the rest after it. ok is false for none.
+// A member resting after an outage or a slow answer of its own is taken
+// only when the one that failed now failed for a moment too (brief: busy,
+// overloaded, a 5xx, no connection, slow): a group whose members are down
+// isn't asked each of them for one member's spent credit or refused key
+// (#1799). One resting for a rate limit is taken for any failure of the
+// member's own: its rest says only it was asked too often.
+func nextBrief(left []candidate, brief bool) (c candidate, rest []candidate, ok bool) {
+	for i, m := range left {
+		if r, _ := restingOf(m); (brief || r.Why == failRate) && !askedLately(m) {
+			noteAskedResting(m)
+			return m, slices.Delete(slices.Clone(left), i, i+1), true
+		}
+	}
+	return candidate{}, nil, false
+}
 
 // liftedLocked notes that the rest by key was lifted now, with
 // restingUntil held. A lift older than any rest can be is let go.
@@ -1793,6 +2010,11 @@ func liftedLocked(key string, now time.Time) {
 		}
 	}
 	restingUntil.lifted[key] = now
+	// the limit it was shown for is over too (limit_notice.go): written
+	// by saveDropped once the lock is let go
+	if dropNotice(key) {
+		noticesDropped.Store(true)
+	}
 }
 
 // liftedRests is when each rest lifted before its time was lifted, by
@@ -1830,7 +2052,7 @@ func restOf(id string) (Rest, bool) {
 
 // quotaWords are how vendors say "out of quota" or "slow down" when their
 // status code doesn't: some answer 400 or 403 with it.
-var quotaWords = regexp.MustCompile(`(?i)quota|insufficient|balance|credit|billing|out of budget|budget (exceeded|exhausted)|exceeded|rate.?limit|usage.?limit|limit.?reached|hit your .*limit|limit.{0,24}resets|too many requests|overloaded|余额|额度|欠费|限流|频率|频繁|速率|套餐|用量|上限`)
+var quotaWords = lazyre.New(`(?i)quota|insufficient|balance|credit|billing|out of budget|budget (exceeded|exhausted)|exceeded|rate.?limit|usage.?limit|limit.?reached|(?:hit|reached) your .*limit|limit.{0,24}resets|too many requests|overloaded|余额|额度|欠费|限流|频率|频繁|速率|套餐|用量|上限`)
 
 // quotaSaid is whether an error's words, with no status to go by, say
 // out of quota or slow down: quotaWords, unless they say the conversation
@@ -1854,6 +2076,15 @@ var unservedWords = provider.ModelUnserved
 // and its other models are asked as before. A refusal that also says
 // quota, credit or a rate limit is about the account, and rests it.
 func modelRefused(status int, body []byte) bool {
+	if status >= 500 {
+		// a relay pooling accounts says why each refused it in the last
+		// one's words (poolLastError): when those are the model's, the
+		// model is what the relay can't serve, not the key
+		if m := poolLastError.FindSubmatch(wordsOf(body)); m != nil {
+			return modelRefused(http.StatusNotFound, m[1])
+		}
+		return false
+	}
 	if modelRetired(status, body) {
 		return true
 	}
@@ -1866,6 +2097,18 @@ func modelRefused(status int, body []byte) bool {
 	body = wordsOf(body)
 	return unservedWords.Match(body) && !quotaWords.Match(body) && !refusedWords.Match(body) && !zdrRefused(status, body)
 }
+
+// poolLastError is a relay that pools accounts (CLIProxyAPI) answering,
+// once every account it has for the model refused, its 503
+// "auth_unavailable: no auth available (providers=codex, model=gpt-6-sol;
+// last upstream error: model_not_found: The 'gpt-6-sol' model is not
+// supported when using Codex with a ChatGPT account.)" (Jray05343207 on
+// X): its accounts are ChatGPT plans that lack the model, which the relay
+// lists all the same. Read as the 503 it came with, it rested the whole
+// key as an outage, with every model on it, and another provider of the
+// model was never asked for it. The words after "last upstream error:"
+// are the refusal itself.
+var poolLastError = lazyre.New(`(?i)no auth available \(providers=[^;)"]*; last upstream error: ([^"\n]+)`)
 
 // codeAssistModelMissing says a Google account's Code Assist — the
 // Antigravity or Gemini CLI built-in's — answered 404 NOT_FOUND
@@ -1881,7 +2124,7 @@ func codeAssistModelMissing(p provider.Provider, status int, body []byte) bool {
 	if p.Account.Agent != "antigravity" && p.Account.Agent != "gemini" {
 		return false
 	}
-	return bytes.Contains(body, []byte("NOT_FOUND")) || bytes.Contains(bytes.ToLower(body), []byte("not found"))
+	return bodyHas(body, "NOT_FOUND") || bodyHas(bytes.ToLower(body), "not found")
 }
 
 // retiredWords are how a vendor says the model is retired, though its
@@ -1889,7 +2132,7 @@ func codeAssistModelMissing(p provider.Provider, status int, body []byte) bool {
 // {"type":"ModelDeprecated","message":"Model exo-free has been
 // deprecated."}} (MOMO on Discord), OpenAI's "The model … has been
 // deprecated".
-var retiredWords = regexp.MustCompile(`(?i)"ModelDeprecated"|model_deprecated|model.{0,80}(has been|was|is now|is) (deprecated|retired|discontinued|decommissioned|sunset)`)
+var retiredWords = lazyre.New(`(?i)"ModelDeprecated"|model_deprecated|model.{0,80}(has been|was|is now|is) (deprecated|retired|discontinued|decommissioned|sunset)`)
 
 // modelRetired says the vendor turned the request away because the model
 // is retired there: it leaves that provider's place in the lists
@@ -1923,13 +2166,19 @@ func modelRetired(status int, body []byte) bool {
 // glm-5-free is not supported"). Not its "is not supported for format
 // anthropic", a model served on another API (wrongEndpoint), and not its
 // AuthError "Invalid API key." for a key it doesn't take.
-var zenModelGone = regexp.MustCompile(`(^|[\s:"])Model [^"\s]+ is not supported("|\s*$)`)
+var zenModelGone = lazyre.New(`(^|[\s:"])Model [^"\s]+ is not supported("|\s*$)`)
 
 // refusedWords are how a vendor says it won't take requests from this
 // client at all — WorkBuddy's "Illegal API invocation from an unapproved
 // channel" to a chat opening with another agent's own system prompt — a
 // refusal of the provider, not of the request, another member may serve.
-var refusedWords = regexp.MustCompile(`(?i)unapproved channel|illegal api invocation`)
+// The AutoClaw plugin's 406 says it in its own words: "AutoClaw refuses
+// chats whose system prompt carries another agent's identity line …, so an
+// unknown one needs another provider in this group". Read as anything
+// else, the group stopped at AutoClaw, and its six other members, which
+// take the same prompt, were never asked (plugins#1094: ZCode's subagent
+// line).
+var refusedWords = lazyre.New(`(?i)unapproved channel|illegal api invocation|system prompt carries another agent's identity line`)
 
 // promptRefused says a vendor answered with that refusal: the agent's
 // prompt, not the account, is at fault.
@@ -1944,7 +2193,9 @@ func promptRefused(status int, body []byte) bool {
 // JSON schema: OpenCode Go's 400 "JSON schema exceeds the maximum nesting
 // depth of 10 levels" on muse-spark-1.3-contributor for Claude Code's MCP
 // tools (#1870), which another member's model may take as they are; and a
-// custom tool turned away (customToolRefusal, DeepSeek's "Unsupported
+// Huawei CodeArts's HTTP 200 "The request param is invalid" over a
+// parameter it can't take, InferHub.001001005.400 (a `stop` array, #6342),
+// which the plugin now sends as a string; and a custom tool turned away (customToolRefusal, DeepSeek's "Unsupported
 // custom tool: 'exec'", #2656) where no translation took it in. A
 // request missing what every API requires ("field required") or too long
 // for the model isn't one. Google's refusal of a function declaration's
@@ -1958,8 +2209,12 @@ func promptRefused(status int, body []byte) bool {
 // specified other fields alongside any_of. When using any_of, it must be
 // the only field set." (#5374, worksyang) — a description beside an
 // anyOf, which Google's Schema takes alone, the reporter's same tools
-// another member took.
-var shapeWords = regexp.MustCompile(`(?i)failed to deserialize|unknown (item |content |input )?(type|variant|field|parameter)|unknown_parameter|unrecognized (request argument|field|parameter)|extra (inputs|fields) are not permitted|additional properties are not allowed|schema exceeds the maximum (nesting )?depth|schema[^"]{0,60}\bnesting depth\b|function_declarations\[\d+\]\.parameters\b|schema specified other fields alongside any_?of`)
+// another member took. And pydantic's word for an item whose type its
+// tagged union has no member for, a DeepSeek channel's 422 "Input tag
+// 'reasoning' found using 'type' does not match any of the expected tags:
+// 'message', 'tool_result'" (yyhhyyyyyy on X): the same kind as xAI's
+// unknown item type, which DeepSeek's own API, another member, takes.
+var shapeWords = lazyre.New(`(?i)failed to deserialize|unknown (item |content |input )?(type|variant|field|parameter)|does not match any of the expected tags|unknown_parameter|unrecognized (request argument|field|parameter)|extra (inputs|fields) are not permitted|additional properties are not allowed|schema exceeds the maximum (nesting )?depth|schema[^"]{0,60}\bnesting depth\b|function_declarations\[\d+\]\.parameters\b|schema specified other fields alongside any_?of|InferHub\.001001005\.400`)
 
 // unsaidWords are Command Code's Provider API turning a request away with
 // nothing but a trace id: {"message":"invalid request error trace_id:
@@ -1976,7 +2231,7 @@ var shapeWords = regexp.MustCompile(`(?i)failed to deserialize|unknown (item |co
 // that says so names the model's context length before the trace id, and
 // isn't one. The message may come after a provider's name ("Command Code:
 // "), as magpie tells it on.
-var unsaidWords = regexp.MustCompile(`(?i)(^|"|\\"|: )invalid request error trace_id: [0-9a-f]{16,}(\\?"|\s*$)`)
+var unsaidWords = lazyre.New(`(?i)(^|"|\\"|: )invalid request error trace_id: [0-9a-f]{16,}(\\?"|\s*$)`)
 
 // shapeRefused says a request failed over its shape alone: the next
 // member is asked, and this one doesn't rest, as nothing is wrong with it.
@@ -2021,7 +2276,7 @@ func shapeRefused(status int, body []byte) bool {
 // again (regionFresh).
 // A request's own field named location ("location field is not
 // supported") isn't one.
-var regionWords = regexp.MustCompile(`(?i)\buser location is not supported for the api use\b|unsupported_country_region_territory|country, region,? or territory not supported`)
+var regionWords = lazyre.New(`(?i)\buser location is not supported for the api use\b|unsupported_country_region_territory|country, region,? or territory not supported`)
 
 // regionRefused says the vendor refused the request for where it came
 // from, with regionWords.
@@ -2031,7 +2286,7 @@ func regionRefused(status int, body []byte) bool {
 
 // googleRegionWords is Google's wording of the refusal (Gemini, Code
 // Assist, Antigravity), which names the vendor in regionNote.
-var googleRegionWords = regexp.MustCompile(`(?i)\buser location is not supported for the api use\b`)
+var googleRegionWords = lazyre.New(`(?i)\buser location is not supported for the api use\b`)
 
 // regionNote is what the agent is told beside a refusal of where the
 // request came from (regionRefused), or "" for any other reply: the
@@ -2067,7 +2322,7 @@ func explained(p provider.Provider, model string, res *http.Response, b []byte) 
 // same history on every account and model the backend serves, and the
 // history as plain text is answered, so it is about the request, not the
 // account: asked again there, it only drains the accounts' allowances.
-var protectionWords = regexp.MustCompile(`(?i)response protection is unavailable`)
+var protectionWords = lazyre.New(`(?i)response protection is unavailable`)
 
 // protectionRefused says the vendor turned the request's content away
 // with protectionWords: the account is not at fault, and none of its
@@ -2087,7 +2342,7 @@ func protectionRefused(status int, body []byte) bool {
 // where the error names its code, not in its words: "…a different
 // model.","type":"invalid_request_error" reads as a model unserved
 // (unservedWords) otherwise.
-var zdrCoded = regexp.MustCompile(`\\?"(type|code)\\?"\s*:\s*\\?"cmd_zdr_no_providers\\?"`)
+var zdrCoded = lazyre.New(`\\?"(type|code)\\?"\s*:\s*\\?"cmd_zdr_no_providers\\?"`)
 
 // zdrRefused says Command Code turned the request away for its Zero Data
 // Retention setting: a choice the user made for every request to the
@@ -2143,9 +2398,14 @@ func elsewhere(left []candidate, c candidate) []candidate {
 // Google's suspension of an account for its terms (googleSuspended): it
 // says the service was disabled in this account before the request came,
 // a ruling on the account, not on what was sent, so the provider's other
-// accounts are asked (bestony on Discord).
+// accounts are asked (bestony on Discord). Nor does Anthropic's disabling
+// of a Claude account or organization (claudeAccountOff): the same.
 func riskRefused(c candidate, status int, header http.Header, body []byte) bool {
-	return failureOf(c, status, body) == failRestricted && !remoteModelRest(c, failRestricted, header) && !googleSuspended(c.p, carriedStatus(status, body), body)
+	if failureOf(c, status, body) != failRestricted || remoteModelRest(c, failRestricted, header) {
+		return false
+	}
+	status = carriedStatus(status, body)
+	return !googleSuspended(c.p, status, body) && !claudeAccountOff(c.p, status, body)
 }
 
 // claudeAuthFailed is Claude Code's kind for a turn Anthropic refused the
@@ -2205,12 +2465,25 @@ func retryable(status int, body []byte) bool {
 		return false
 	case status == 401, status == 402, status == 403, status == 404, status == 408, status == 429, status >= 500:
 		return true
+	case status == http.StatusUnavailableForLegalReasons:
+		// a 451, whatever its body says: the vendor won't serve this
+		// request's content, or not from here (legalRefused). Another
+		// member, another vendor or account, may (Winnie7572 on X: a
+		// group ended at its first member's 451, five ready ones unasked)
+		return true
 	case modelRetired(status, body):
 		// another provider of the model may still serve it
 		return true
 	case status >= 400 && provider.EdgeBlocked(body):
 		// the vendor's firewall blocked this address (Alibaba Cloud's 405
 		// in front of zcode.z.ai): another provider goes another way
+		return true
+	case restrictedSaid(status, body):
+		// magpie's own restricted-account hint (ZCode's 405 code 3012,
+		// WorkBuddy's 11140) on any 4xx: the account is restricted, so
+		// another provider in the group can still serve the request
+		// (#7774); riskRefused keeps sibling accounts of the same
+		// provider out
 		return true
 	case status >= 400 && status < 500 && failure(status, raw) == failCredit:
 		// out of credit, as failure reads it, whatever the status: another
@@ -2219,6 +2492,16 @@ func retryable(status int, body []byte) bool {
 		// quotaWords' is in it, so a group never asked the account with
 		// 6,467 points and the empty one was never rested (#4095,
 		// mycf_711)
+		return true
+	case status >= 400 && status < 500 && claudeOffWords.Match(body):
+		// the account turned off (its organization disabled, on hold):
+		// nothing about the request, which another member may serve. A
+		// 400, it ended the group at the disabled account (Ramon317317)
+		return true
+	case status >= 400 && status < 500 && refusedWords.Match(body):
+		// the vendor turning the agent's prompt away, at whatever 4xx it
+		// picks: the AutoClaw plugin's 406 (plugins#1094) as much as
+		// WorkBuddy's 400. Another member may take the same prompt
 		return true
 	case status == 400, status == 422:
 		return quotaWords.Match(body) || unservedWords.Match(body) || refusedWords.Match(body) || shapeWords.Match(body) || unsaidWords.Match(body) || regionWords.Match(body) || zhipuImageRefusal.Match(body) || wrongEndpoint(status, body) ||
@@ -2230,6 +2513,29 @@ func retryable(status int, body []byte) bool {
 			reasoningBackRefused(body)
 	}
 	return false
+}
+
+// legalRefused says a failure is HTTP 451, Unavailable For Legal Reasons,
+// with no word of the region it came from (regionRefused reads those):
+// the vendor turning the request's content away. It names no account
+// fault, and no vendor's body is needed for it: StepFun's
+// censorship_blocked (#5089) is one, and a 451 that says nothing at all
+// is another, which ended a group at its first member with the same
+// account answering the request a word changed (Winnie7572 on X). It is
+// a refusal of the request: the group's next member is asked, and nobody
+// rests (holdWriter.settle, restAfter).
+func legalRefused(status int, body []byte) bool {
+	return status == http.StatusUnavailableForLegalReasons && !regionRefused(status, wordsOf(body))
+}
+
+// legalNote is a 451's refusal note: its reason, and the vendor's words,
+// or the status's own when it said none.
+func legalNote(body []byte) string {
+	said := strings.TrimSpace(provider.APIError(body, http.StatusText(http.StatusUnavailableForLegalReasons)))
+	if len(said) > 1000 {
+		said = said[:1000] + "…"
+	}
+	return refusedNote("451") + " — " + said
 }
 
 // lateRests says whether a reply that broke off after it began, with this
@@ -2263,11 +2569,11 @@ const lengthMargin = 0.5
 
 // lengthWords say the request is too long, or to make it shorter or start
 // over, without naming what overflowed.
-var lengthWords = regexp.MustCompile(`(?i)太长|过长|超长|精简|缩短|删减|(开启|新建|开始|重新开启)(一个)?新的?(对话|会话|聊天)|too (long|large|big)|shorten|reduce (the )?(length|size)|start a new (conversation|chat|session)`)
+var lengthWords = lazyre.New(`(?i)太长|过长|超长|精简|缩短|删减|(开启|新建|开始|重新开启)(一个)?新的?(对话|会话|聊天)|too (long|large|big)|shorten|reduce (the )?(length|size)|start a new (conversation|chat|session)`)
 
 // partWords name a part of the request whose length isn't the
 // conversation's: a picture, a file, the reply, a field, a name.
-var partWords = regexp.MustCompile(`(?i)图片|图像|文件|附件|输出|回复|名称|字段|参数|标题|image|picture|file|attachment|output|max_tokens|max_completion|completion|title|description`)
+var partWords = lazyre.New(`(?i)图片|图像|文件|附件|输出|回复|名称|字段|参数|标题|image|picture|file|attachment|output|max_tokens|max_completion|completion|title|description`)
 
 // saysLength says a request error's message speaks of the request's length
 // and of nothing else: not a pace, a quota, a part of the request.
@@ -2381,14 +2687,14 @@ func unsaidOverflows(p provider.Provider, status int) bool {
 // transportWords are a failure that never reached a vendor's answer, as Go,
 // Bun or Windows say it, or magpie's own words for a reply that broke off:
 // a request that met one may well fit, and is asked again.
-var transportWords = regexp.MustCompile(`(?i)dial (tcp|udp)|connectex|wsarecv|wsasend|i/o timeout|TLS handshake timeout|context deadline exceeded|Client\.Timeout|timeout awaiting response headers|connection (was )?(reset|refused|aborted|closed)|forcibly closed|broken pipe|unexpected EOF|no such host|network is unreachable|no route to host|server closed idle connection|Unable to connect|ConnectionRefused|ConnectionClosed|FailedToOpenSocket|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ECONNABORTED|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|EPIPE`)
+var transportWords = lazyre.New(`(?i)dial (tcp|udp)|connectex|wsarecv|wsasend|i/o timeout|TLS handshake timeout|context deadline exceeded|Client\.Timeout|timeout awaiting response headers|connection (was )?(reset|refused|aborted|closed)|forcibly closed|broken pipe|unexpected EOF|no such host|network is unreachable|no route to host|server closed idle connection|Unable to connect|ConnectionRefused|ConnectionClosed|FailedToOpenSocket|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ECONNABORTED|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|EPIPE`)
 
 // transportFailed says an error body is a transport failure rather than a
 // vendor's answer (transportWords), or one magpie made of a reply that
 // broke off or said nothing.
 func transportFailed(body []byte) bool {
 	return transportWords.Match(body) || bytes.Contains(body, []byte(errEndedShort.Error())) ||
-		bytes.Contains(body, []byte(didNotStream)) || magpieSaid(string(body))
+		bodyHas(body, didNotStream) || magpieSaid(string(body))
 }
 
 // noteHeld keeps n as the most prompt tokens the provider's model has
@@ -2459,7 +2765,7 @@ func windowIn(served func() []provider.Entry, p provider.Provider, model string)
 			return e.Context
 		}
 	}
-	return p.ContextOf(model)
+	return settings.Shared().CappedOwn(p.ContextOf(model))
 }
 
 const (
@@ -2497,19 +2803,28 @@ func passing(status int, header http.Header, body []byte, again int) (time.Durat
 	case wait > longestPause:
 		return 0, false
 	case busyStatus(status):
-		if bytes.Contains(body, []byte(didNotStream)) || bytes.Contains(body, []byte(cutVoidWords)) {
+		if bodyHas(body, didNotStream) || bodyHas(body, cutVoidWords) {
 			// a void cut at its length fails the same every ask: the
 			// budget went to reasoning, and mostly would again — the same
 			// one asked again would burn it twice over before the error
 			// (#2972). A group's next member still is.
 			return 0, false
 		}
+		if bodyHas(body, emptyReply) {
+			// a model that answered nothing was asked again in place
+			// already (emptyRetries); asking the whole request again as
+			// often as a vendor's outage multiplied the two, nine asks of a
+			// minute each for one turn (fwxkogaia on X: 170 to 230s
+			// before the 502). Once more, for a try that was not.
+			return wait, again < 1
+		}
 		return wait, again < lastRetries
 	case status == 429:
 		// a relay's 429 often says nothing of when (#503: "负载已饱和，请稍
 		// 后再试"); a plan used up or no money left won't clear in seconds,
-		// nor an account's token wall (walled)
-		return wait, again < rateRetries && failure(status, body) == failRate && !creditWords.Match(wordsOf(body)) && !walled(body)
+		// nor an account's token wall (walled); billing advice beside a
+		// limit per minute is not money spent (moneySaid, #7274)
+		return wait, again < rateRetries && failure(status, body) == failRate && !moneySaid(body) && !walled(body)
 	case regionRefused(status, wordsOf(body)):
 		// refused at the edge the connection reached, which a new
 		// connection a moment later may not be (#5182: answered 12s on);
@@ -2541,7 +2856,7 @@ var wallCodes = map[string]bool{"user_model_rate_limited": true}
 // with no label), which a moment does clear, and a GLM key asked again
 // in place stays so. The words and the id together are the label's own,
 // not words anywhere in the body a prompt may quote.
-var zcodeRateWall = regexp.MustCompile(`\[1302\]\[您的账户已达到速率限制[^\]]*\]\[[0-9a-fA-F]{16,}\]`)
+var zcodeRateWall = lazyre.New(`\[1302\]\[您的账户已达到速率限制[^\]]*\]\[[0-9a-fA-F]{16,}\]`)
 
 // walled says whether body is a refusal whose error.code is one of
 // wallCodes: the code where the vendor puts it, not the words anywhere in
@@ -2861,6 +3176,12 @@ type holdWriter struct {
 	// takes; slow says it took longer, and was let go with nothing sent
 	firstWait time.Duration
 	slow      bool
+	// stuck says the vendor said nothing for translatedQuietLongest
+	// while the agent was kept alive (keepQuiet), and the try was let go:
+	// the agent is told so as an error, never left with silence
+	stuck string
+	// name is the provider's, for what stuck tells the agent
+	name string
 	// budgeted says firstWait was cut to what was left of the walk's
 	// total time (groupBudget), so its running out is the budget's end,
 	// not this member being slow (#5113)
@@ -2897,12 +3218,27 @@ type holdWriter struct {
 	// upstreamKeys are the headers of the vendor's reply heardUpstream put
 	// in header (#4145)
 	upstreamKeys []string
+	// tierStamp, on a try for another magpie, says on the reply's header
+	// the tier the request went out at (stampTier), once it has a status
+	tierStamp func(http.Header)
+
+	// emptyFails: a routing group's member stands behind the try, and a
+	// reply of it that ends having said nothing at all fails it, for that
+	// member to answer instead (emptyEnded, #6712); spoke says the held
+	// reply has said something, read whole (wantWhole) past its first
+	// content
+	emptyFails, spoke bool
 
 	// over, when another candidate stands behind the try, reads what
 	// passes before its answer begins for a refusal to hand to the next
 	// one in the same stream (refusalHandover); handedOver says it was
 	over       *refusalHandover
 	handedOver bool
+
+	// retold is how the vendor's error the try wrote is told to the
+	// agent (retell): the held bytes keep magpie's reading of it, which
+	// the rest, the rate hold and the retired model are read from
+	retold []retelling
 }
 
 // onLoop sets what is told of a loop before it ends the reply (reask),
@@ -2950,6 +3286,9 @@ func (h *holdWriter) writeHeader(code int) {
 		return
 	}
 	h.status = code
+	if h.tierStamp != nil {
+		h.tierStamp(h.header)
+	}
 	if (h.hold || h.holdErrors) && code >= 400 {
 		return
 	}
@@ -2994,7 +3333,7 @@ func (h *holdWriter) Write(b []byte) (int, error) {
 	if h.slow {
 		return 0, errSlowStart
 	}
-	if h.looped != "" || h.relooped {
+	if h.looped != "" || h.relooped || h.stuck != "" {
 		return 0, errLooped
 	}
 	if h.handedOver {
@@ -3047,7 +3386,10 @@ func (h *holdWriter) Write(b []byte) (int, error) {
 	}
 	if h.passing {
 		h.sent(b)
-		return h.w.Write(b)
+		if n, err := h.w.Write(retell(h.retold, b)); err != nil {
+			return n, err
+		}
+		return len(b), nil
 	}
 	if !h.hold && h.status >= 400 {
 		// an error held only for what it says (holdErrors): its head is
@@ -3195,7 +3537,7 @@ func (h *holdWriter) see(b []byte) {
 		buf = append([]byte{'\n'}, b...) // the stream starts a line
 	}
 	for _, m := range streamEnds {
-		if bytes.Contains(buf, m) {
+		if bodyHasBytes(buf, m) {
 			h.ended = true
 			return
 		}
@@ -3370,7 +3712,18 @@ func (h *holdWriter) scan() {
 			// protocol's terminator after it; an error above cannot.
 			h.failure, h.failMsg, h.refused = status, msg, true
 			return
+		case eventEmptyEnd:
+			if h.emptyFails && !h.spoke && !h.thinking {
+				// nothing said, not even reasoning, and the reply over:
+				// its usage and terminator may follow, which nobody gets
+				h.failure, h.failMsg = http.StatusBadGateway, emptyEnded
+				if h.stop != nil {
+					h.stop()
+				}
+				return
+			}
 		}
+		h.spoke = true
 		if h.wantWhole {
 			if why, ok := endedIncomplete(rest[:end]); ok {
 				h.failure, h.failMsg = http.StatusBadGateway, why
@@ -3652,9 +4005,9 @@ func (h *holdWriter) refusalAfter(b []byte) {
 // too — the cost of missing one, a call the agent would run beside the
 // next member's, is the greater.
 func mayCall(b []byte) bool {
-	return bytes.Contains(b, []byte(`"tool_calls"`)) ||
-		bytes.Contains(b, []byte(`"tool_use"`)) ||
-		bytes.Contains(b, []byte(`"function_call"`))
+	return bodyHas(b, `"tool_calls"`) ||
+		bodyHas(b, `"tool_use"`) ||
+		bodyHas(b, `"function_call"`)
 }
 
 // mayRefuse is whether an event may be the safety filter's refusal, by the
@@ -3662,7 +4015,7 @@ func mayCall(b []byte) bool {
 // a reply that has begun goes through this.
 func mayRefuse(ev []byte) bool {
 	for _, w := range refusalSays {
-		if bytes.Contains(ev, w) {
+		if bodyHasBytes(ev, w) {
 			return true
 		}
 	}
@@ -3729,6 +4082,7 @@ func (h *holdWriter) errBody() []byte {
 // settle reads a reply held, once the try is over, for a refusal with
 // nothing said: a reply held whole, or an error status that is one.
 func (h *holdWriter) settle() {
+	defer h.settleLegal()
 	if h.passing || h.failure != 0 {
 		return
 	}
@@ -3752,8 +4106,15 @@ func (h *holdWriter) settle() {
 	if !h.whole {
 		return
 	}
-	if msg, ok := refusedReply(h.held.Bytes()); ok {
+	msg, refused, empty := readWhole(h.held.Bytes())
+	if refused {
 		h.failure, h.failMsg, h.refused = refusedStatus, msg, true
+		return
+	}
+	if empty && h.emptyFails && h.status < 400 {
+		// a reply given whole that said nothing at all (emptyEnded), read
+		// in the same parse as for a refusal
+		h.failure, h.failMsg = http.StatusBadGateway, emptyEnded
 		return
 	}
 	if h.status < 400 {
@@ -3771,6 +4132,22 @@ func (h *holdWriter) settle() {
 		// a translated reply that didn't stream does, for the next to
 		// answer
 		h.failure, h.failMsg = http.StatusBadGateway, didNotStream+": "+provider.APIError(h.held.Bytes(), "unexpected reply")
+	}
+}
+
+// settleLegal reads a try that failed with a 451 (legalRefused) as the
+// vendor refusing the request: its error status, a 200 carrying such an
+// error, or a stream's error event naming it, before any of it went to
+// the agent or once it was handed over. The refusal goes to the group's
+// next member, as policyRefusal's do (#248), and its account doesn't
+// rest: Winnie7572 on X had a group end at its first member's bare 451,
+// tries=1, while five members stood ready.
+func (h *holdWriter) settleLegal() {
+	if h.passing || h.refused || h.code() != http.StatusUnavailableForLegalReasons {
+		return
+	}
+	if body := h.errBody(); legalRefused(h.code(), body) {
+		h.failure, h.failMsg, h.refused = refusedStatus, legalNote(body), true
 	}
 }
 
@@ -3840,7 +4217,7 @@ func (h *holdWriter) release() {
 			streamError(h.w, h.alive.proto, h.alive.model, h.failure, who+" "+h.failMsg)
 		case h.status >= 400:
 			// an error status, once the agent has a stream: told as its error
-			streamError(h.w, h.alive.proto, h.alive.model, h.status, provider.APIError(h.held.Bytes(), http.StatusText(h.status)))
+			streamError(h.w, h.alive.proto, h.alive.model, h.status, retellText(h.retold, provider.APIError(h.held.Bytes(), http.StatusText(h.status))))
 		default:
 			// a reply given whole by a vendor that ignored stream:true,
 			// after the agent was kept alive: sent as the stream it asked
@@ -3852,9 +4229,9 @@ func (h *holdWriter) release() {
 	h.pass()
 	if h.status >= 400 {
 		// the vendor's error as it came, without the account
-		h.w.Write(hideAccountsBody(h.held.Bytes()))
+		h.w.Write(retell(h.retold, hideAccountsBody(h.held.Bytes())))
 	} else {
-		h.w.Write(h.held.Bytes())
+		h.w.Write(retell(h.retold, h.held.Bytes()))
 	}
 	h.flush()
 }
@@ -4009,8 +4386,13 @@ func (h *holdWriter) watch() func() {
 }
 
 // keepQuiet keeps the agent of a stream alive with SSE comments while the
-// vendor says nothing, every keepaliveEvery for up to keepaliveLongest
-// since it last did: a vendor that sent its 200 and response.created, then
+// vendor says nothing, every keepaliveEvery for up to translatedQuietLongest
+// since it last did, as a translated reply's client is kept
+// (keepThroughSilence), and then ends the try with an error the agent is
+// told (endStuck). It stopped at keepaliveLongest (5 minutes) and left the
+// agent with nothing: a Claude relay that took longer than that before its
+// headers, or quiet mid-reply, had pi's 300s idle timeout end the request
+// with no word of why (Wing8Aqua on X). A vendor that sent its 200 and response.created, then
 // nothing while it reasoned, had the stream held with none of it sent,
 // and Cloudflare in front of a remote magpie ended the request at 125s
 // (524) with the agent sent nothing at all; one quiet mid-reply was reset
@@ -4018,11 +4400,12 @@ func (h *holdWriter) watch() func() {
 // comments only (keepAlive), none of the try, which another account may
 // still answer instead; passed, a comment goes between two lines of it.
 func (h *holdWriter) keepQuiet() {
-	if h.slow || h.relooped || h.ended || h.alive == nil || h.alive.proto == provider.Gemini || h.ctx != nil && h.ctx.Err() != nil {
+	if h.slow || h.relooped || h.ended || h.stuck != "" || h.alive == nil || h.alive.proto == provider.Gemini || h.ctx != nil && h.ctx.Err() != nil {
 		return
 	}
-	if !h.heard.IsZero() && time.Since(h.heard) >= keepaliveLongest {
-		return // a stream stuck this long is left for a timeout to end
+	if !h.heard.IsZero() && time.Since(h.heard) >= translatedQuietLongest {
+		h.endStuck(time.Since(h.heard))
+		return
 	}
 	if !h.passing && h.stream && h.failure == 0 && !h.whole && !h.wantWhole && h.held.Len() > 0 && h.alive.tooQuiet(0) {
 		// a stream held while its vendor is quiet: Codex would hang up
@@ -4050,6 +4433,37 @@ func (h *holdWriter) keepQuiet() {
 	}
 }
 
+// endStuck lets a try go whose vendor said nothing for quiet
+// (translatedQuietLongest), its agent kept alive all that time. Passing,
+// the agent's stream ends with the error as its own event, after a blank
+// line, as cutLoop ends one; held, the gateway tells it (stuck, failTo),
+// and nobody else is asked: the agent has waited that long already.
+func (h *holdWriter) endStuck(quiet time.Duration) {
+	name := h.name
+	if name == "" {
+		name = "the provider"
+	}
+	d := quiet.Round(time.Second)
+	if d == 0 {
+		d = quiet.Round(time.Millisecond)
+	}
+	h.stuck = fmt.Sprintf("%s sent nothing for %s; the request was ended", name, d)
+	if h.passing && strings.HasPrefix(h.w.Header().Get("Content-Type"), "text/event-stream") {
+		proto := h.alive.proto
+		if h.atLine {
+			io.WriteString(h.w, "\n")
+		} else {
+			io.WriteString(h.w, "\n\n")
+		}
+		streamError(h.w, proto, "", http.StatusGatewayTimeout, h.stuck)
+		h.ended = true
+		h.flush()
+	}
+	if h.stop != nil {
+		h.stop()
+	}
+}
+
 // started says whether the try has begun its reply, or ended, as far as
 // watch need know: its first content, anything sent on to the agent,
 // a failure, or a reply that isn't streamed.
@@ -4062,7 +4476,7 @@ func (h *holdWriter) started() bool {
 // for a reply wanted whole (wantWhole), no answer (#2274). A filter's
 // reason is a refusal, read before this (streamEvent).
 func endedIncomplete(ev []byte) (string, bool) {
-	if !bytes.Contains(ev, []byte("incomplete")) {
+	if !bodyHas(ev, "incomplete") {
 		return "", false
 	}
 	var data []byte
@@ -4121,7 +4535,45 @@ const (
 	eventRefusalError // the filter's error event: canceled like eventError
 	eventBuffering    // a lead saying the reply is held back for safety checks
 	eventThinking     // reasoning, before anything is said: a refusal may yet end it
+	// eventEmptyEnd is a reply's end as it ends a whole turn — a stop,
+	// not a cut at its length nor a filter's — in an event that says
+	// nothing itself. The hold reads one only before anything was said
+	// (scan): such a reply answered nothing at all (#6712, emptyEnded)
+	eventEmptyEnd
 )
+
+// emptyEnded is what a try whose reply ended with nothing in it at all —
+// no text, no reasoning, no call — fails with while a routing group's
+// next member stands behind it (holdWriter.emptyFails, #6712): the
+// empty reply's error, which the group answers with its next member and
+// rests nobody for (#1221). aistudio2api, behind the magpie-gemini-web
+// plugin, ended a 200 stream with only its role chunk and finish_reason
+// "stop" when Google's every regeneration came back malformed, and the
+// try stood as answered, the agent's turn ending with no reply and the
+// group's agy-cli and google never asked. The last member's goes as it
+// came: a reply meant to be empty ends there, asked of each member once.
+const emptyEnded = emptyReply + ": it ended with nothing in it"
+
+// endsEmptyChat, endsEmptyAnthropic and endsEmptyGemini tell whether a
+// stop reason ends a turn a reply had nothing in (eventEmptyEnd): not one
+// cut at its length (answersNothing) nor one a filter or an error ended,
+// which say why themselves.
+func endsEmptyChat(fin string) bool {
+	_, filtered := filterReasons[fin]
+	return fin != "" && fin != "length" && fin != "error" && !filtered
+}
+
+func endsEmptyAnthropic(stop string) bool {
+	switch stop {
+	case "end_turn", "stop_sequence", "tool_use":
+		return true
+	}
+	return false
+}
+
+func endsEmptyGemini(fin string) bool {
+	return fin == "STOP"
+}
 
 // refusedStatus is what a refusal with nothing said is answered as: a
 // request the agent is told not to send again as it is, rather than a
@@ -4410,6 +4862,9 @@ func streamEvent(ev []byte) (kind, status int, msg string) {
 		if json.Unmarshal(v.Delta, &d) == nil && d.StopReason == "refusal" {
 			return eventRefusal, refusedStatus, refusedDetail(d.StopReason, d.StopDetails)
 		}
+		if endsEmptyAnthropic(d.StopReason) {
+			return eventEmptyEnd, 0, ""
+		}
 	case typ == "response.incomplete" || typ == "response.completed" && v.Response.Status == "incomplete":
 		if d := v.Response.IncompleteDetails; d != nil {
 			if r, ok := filterReasons[d.Reason]; ok {
@@ -4426,6 +4881,9 @@ func streamEvent(ev []byte) (kind, status int, msg string) {
 		// beside it — so nothing of the try has reached the agent, and
 		// the failure is still held for the group's next candidate
 		return eventError, streamStatus(emptyCompleted), emptyCompleted
+	case typ == "response.completed" && v.Response.Status == "completed":
+		// a reply's end; read before anything was said, it said nothing
+		return eventEmptyEnd, 0, ""
 	case typ == "" && v.Candidates != nil:
 		// a Gemini chunk
 		if r, ok := filterReasons[v.PromptFeedback.BlockReason]; ok {
@@ -4442,12 +4900,15 @@ func streamEvent(ev []byte) (kind, status int, msg string) {
 					thinks = true // its reasoning, said to nobody yet
 					continue
 				}
-				if json.Unmarshal(p, &part) != nil || part.Text != "" || !bytes.Contains(p, []byte(`"text"`)) {
+				if json.Unmarshal(p, &part) != nil || part.Text != "" || !bodyHas(p, `"text"`) {
 					return eventContent, 0, "" // text, or a call
 				}
 			}
 			if r, ok := filterReasons[c.FinishReason]; ok {
 				return refusal(r)
+			}
+			if !thinks && endsEmptyGemini(c.FinishReason) {
+				return eventEmptyEnd, 0, ""
 			}
 			if c.FinishReason != "" {
 				return eventContent, 0, ""
@@ -4468,7 +4929,7 @@ func streamEvent(ev []byte) (kind, status int, msg string) {
 		// safety buffering, moderation, a verification it recommends.
 		// Taken for content, it let the stream through, and the
 		// response.failed bio_policy after it went to Codex (#248)
-		if bytes.Contains(data, []byte(`"safety_buffering"`)) {
+		if bodyHas(data, `"safety_buffering"`) {
 			return eventBuffering, 0, ""
 		}
 		return eventLead, 0, ""
@@ -4505,6 +4966,9 @@ func streamEvent(ev []byte) (kind, status int, msg string) {
 					// taken for content it went to the agent and the try
 					// stood as a success
 					return eventError, streamStatus(finishFailed), finishFailed
+				}
+				if !thinks && endsEmptyChat(*c.FinishReason) {
+					return eventEmptyEnd, 0, ""
 				}
 				return eventContent, 0, ""
 			}
@@ -4599,17 +5063,24 @@ func errorCode(raw json.RawMessage) string {
 // policyCode is an error code that names the vendor's usage policy:
 // OpenAI's bio_policy ("This content was flagged for possible biological
 // risk"), cyber_policy and the like (#248).
-var policyCode = regexp.MustCompile(`^[a-z]+_policy$`)
+var policyCode = lazyre.New(`^[a-z]+_policy$`)
 
 // sensitiveCode is how Volcengine Ark's errors say its filter refused the
 // input or the reply: InputTextSensitiveContentDetected,
 // OutputTextSensitiveContentDetected, SensitiveContentDetected and the
 // image and video kinds of them.
-var sensitiveCode = regexp.MustCompile(`SensitiveContentDetected$`)
+var sensitiveCode = lazyre.New(`SensitiveContentDetected$`)
 
 // flaggedWords are how OpenAI's invalid_prompt says the prompt was held to
 // its usage policy, rather than malformed.
-var flaggedWords = regexp.MustCompile(`(?i)flagged|usage polic`)
+var flaggedWords = lazyre.New(`(?i)flagged|usage polic`)
+
+// magpieRefusedLine is the line another magpie ends its error with when
+// its member's safety filter refused the request and nobody there
+// answered it (refusalTold, refusedError): "magpie: <model> refused this
+// request (safety filter: <code>) via <provider>", in a 400 with no code
+// of its own. Its code is the submatch.
+var magpieRefusedLine = lazyre.New(`(?:^|\n)magpie: [^\n]* refused this request \(safety filter: ([^)\s]+)\) via `)
 
 // policyRefusal tells whether an error — an error object, a body holding
 // one, or a stream's error event — is the vendor's safety filter refusing
@@ -4663,6 +5134,14 @@ func policyRefusal(raw []byte) (string, bool) {
 		return note(c)
 	case strings.TrimSpace(msg) == highRiskRefusal:
 		return note("high risk")
+	}
+	if m := magpieRefusedLine.FindStringSubmatch(msg); m != nil {
+		// another magpie's refusal (a remote magpie a provider points
+		// at): its member's filter refused, which is about the content,
+		// not this account, as every refusal is (Winnie7572 on X: the
+		// group ended at it). Its member's words go on, without its line.
+		msg, _, _ = strings.Cut(msg, magpieSays)
+		return note(m[1])
 	}
 	return "", false
 }
@@ -4733,6 +5212,15 @@ func refusedCode(data string) string {
 // "refusal", Chat's finish_reason "content_filter", Responses' incomplete
 // for content_filter, Gemini's SAFETY — with no text or call in it.
 func refusedReply(b []byte) (string, bool) {
+	msg, refused, _ := readWhole(b)
+	return msg, refused
+}
+
+// readWhole reads a whole reply, not streamed, once: whether it is a
+// refusal with nothing said (refusedReply), and whether it is a turn
+// ended with nothing in it at all — no text, no reasoning, no call — as
+// a stream's eventEmptyEnd is (#6712).
+func readWhole(b []byte) (msg string, refused, empty bool) {
 	var v struct {
 		// Anthropic's
 		StopReason  string          `json:"stop_reason"`
@@ -4742,8 +5230,10 @@ func refusedReply(b []byte) (string, bool) {
 		Choices []struct {
 			FinishReason string `json:"finish_reason"`
 			Message      struct {
-				Content   any   `json:"content"`
-				ToolCalls []any `json:"tool_calls"`
+				Content          any    `json:"content"`
+				ToolCalls        []any  `json:"tool_calls"`
+				ReasoningContent string `json:"reasoning_content"`
+				Reasoning        string `json:"reasoning"`
 			} `json:"message"`
 		} `json:"choices"`
 		// Responses'
@@ -4764,33 +5254,63 @@ func refusedReply(b []byte) (string, bool) {
 		} `json:"promptFeedback"`
 	}
 	if json.Unmarshal(b, &v) != nil {
-		return "", false
+		return "", false, false
 	}
 	none := func(ps []streamPart) bool {
 		return !slices.ContainsFunc(ps, streamPart.said)
 	}
 	if r, ok := filterReasons[v.StopReason]; ok && r == "refusal" && none(v.Content) {
-		return refusedDetail(r, v.StopDetails), true
+		return refusedDetail(r, v.StopDetails), true, false
 	}
 	for _, c := range v.Choices {
 		if r, ok := filterReasons[c.FinishReason]; ok && (c.Message.Content == nil || c.Message.Content == "") && len(c.Message.ToolCalls) == 0 {
-			return refusedNote(r), true
+			return refusedNote(r), true, false
 		}
 	}
 	if d := v.IncompleteDetails; v.Status == "incomplete" && d != nil && none(v.Output) {
 		if r, ok := filterReasons[d.Reason]; ok {
-			return refusedNote(r), true
+			return refusedNote(r), true, false
 		}
 	}
 	if r, ok := filterReasons[v.PromptFeedback.BlockReason]; ok {
-		return refusedNote(r), true
+		return refusedNote(r), true, false
 	}
 	for _, c := range v.Candidates {
 		if r, ok := filterReasons[c.FinishReason]; ok && len(c.Content.Parts) == 0 {
-			return refusedNote(r), true
+			return refusedNote(r), true, false
 		}
 	}
-	return "", false
+	switch {
+	case endsEmptyAnthropic(v.StopReason):
+		empty = none(v.Content)
+	case len(v.Choices) > 0:
+		empty = true
+		for _, c := range v.Choices {
+			m := c.Message
+			if !endsEmptyChat(c.FinishReason) || m.Content != nil && m.Content != "" || len(m.ToolCalls) > 0 || m.ReasoningContent != "" || m.Reasoning != "" {
+				empty = false
+			}
+		}
+	case v.Status == "completed" && v.Output != nil:
+		empty = none(v.Output)
+	case len(v.Candidates) > 0:
+		empty = true
+		for _, c := range v.Candidates {
+			if !endsEmptyGemini(c.FinishReason) || slices.ContainsFunc(c.Content.Parts, geminiPartSays) {
+				empty = false
+			}
+		}
+	}
+	return "", false, empty
+}
+
+// geminiPartSays tells whether a Gemini part has anything in it: text,
+// reasoning, or anything that isn't text (a call, an image).
+func geminiPartSays(p json.RawMessage) bool {
+	var part struct {
+		Text string `json:"text"`
+	}
+	return json.Unmarshal(p, &part) != nil || part.Text != "" || !bodyHas(p, `"text"`)
 }
 
 // errorReply says whether a reply that came whole under a success status
@@ -4856,6 +5376,28 @@ func namedStatus(body []byte) int {
 	return textStatus(string(body))
 }
 
+// namedEventStatus is the status a well-formed stream error event names
+// for itself (namedStatusOf), its response's error's first, else its own
+// error's; 0 when it names none. Only carriedError read it, for an error
+// in a shape its protocol's decoder can't read: an Anthropic event's
+// {"type":"error","error":{"type":"permission_error","status":403,…}},
+// as the agy-cli plugin ends a stream for an account Google suspended,
+// was read by its words as a 502, so the account was not set aside as
+// suspended and the request was sent to it again and again (plugins#1563:
+// tries=10 in a minute, each a new agy session at Google).
+func namedEventStatus(data string) int {
+	var v struct {
+		Error    json.RawMessage `json:"error"`
+		Response struct {
+			Error json.RawMessage `json:"error"`
+		} `json:"response"`
+	}
+	if json.Unmarshal([]byte(data), &v) != nil {
+		return 0
+	}
+	return cmp.Or(namedStatusOf(v.Response.Error), namedStatusOf(v.Error))
+}
+
 // namedStatusOf is the status an error object names for itself (#4855):
 // a plugin that ends an OpenAI-compatible stream after its 200 can only
 // say what went wrong in the frame, and the status it names there is the
@@ -4908,7 +5450,7 @@ func namedStatusOf(errRaw []byte) int {
 // "（HTTP 503）": a plugin that can't fail its 200 any more puts its
 // upstream's status in its message (mycf_711's wps-lingxi rows,
 // "灵犀上游返回 AIError：AI服务异常（上游暂时不可用，可重试）（HTTP 503）").
-var httpSaid = regexp.MustCompile(`[(（]\s*HTTP\s*(429|5\d\d)\s*[)）]`)
+var httpSaid = lazyre.New(`[(（]\s*HTTP\s*(429|5\d\d)\s*[)）]`)
 
 // textStatus is the status an error's words name (httpSaid), 0 when they
 // name none, or say the request is too long, or are magpie's own. Only a
@@ -4968,14 +5510,27 @@ func streamStatus(msg string) int {
 // log's), which the caller isn't told (lapsedRetryAfter). A name that
 // isn't ASCII comes percent-encoded (pinnedName), and matches as written
 // or decoded (pinMatches).
-func pinTo(raw string, cands []candidate, pl planned) ([]candidate, planned, int, string, Weighed) {
+//
+// One the user turned off is found too, when no account routing plans is
+// named (pinOff): it is sent the request alone, as Test on account…
+// sends one a test (tmr11235 on X: a plugin testing an account before it
+// is turned on). offOK is false for a caller held to limits (keyHolds,
+// accountHolds), and for any caller bound by user, which is told no
+// rather than reaching it.
+func pinTo(raw string, cands []candidate, pl planned, from provider.Protocol, offOK bool) ([]candidate, planned, int, string, Weighed) {
 	want := pinnedName(raw)
-	match := pinMatches(raw)
+	// by its stable id too, as AccountsPath lists it: "<provider>/<id>",
+	// or the id alone; a key so, whatever it is named
+	targets := pinTargets(want, append(slices.Clone(pl.order), pl.left...))
+	named := pinMatches(raw)
+	match := func(w Weighed, c *candidate) bool {
+		return named(w) || pinnedBy(targets, w, c)
+	}
 	var out []candidate
 	var order []Weighed
 	var rests []string
 	for i, c := range cands {
-		if i >= len(pl.order) || !match(pl.order[i]) {
+		if i >= len(pl.order) || !match(pl.order[i], &c) {
 			continue
 		}
 		r, ok := restOf(c.restKey())
@@ -4995,23 +5550,33 @@ func pinTo(raw string, cands []candidate, pl planned) ([]candidate, planned, int
 		return nil, pl, http.StatusTooManyRequests, AccountHeader + ": " + strings.Join(rests, "; ") + "; no other account is tried in its place", Weighed{}
 	}
 	for _, w := range pl.left {
-		if match(w) && w.Held {
+		if match(w, nil) && w.Held {
 			return nil, pl, http.StatusForbidden, fmt.Sprintf("%s: the gateway key may not use %s's account", AccountHeader, w.Who), Weighed{}
 		}
-		if match(w) && w.Capped > 0 {
+		if match(w, nil) && w.Capped > 0 {
 			msg, _ := cappedError(w.Model, []Weighed{w}, time.Now())
 			return nil, pl, http.StatusTooManyRequests, AccountHeader + ": " + msg + "; no other account is tried in its place", Weighed{}
 		}
-		if match(w) && w.Lapsed != "" {
+		if match(w, nil) && w.Lapsed != "" {
 			return nil, pl, http.StatusTooManyRequests, AccountHeader + ": " + w.Lapsed + "; no other account is tried in its place", w
 		}
-		if match(w) {
+		if match(w, nil) {
 			return nil, pl, http.StatusBadRequest, fmt.Sprintf("%s: %s's plan doesn't list %s", AccountHeader, w.Who, w.Model), Weighed{}
 		}
 	}
+	if c, w, found := pinOff(raw, want, targets, cands, pl, from); found {
+		switch {
+		case !offOK:
+			return nil, pl, http.StatusForbidden, fmt.Sprintf("%s: %s is turned off in magpie, and a gateway key held to limits, or a request bound by user, doesn't send to an account that is off", AccountHeader, w.Who), Weighed{}
+		case w.Unlisted:
+			return nil, pl, http.StatusBadRequest, fmt.Sprintf("%s: %s's plan doesn't list %s", AccountHeader, w.Who, w.Model), Weighed{}
+		}
+		w.Unlisted = false
+		return []candidate{c}, planned{order: []Weighed{w}}, 0, "", Weighed{}
+	}
 	var have []string
 	for _, w := range append(slices.Clone(pl.order), pl.left...) {
-		if w.Kind == "account" && !slices.Contains(have, w.Who) {
+		if (w.Kind == "account" || w.Kind == "key") && w.Who != "" && !slices.Contains(have, w.Who) {
 			have = append(have, w.Who)
 		}
 	}

@@ -150,7 +150,7 @@ func TestMadeReplyIDSaysNoMagpie(t *testing.T) {
 	t.Setenv("MAGPIE_ADDR", "")
 	_, secrets := newCaller(t, "Laptop")
 	h := New().Front()
-	body := toolTurns(provider.Anthropic, toolLoopRepeats, codexRead, false)
+	body := toolTurns(provider.Anthropic, toolLoopStops, codexRead, false)
 	for _, c := range brandCallers(secrets[0]) {
 		code, got := brandAsk(h, c, "POST", "/v1/messages", body)
 		var reply struct{ ID, Type string }

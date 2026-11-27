@@ -328,8 +328,13 @@ func TestClaudeSessionFilesAreRemoved(t *testing.T) {
 		t.Fatal("a discarded session's file stayed")
 	}
 
-	// the runs waiting end: their sessions go with them
+	// the runs waiting end as the gateway does: their sessions stay for
+	// the next start (#6292), which discards what it doesn't take
 	h.s.subscription.abortAll()
+	eventually(t, "the waiting runs ended", func() bool { return len(h.s.subscription.idle) == 0 && len(h.s.subscription.runs) == 0 })
+	for _, s := range h.s.subscription.shelf {
+		s.discard()
+	}
 	eventually(t, "sessions left", func() bool { return len(h.sessions()) == 0 })
 }
 
@@ -345,7 +350,7 @@ func TestClaudeOldSessionsAreSwept(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("x"), 0o600)
 	long := time.Now().Add(-2 * idleLongest)
 	os.Chtimes(old, long, long)
-	newSubscriptionBridge().sweepSessions([]string{dir})
+	newSubscriptionBridge().sweepSessions([]string{dir}, false)
 	// The sweep removes the session's file, then its folder: wait for both.
 	gone := func(p string) bool { _, err := os.Stat(p); return os.IsNotExist(err) }
 	eventually(t, "the old session stayed", func() bool { return gone(old) && gone(filepath.Join(dir, "old")) })

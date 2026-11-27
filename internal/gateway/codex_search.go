@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/provider"
 )
 
@@ -76,8 +77,7 @@ func (s *Server) alphaSearchBody(w http.ResponseWriter, r *http.Request, body []
 		return
 	}
 	note := ""
-	ons, model := chatGPTSearchers(r, q.Model)
-	if len(ons) > 0 {
+	if ons, model := chatGPTSearchers(r, q.Model); len(ons) > 0 {
 		// bound by user, only the user's own ChatGPT accounts search
 		// for it; with none, magpie searches, on the user's accounts too
 		var why string
@@ -85,24 +85,107 @@ func (s *Server) alphaSearchBody(w http.ResponseWriter, r *http.Request, body []
 			log.Printf("web search on ChatGPT for %s: %s", q.Model, why)
 			note = ownWords(r.Context(), "ChatGPT's web search isn't for this user ("+why+"); magpie searched in its place.\n\n")
 		}
-	}
-	if len(ons) > 0 {
-		answered, why, told := s.alphaSearchOn(w, r, withModel(body, model), model, ons)
+		if len(ons) > 0 {
+			ts := make([]searchTarget, len(ons))
+			for i, on := range ons {
+				ts[i] = searchTarget{p: on, model: model, url: provider.CodexBase + AlphaSearchPath}
+			}
+			answered, why, told := s.alphaSearchOn(w, r, body, ts)
+			if answered {
+				return
+			}
+			// a failure would end the turn: magpie searches in its place
+			log.Printf("web search on ChatGPT for %s: %s", q.Model, why)
+			if told == "" {
+				// every account failed as one to be signed in again, or,
+				// bound by user, as anything but a limit: that is the
+				// log's alone
+				note = ownWords(r.Context(), "ChatGPT's web search failed; magpie searched in its place.\n\n")
+			} else {
+				note = ownWords(r.Context(), "ChatGPT's web search failed ("+told+"); magpie searched in its place.\n\n")
+			}
+		}
+	} else if ts := s.relaySearchers(r, q.Model); len(ts) > 0 {
+		answered, why, told := s.alphaSearchOn(w, r, body, ts)
 		if answered {
 			return
 		}
-		// a failure would end the turn: magpie searches in its place
-		log.Printf("web search on ChatGPT for %s: %s", q.Model, why)
+		log.Printf("web search on %s for %s: %s", ts[0].p.Name, q.Model, why)
 		if told == "" {
-			// every account failed as one to be signed in again, or,
-			// bound by user, as anything but a limit: that is the
-			// log's alone
-			note = ownWords(r.Context(), "ChatGPT's web search failed; magpie searched in its place.\n\n")
+			note = ownWords(r.Context(), ts[0].p.Name+"'s web search failed; magpie searched in its place.\n\n")
 		} else {
-			note = ownWords(r.Context(), "ChatGPT's web search failed ("+told+"); magpie searched in its place.\n\n")
+			note = ownWords(r.Context(), ts[0].p.Name+"'s web search failed ("+told+"); magpie searched in its place.\n\n")
 		}
 	}
 	s.alphaSearchHere(w, r, q, note)
+}
+
+// searchTarget is where a web.run search goes: the provider, its model
+// as it knows it, and the address its search is at.
+type searchTarget struct {
+	p     provider.Provider
+	model string
+	url   string
+}
+
+// upstreamSearches is whether p answers Codex's web.run itself, at
+// alpha/search under its Responses address: a key+URL provider set to
+// search the web by itself (Searches, #359), as a relay of OpenAI's API
+// or of the ChatGPT backend does. Such a relay's web.run was searched by
+// magpie, and the relay's own search never used (YIXIE233 on X). A
+// partner's word (provider.PresetSearches) is not read: it is about the
+// web_search tools, and CoreCode, which runs both, has no alpha/search,
+// so its web.run is magpie's search as before.
+func upstreamSearches(p provider.Provider) bool {
+	return p.Account == nil && !p.IsPlugin() && p.Searches && p.Base(provider.Responses) != ""
+}
+
+// relaySearchers is where a web.run search for model goes when a provider
+// set to search by itself serves it (upstreamSearches): the model's
+// provider, or the members of a routing group, in the order a turn of
+// the model is routed, those that search by themselves alone. None when
+// the one a turn goes to first can't, or Settings has magpie search for
+// every model (magpieSearches): magpie searches then, as before.
+func (s *Server) relaySearchers(r *http.Request, model string) []searchTarget {
+	who, keyHeld := keyHolds(r)
+	ref := model
+	if !provider.IsGroupRef(ref) {
+		if gid, ok := keyGroupFor(r, ref); ok {
+			ref = gid
+		}
+	}
+	var cs []candidate
+	if provider.IsGroupRef(ref) {
+		g, ms, ok := provider.FindGroup(ref)
+		if !ok {
+			return nil
+		}
+		if keyHeld {
+			keep := groupKeeps(who, g, ms)
+			ms = slices.DeleteFunc(slices.Clone(ms), func(m provider.Member) bool { return !keep[m.Provider.ID+"/"+m.Model] })
+		}
+		cs, _ = s.planGroup(keyRouted(access.Caller(r.Context()), g.Live()), ms, provider.Responses)
+	} else {
+		p, bare, ok := provider.Resolve(model)
+		if !ok || keyHeld && !modelAllowed(who, p, bare) {
+			return nil
+		}
+		cs = s.candidates(p, bare, provider.Responses)
+	}
+	var out []searchTarget
+	for _, c := range cs {
+		if !accountAllowed(who, c) {
+			continue
+		}
+		if !upstreamSearches(c.p) || magpieSearches(r.Context(), c.p) {
+			if len(out) == 0 {
+				return nil // the turn goes to one that can't: magpie's
+			}
+			continue
+		}
+		out = append(out, searchTarget{p: c.p, model: c.model, url: c.p.Base(provider.Responses) + AlphaSearchPath})
+	}
+	return out
 }
 
 // chatGPTSearchers is the ChatGPT accounts a web search for model may go
@@ -182,36 +265,41 @@ func (s *Server) usersSearchers(r *http.Request, id string, ons []provider.Provi
 	return out, ""
 }
 
-// alphaSearchOn sends the search to the ChatGPT backend on each account in
-// turn, the next asked when one is refused, limited or fails, and relays
-// the backend's answer as it is. It says whether one answered: when none
-// did, nothing is written, and the search is magpie's (alphaSearchHere),
-// with why returned, and told, of why, the failures of accounts that
-// needn't be signed in again, for the caller's output (bound by user,
-// userLimitSaid for a limit alone).
-func (s *Server) alphaSearchOn(w http.ResponseWriter, r *http.Request, body []byte, model string, ons []provider.Provider) (answered bool, why, told string) {
+// alphaSearchOn sends the search to each target in turn — the ChatGPT
+// backend on each account, or a provider that searches by itself — the
+// next asked when one is refused, limited or fails, and relays the
+// answer as it is. It says whether one answered: when none did, nothing
+// is written, and the search is magpie's (alphaSearchHere), with why
+// returned, and told, of why, the failures of accounts that needn't be
+// signed in again, for the caller's output (bound by user, userLimitSaid
+// for a limit alone).
+func (s *Server) alphaSearchOn(w http.ResponseWriter, r *http.Request, body []byte, ts []searchTarget) (answered bool, why, told string) {
 	start := time.Now()
 	// as written only when every account it may be asked on is set to go
 	// unmasked (provider.SkipsRedaction, isee1_1 on Discord); magpie's own
 	// search in its place masks its query itself (maskedQuery)
-	if len(ons) > 0 && !slices.ContainsFunc(ons, func(p provider.Provider) bool { return !p.SkipsRedaction() }) {
-		return s.alphaSearchAsked(w, r, body, model, ons, start)
+	if len(ts) > 0 && !slices.ContainsFunc(ts, func(t searchTarget) bool { return !t.p.SkipsRedaction() }) {
+		return s.alphaSearchAsked(w, r, body, ts, start)
 	}
 	w, body, unmask, hits, err := redactedHits(r.Context(), w, body)
 	defer unmask()
 	if err != nil {
 		return false, err.Error(), err.Error()
 	}
-	noteMasked(r, "search", hits, sentOf(hits, body), 0, "openai", model)
-	return s.alphaSearchAsked(w, r, body, model, ons, start)
+	noteMasked(r, "search", hits, sentOf(hits, body), 0, "openai", ts[0].model)
+	return s.alphaSearchAsked(w, r, body, ts, start)
 }
 
 // alphaSearchAsked is alphaSearchOn once body is as it goes.
-func (s *Server) alphaSearchAsked(w http.ResponseWriter, r *http.Request, body []byte, model string, ons []provider.Provider, start time.Time) (answered bool, why, told string) {
+func (s *Server) alphaSearchAsked(w http.ResponseWriter, r *http.Request, body []byte, ts []searchTarget, start time.Time) (answered bool, why, told string) {
 	var errs, said []string
 	bound := s.bind.byUser()
-	for _, on := range ons {
-		who := "OpenAI (" + on.Account.User + "): "
+	for _, t := range ts {
+		on, model := t.p, t.model
+		who := on.Name + ": "
+		if on.Account != nil {
+			who = "OpenAI (" + on.Account.User + "): "
+		}
 		// each failure is the log's; the caller's output has those of
 		// accounts that needn't be signed in again (the owner's
 		// decision, 2026-10-29), as any lapse is the operator's. Bound
@@ -222,7 +310,7 @@ func (s *Server) alphaSearchAsked(w http.ResponseWriter, r *http.Request, body [
 		fail := func(code int, msg string) {
 			errs = append(errs, who+msg)
 			switch {
-			case provider.SignInLapsed(on.Account) != "" || provider.SignInRevoked(http.StatusUnauthorized, []byte(msg)):
+			case on.Account != nil && (provider.SignInLapsed(on.Account) != "" || provider.SignInRevoked(http.StatusUnauthorized, []byte(msg))):
 				noteLapseRefused(candidate{p: on, rest: on.ID}.who(), provider.SignInLapsed(on.Account))
 			case !bound:
 				said = append(said, who+msg)
@@ -231,7 +319,7 @@ func (s *Server) alphaSearchAsked(w http.ResponseWriter, r *http.Request, body [
 			}
 		}
 		ctx := on.Via(r.Context())
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, provider.CodexBase+AlphaSearchPath, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url, bytes.NewReader(withModel(body, model)))
 		if err != nil {
 			fail(0, err.Error())
 			continue
@@ -240,6 +328,14 @@ func (s *Server) alphaSearchAsked(w http.ResponseWriter, r *http.Request, body [
 			if codexHeader(k) {
 				req.Header[k] = vs
 			}
+		}
+		if on.Account == nil {
+			// a relay is asked as Codex asks it: its originator, and its
+			// User-Agent where the provider passes it on
+			if o := r.Header.Get("originator"); o != "" {
+				req.Header.Set("originator", o)
+			}
+			req.Header.Set("User-Agent", userAgentFor(on, r.Header.Get("User-Agent")))
 		}
 		req.Header.Set("Content-Type", "application/json")
 		// a nil body: the search is answered in JSON, not streamed

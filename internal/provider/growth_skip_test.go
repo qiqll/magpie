@@ -29,7 +29,7 @@ func TestSkipGrowthThenAccountCap(t *testing.T) {
 	if err := SkipGrowth("codex", "new@example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if s := heldAt(t, "5 hours"); s != 100 {
+	if s := growthHeldAt(t, "5 hours"); s != 100 {
 		t.Fatalf("skipped, the 5 hours held at %d%%", s)
 	}
 	if err := SetAccountCap("codex", "new@example.com", 80); err != nil {
@@ -49,7 +49,7 @@ func TestSkipGrowthThenAccountCap(t *testing.T) {
 	if err := SetAccountCap("codex", "new@example.com", 0); err != nil {
 		t.Fatal(err)
 	}
-	if s := heldAt(t, "5 hours"); s != 100 {
+	if s := growthHeldAt(t, "5 hours"); s != 100 {
 		t.Errorf("the account cap lifted, the 5 hours held at %d%%", s)
 	}
 	if g := AccountGrowthOf("codex", "new@example.com", time.Now()); g != nil {
@@ -89,7 +89,7 @@ func TestSkipGrowthFromBefore(t *testing.T) {
 	if err := SetAccountCap("codex", "new@example.com", 80); err != nil {
 		t.Fatal(err)
 	}
-	if s := heldAt(t, "5 hours"); s != 100 {
+	if s := growthHeldAt(t, "5 hours"); s != 100 {
 		t.Errorf("skipped before T-140, an account cap holds its 5 hours at %d%%", s)
 	}
 	s, _ := storedPicks("codex")
@@ -191,13 +191,13 @@ func TestSkipGrowthThroughASync(t *testing.T) {
 	firstUsedFixture(t, time.Hour) // the other computer
 	freshReadings(t)
 	growthDefault(t, settings.GrowthStandard)
-	if s := heldAt(t, "5 hours"); s != 50 {
+	if s := growthHeldAt(t, "5 hours"); s != 50 {
 		t.Fatalf("the other computer before the sync: %d%%", s)
 	}
 	if err := Mirror(there, nil); err != nil {
 		t.Fatal(err)
 	}
-	if s := heldAt(t, "5 hours"); s != 100 {
+	if s := growthHeldAt(t, "5 hours"); s != 100 {
 		t.Errorf("after a sync, the 5 hours held at %d%%", s)
 	}
 
@@ -210,7 +210,7 @@ func TestSkipGrowthThroughASync(t *testing.T) {
 	if s, _ := storedPicks("codex"); s.AccountGrowthSkipped["new@example.com"].IsZero() {
 		t.Errorf("after a restore: %v", s.AccountGrowthSkipped)
 	}
-	if s := heldAt(t, "5 hours"); s != 100 {
+	if s := growthHeldAt(t, "5 hours"); s != 100 {
 		t.Errorf("after a restore, the 5 hours held at %d%%", s)
 	}
 }
@@ -245,7 +245,7 @@ func TestSkipGrowthSyncOntoARecord(t *testing.T) {
 	if err := Mirror(there, nil); err != nil {
 		t.Fatal(err)
 	}
-	if s := heldAt(t, "5 hours"); s != 100 {
+	if s := growthHeldAt(t, "5 hours"); s != 100 {
 		t.Errorf("synced onto a record, the 5 hours held at %d%%", s)
 	}
 }
@@ -265,7 +265,7 @@ func TestSkipGrowthEndsWithAPick(t *testing.T) {
 	if s, _ := storedPicks("codex"); s.AccountGrowthSkipped != nil {
 		t.Fatalf("picked a policy, the skip stayed: %v", s.AccountGrowthSkipped)
 	}
-	if s := heldAt(t, "5 hours"); s != 50 {
+	if s := growthHeldAt(t, "5 hours"); s != 50 {
 		t.Errorf("picked a policy, the 5 hours held at %d%%", s)
 	}
 }
@@ -311,7 +311,7 @@ func TestResumeGrowth(t *testing.T) {
 	if err := SetWindowCap("codex", "new@example.com", "7 days", 70); err != nil {
 		t.Fatal(err)
 	}
-	if s := heldAt(t, "5 hours"); s != 100 {
+	if s := growthHeldAt(t, "5 hours"); s != 100 {
 		t.Fatalf("skipped, the 5 hours held at %d%%", s)
 	}
 	if err := ResumeGrowth("codex", "NEW@example.com"); err != nil {

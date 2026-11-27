@@ -43,6 +43,13 @@ var hostJS []byte
 //go:embed pi.js
 var piJS []byte
 
+// opensJS is preloaded into the host and the Bun scripts it starts: it
+// refuses a command that would open an empty target, which opens the
+// program's own folder (plugin-work) in Explorer instead.
+//
+//go:embed opens.js
+var opensJS []byte
+
 // message is a line the host writes.
 type message struct {
 	ID     int64           `json:"id"`
@@ -177,8 +184,10 @@ var (
 	frameOverhead = 2048
 	rpcReserve    = 64
 	// maxWireLine bounds one line the child writes: a frame's base64 is well
-	// under it, and so is any RPC result, so a child that never ends a line
-	// fails the host rather than making it allocate without bound.
+	// under it, so a child that never ends a line fails the host rather than
+	// making it allocate without bound. The child is told it at init
+	// (lineMax): an answer longer than it fails its own call there instead,
+	// and a gateway begin no hook changed sends no body back (#5699).
 	maxWireLine = 32 << 20
 	// streamWait is how long a fetch waits for a stream's window to come
 	// free when the budget's are all held, while its request lives. Past
@@ -534,6 +543,8 @@ var live = struct {
 	hosts map[*host]bool
 	// ended is set by EndHosts: no host starts after it
 	ended bool
+	// efficient puts running and newly started hosts in Windows' EcoQoS
+	efficient bool
 }{hosts: map[*host]bool{}}
 
 // errHostsEnded is a host asked for once EndHosts has run.
@@ -667,8 +678,41 @@ func Clashes(loaded []Loaded) map[string][]Clash {
 	return out
 }
 
+// hostLock is a lock a caller stops waiting for when its context ends: a
+// host starting holds it while its Bun downloads (bunReadyWait at most),
+// and a request is not held past its own deadline behind that (#6735).
+type hostLock chan struct{}
+
+func (l hostLock) Lock() { l <- struct{}{} }
+
+func (l hostLock) TryLock() bool {
+	select {
+	case l <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (l hostLock) LockCtx(ctx context.Context) error {
+	select {
+	case l <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (l hostLock) Unlock() {
+	select {
+	case <-l:
+	default:
+		panic("plugin: unlock of unlocked hostMu")
+	}
+}
+
 var (
-	hostMu  sync.Mutex
+	hostMu  = make(hostLock, 1)
 	current *host
 	// generation counts the hosts started, so a caller can tell a
 	// restart happened (the provider cache is then stale)
@@ -813,7 +857,7 @@ func Restart() {
 	// the next host loads the plugins as they are now: what this magpie
 	// installed is not another magpie's change (checkList)
 	listSeen.Lock()
-	listSeen.stamp, listSeen.set = listStamp(), true
+	listSeen.stamp, listSeen.set = seenStamp(), true
 	listSeen.Unlock()
 	hostMu.Lock()
 	h := current
@@ -970,7 +1014,12 @@ func hostScript(name string, js []byte) (string, error) {
 // when there is none.
 func get(ctx context.Context) (*host, error) {
 	checkList()
-	hostMu.Lock()
+	if err := hostMu.LockCtx(ctx); err != nil {
+		if e := bunNotReadyNow(err); e != nil {
+			return nil, e
+		}
+		return nil, fmt.Errorf("waiting for the plugin host: %w", err)
+	}
 	defer hostMu.Unlock()
 	return getLocked(ctx)
 }
@@ -998,7 +1047,7 @@ func getLocked(ctx context.Context) (*host, error) {
 }
 
 func start(ctx context.Context) (*host, error) {
-	bun, err := Bun(ctx)
+	bun, err := hostBun(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1059,9 +1108,14 @@ func startOn(ctx context.Context, bun string) (*host, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
+	opens, err := hostScript("opens", opensJS)
+	if err != nil {
+		return nil, false, err
+	}
 	if err := os.MkdirAll(settings.Dir(), 0o700); err != nil {
 		return nil, false, err
 	}
+	catalog.Seed() // the shipped copy, read until models.dev answers
 	if catalog.Source() == "" {
 		// a plugin's provider has the models models.dev lists for it, as in
 		// OpenCode; sync in the background so starting the host never stalls
@@ -1089,7 +1143,7 @@ func startOn(ctx context.Context, bun string) (*host, bool, error) {
 	}
 	// the host outlives the request that started it
 	proxy := hostProxy(env()) // what bunCommand gives it
-	cmd := bunCommand(context.Background(), bun, settings.Dir(), "run", js)
+	cmd := bunCommand(context.Background(), bun, settings.Dir(), "run", "--preload", opens, js)
 	addr := hostAddr(cmd.Env)
 	log.Printf("plugin: host starts with %s", netLine(cmd.Env))
 	cmd.Env = hostEnv(cmd.Env)
@@ -1115,6 +1169,9 @@ func startOn(ctx context.Context, bun string) (*host, bool, error) {
 	if err != nil {
 		live.Unlock()
 		return nil, false, err
+	}
+	if live.efficient {
+		tree.SetEfficiencyMode(true)
 	}
 	hctx, hcancel := context.WithCancel(context.Background())
 	h := &host{
@@ -1183,6 +1240,7 @@ func startOn(ctx context.Context, bun string) (*host, bool, error) {
 		"plugins":       items,
 		"loadMillis":    pluginLoadWait.Milliseconds(),
 		"listMillis":    pluginListWait.Milliseconds(),
+		"lineMax":       h.lineLimit(),
 		"heavy": map[string]any{
 			"mb":          heavyMB,
 			"afterMillis": heavyAfter.Milliseconds(),
@@ -1920,6 +1978,10 @@ func forHost(choice string) string {
 		if u, err := netproxy.Parse(c); err == nil {
 			return netproxy.ForBun(u.String())
 		}
+		if settings.IsProxyRef(c) {
+			// a saved proxy that is gone: the request goes nowhere, not direct
+			return netproxy.DeadProxy
+		}
 		return c
 	}
 }
@@ -2143,9 +2205,28 @@ var errBodyClosed = errors.New("the reply's body was closed")
 // is not cut; a dead connection's read ends at the same bound.
 var bodyIdleWait = 30 * time.Minute
 
+// ReplyWaitForTest sets bodyIdleWait, the head's and the body's wait, to d
+// until restore.
+func ReplyWaitForTest(d time.Duration) (restore func()) {
+	old := bodyIdleWait
+	bodyIdleWait = d
+	return func() { bodyIdleWait = old }
+}
+
 // headRead waits for the call's reply head, giving back the answer it read on
 // the way: the body has to end with that answer too, error and all.
+//
+// The head is waited on for bodyIdleWait at most, as the body's silence
+// is: a plugin may answer only once its vendor has sent the reply's first
+// words (the Devin plugin does), so a request its vendor took and never
+// answered left the head unsent, and the gateway kept the agent alive
+// with keepalives and nothing else, for as long as the agent waited
+// (wu_chong4136 on X: 10 to 20 minutes, until the effort or the
+// conversation changed). Given up, the fetch fails with an error that
+// names the wait, which the next account or the agent's retry takes up.
 func (c *call) headRead(ctx context.Context) (head message, answer *message, err error) {
+	idle := time.NewTimer(bodyIdleWait)
+	defer idle.Stop()
 	for {
 		if m, ok := c.pop(); ok {
 			return m, nil, nil
@@ -2154,6 +2235,12 @@ func (c *call) headRead(ctx context.Context) (head message, answer *message, err
 			return message{}, nil, err
 		}
 		if m := c.result(); m != nil {
+			// The head may have arrived with this answer after the empty
+			// queue check above. Drain it before interpreting the answer,
+			// just as when done wakes the reader below.
+			if hm, ok := c.pop(); ok {
+				return hm, m, nil
+			}
 			if m.Error != nil {
 				return message{}, m, errors.New(m.Error.Message)
 			}
@@ -2176,6 +2263,8 @@ func (c *call) headRead(ctx context.Context) (head message, answer *message, err
 			// the host is gone: no head is coming, so the fetch gives up
 			// rather than waiting on a context that may never end
 			continue
+		case <-idle.C:
+			return message{}, nil, fmt.Errorf("the plugin sent no reply in %s; that fetch was given up on", bodyIdleWait)
 		}
 	}
 }

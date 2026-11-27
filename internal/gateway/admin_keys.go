@@ -58,7 +58,7 @@ func keyProtocols(p provider.Provider) []string {
 // wasn't given (or one that takes no keys), 400 for an opened date, a
 // protocol it has no address for or a plan its preset doesn't sell, and
 // a proxy picked as pickedProxy answers it.
-func keyTarget(w http.ResponseWriter, c adminCall, in keyFields) (provider.Provider, provider.Protocol, string, bool) {
+func keyTarget(w http.ResponseWriter, c areaCall, in keyFields) (provider.Provider, provider.Protocol, string, bool) {
 	if !slices.Contains(c.area.Providers, in.Provider) {
 		adminNotFoundErr(w)
 		return provider.Provider{}, "", "", false
@@ -102,7 +102,7 @@ func quoteEach(ss []string) []string {
 // code and message to answer. A key magpie has (the owner's, another
 // area's) is 409 and stays as it was. A key added whose pick couldn't be
 // put on stays added, 201 with the message saying so.
-func addAreaKey(c adminCall, p provider.Provider, name, key string, proto provider.Protocol, plan string, pick *proxyPick) (adminAccount, int, string, string) {
+func addAreaKey(c areaCall, p provider.Provider, name, key string, proto provider.Protocol, plan string, pick *proxyPick) (adminAccount, int, string, string) {
 	// the key a batch came with, and its area, read again before each
 	// key (T-260): nothing is written, nor said of the key, once either
 	// changed
@@ -183,7 +183,7 @@ const (
 
 // heldAnswered answers 429 while c's area is held for its conflicts
 // (conflictProbes), and says so.
-func (s *Server) heldAnswered(w http.ResponseWriter, c adminCall, now time.Time) bool {
+func (s *Server) heldAnswered(w http.ResponseWriter, c areaCall, now time.Time) bool {
 	wait, console := s.conflictHeld(c, now)
 	if wait <= 0 {
 		return false
@@ -202,7 +202,7 @@ func (s *Server) heldAnswered(w http.ResponseWriter, c adminCall, now time.Time)
 // An area held for its conflicts is 429 at the door; a request that
 // reaches the line, or the area's 500 accounts, partway fails the rest,
 // each saying why.
-func (s *Server) adminAddKeys(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) adminAddKeys(w http.ResponseWriter, r *http.Request, c areaCall) {
 	if s.heldAnswered(w, c, time.Now()) {
 		return
 	}

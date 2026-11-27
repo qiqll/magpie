@@ -4,9 +4,10 @@
 // doesn't say. What it finds waits in memory as a candidate (To review)
 // until the user keeps it; nothing it proposes reaches an agent before.
 //
-// It runs when switched on (State.On), on sessions quiet for Quiet, at
-// most PerRun of them a run, each once for what it held when read: a
-// session that goes on is read again later, whole. The model is the one
+// It runs when switched on (State.On), on sessions quiet for Quiet, each
+// once for what it held when read: a session that goes on is read again
+// later, whole. The hourly run reads at most PerRun; one the user asked
+// for (ReadAll) reads every one due, and Stop ends it. The model is the one
 // picked, else the caller's automatic choice. The request goes through
 // magpie's own gateway (Complete), so masking and routing apply as to any
 // agent's request.
@@ -33,20 +34,31 @@ import (
 	"github.com/yetone/magpie/internal/lastgood"
 	"github.com/yetone/magpie/internal/memory"
 	"github.com/yetone/magpie/internal/sessions"
+	"github.com/yetone/magpie/internal/usage"
 )
 
-// Complete sends one request to model: a system text and one user
-// message, and returns the reply's text.
-type Complete func(ctx context.Context, model, system, user string) (string, error)
+// Complete sends one request to model, asked to reason at effort ("" the
+// model's own default): a system text and one user message, and returns
+// the reply's text.
+type Complete func(ctx context.Context, model, effort, system, user string) (string, error)
 
 const (
 	// Quiet is how long a session has had no turn before it is read: one
 	// still going is read when it stops
 	Quiet = 30 * time.Minute
-	// PerRun caps the sessions one run sends to the model
-	PerRun = 10
-	// Back is how far back a run looks the first time it is switched on
+	// PerRun caps the sessions an hourly run sends to the model: more
+	// than a busy hour brings, so only a backlog waits for the next run.
+	// A run the user asked for (ReadAll) reads every one due
+	// (RealZeroP27 on X: at 10 an hour, 400 took 40 hours)
+	PerRun = 30
+	// Back is how far back a run looks the first time it is switched on,
+	// when no range is picked (State.Days 0)
 	Back = 7 * 24 * time.Hour
+	// All is State.Days for every conversation listed: the latest
+	// Listed, read at once when picked (ReadAll), else PerRun an hour
+	All = -1
+	// Listed is how many of the latest sessions a run looks through
+	Listed = 400
 	// MinTurns is the fewest things the user said for a session to be read
 	MinTurns = 2
 	// MaxPerSession caps what one session may propose
@@ -66,7 +78,15 @@ type State struct {
 	On bool `json:"on,omitempty"`
 	// Model is the model picked; "" is the automatic choice
 	Model string `json:"model,omitempty"`
-	// Since is when it was switched on, less Back: older sessions aren't read
+	// Days is how far back reading looks, in days, from when it was
+	// switched on or the range was picked: 0 is Back, All every
+	// conversation listed (Ranges)
+	Days int `json:"days,omitempty"`
+	// Effort is the reasoning level the model is asked at, reading and
+	// tidying, fitted to its own levels as it is sent; "" its default
+	Effort string `json:"effort,omitempty"`
+	// Since is when it was switched on or the range picked, less the
+	// range: older sessions aren't read. Zero with All
 	Since time.Time `json:"since,omitzero"`
 	// Done is each read session's last turn when it was read, by
 	// agent/id
@@ -78,6 +98,12 @@ type State struct {
 	Read      int       `json:"read,omitempty"`
 	Added     int       `json:"added,omitempty"`
 	Error     string    `json:"error,omitempty"`
+	// Left is how many were due and not read when the last run ended:
+	// stopped, failed or past PerRun
+	Left int `json:"left,omitempty"`
+	// Reads is the reading the Done marks were made by (reads): marks
+	// an older one made of an agent it read wrong are dropped
+	Reads int `json:"reads,omitempty"`
 	// Dream is the nightly tidy switched on (dream.go), DreamSince when
 	Dream      bool      `json:"dream,omitempty"`
 	DreamSince time.Time `json:"dreamSince,omitzero"`
@@ -95,16 +121,39 @@ var Path = func() string { return appdir.Join(appdir.Config(), "distill.json") }
 
 var (
 	now  = time.Now
-	list = func() []sessions.Session { return sessions.List(400) }
-	read = sessions.TranscriptOf
+	list = listed
+	read = transcriptOf
 	// running is held through a run in this process, and the file lock
 	// across magpies
 	running sync.Mutex
 	busy    atomic.Bool
+	// stop ends the run going (Stop), stopped says it was asked to
+	stopMu  sync.Mutex
+	stop    context.CancelFunc
+	stopped atomic.Bool
+	// doing and of are the run's progress: sessions gone through, of
+	// how many
+	doing, of atomic.Int64
 )
 
 // Running says a run is going in this process.
 func Running() bool { return busy.Load() }
+
+// Progress is how many sessions the run going has gone through, of how
+// many it will, read or passed over; 0, 0 when none is going or it is
+// still listing them.
+func Progress() (int, int) { return int(doing.Load()), int(of.Load()) }
+
+// Stop ends the run going in this process, if any: the request in flight
+// is dropped and its session read next time. It isn't an error.
+func Stop() {
+	stopMu.Lock()
+	defer stopMu.Unlock()
+	if stop != nil {
+		stopped.Store(true)
+		stop()
+	}
+}
 
 // ErrRunning is a run asked for while one is going.
 var ErrRunning = errors.New("already reading conversations")
@@ -161,16 +210,64 @@ func change(fn func(*State)) (State, error) {
 	return s, save(s)
 }
 
+// Ranges are the ranges, in days, reading can be set to look back: Back's
+// seven first, All last.
+var Ranges = []int{7, 30, 90, 365, All}
+
+// since is the oldest a session read may be when days is picked at t.
+func since(days int, t time.Time) time.Time {
+	switch days {
+	case All:
+		return time.Time{}
+	case 0:
+		return t.Add(-Back).UTC()
+	}
+	return t.Add(-time.Duration(days) * 24 * time.Hour).UTC()
+}
+
 // Set switches distilling on or off and picks its model ("" automatic).
-// Switched on from off, it looks back Back from now.
+// Switched on from off, it looks back the range picked (Back by default)
+// from now; switched off, the run going stops.
 func Set(on bool, model string) (State, error) {
+	if !on {
+		Stop()
+	}
 	return change(func(s *State) {
 		if on && !s.On {
-			s.Since = now().Add(-Back).UTC()
+			s.Since = since(s.Days, now())
 		}
 		s.On, s.Model = on, strings.TrimSpace(model)
 	})
 }
+
+// SetRange picks how far back reading looks: one of Ranges, from now. A
+// conversation read already isn't read again for a longer range; one
+// older than a shorter range isn't read.
+func SetRange(days int) (State, error) {
+	if !slices.Contains(Ranges, days) {
+		return State{}, fmt.Errorf("a range of %v days, not %d", Ranges, days)
+	}
+	return change(func(s *State) {
+		if days == 7 {
+			days = 0 // Back, kept as before a range could be picked
+		}
+		s.Days, s.Since = days, since(days, now())
+	})
+}
+
+// SetEffort picks the reasoning level the model is asked at, "" for its
+// own default. A level the model doesn't have is fitted to the nearest it
+// has when sent.
+func SetEffort(effort string) (State, error) {
+	effort = strings.ToLower(strings.TrimSpace(effort))
+	if effort != "" && !slices.Contains(efforts, effort) {
+		return State{}, fmt.Errorf("a reasoning level of %v, not %q", efforts, effort)
+	}
+	return change(func(s *State) { s.Effort = effort })
+}
+
+// efforts are the levels SetEffort takes (gateway's effortRank).
+var efforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 
 // Result is what one run did.
 type Result struct {
@@ -178,10 +275,20 @@ type Result struct {
 	Added int
 }
 
-// Run reads the sessions due, if switched on, with model when the state
-// names none. A model that fails stops the run: the sessions not read
-// yet are read next time.
+// Run reads up to PerRun of the sessions due, if switched on, with auto
+// when the state names no model. A model that fails stops the run: the
+// sessions not read yet are read next time.
 func Run(ctx context.Context, auto string, complete Complete) (Result, error) {
+	return runUpTo(ctx, auto, complete, PerRun)
+}
+
+// ReadAll is Run over every session due, for a run the user asked for:
+// switched on, a model or a longer range picked, Read now. Stop ends it.
+func ReadAll(ctx context.Context, auto string, complete Complete) (Result, error) {
+	return runUpTo(ctx, auto, complete, Listed)
+}
+
+func runUpTo(ctx context.Context, auto string, complete Complete, limit int) (Result, error) {
 	if !running.TryLock() {
 		return Result{}, ErrRunning
 	}
@@ -197,22 +304,40 @@ func Run(ctx context.Context, auto string, complete Complete) (Result, error) {
 	if err != nil || !st.On {
 		return Result{}, err
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	stopMu.Lock()
+	stop = cancel
+	stopped.Store(false)
+	stopMu.Unlock()
+	defer func() {
+		stopMu.Lock()
+		stop = nil
+		stopMu.Unlock()
+		cancel()
+		doing.Store(0)
+		of.Store(0)
+	}()
 	model := st.Model
 	if model == "" {
 		model = auto
 	}
+	reread(&st)
 	var res ran
 	var runErr error
 	if model == "" {
 		runErr = errors.New("no model to read conversations with: pick one")
 	} else {
-		res, runErr = run(ctx, st, model, complete)
+		res, runErr = run(ctx, st, model, st.Effort, complete, limit)
+	}
+	if stopped.Load() && errors.Is(runErr, context.Canceled) {
+		runErr = nil
 	}
 	_, err = change(func(s *State) {
-		s.Last, s.LastModel, s.Read, s.Added, s.Error = now().UTC(), model, res.Read, res.Added, ""
+		s.Last, s.LastModel, s.Read, s.Added, s.Error, s.Left = now().UTC(), model, res.Read, res.Added, "", res.left
 		if runErr != nil {
 			s.Error = runErr.Error()
 		}
+		reread(s)
 		if s.Done == nil {
 			s.Done = map[string]time.Time{}
 		}
@@ -220,7 +345,7 @@ func Run(ctx context.Context, auto string, complete Complete) (Result, error) {
 			s.Done[k] = at
 		}
 		for k, at := range s.Done {
-			if now().Sub(at) > keepMarks {
+			if forget(at, s.Since, res.oldest) {
 				delete(s.Done, k)
 			}
 		}
@@ -231,14 +356,61 @@ func Run(ctx context.Context, auto string, complete Complete) (Result, error) {
 type ran struct {
 	Result
 	done map[string]time.Time
+	// oldest is the last turn of the oldest session listed, zero when
+	// none was
+	oldest time.Time
+	// left is how many due weren't gone through
+	left int
 }
 
-// due are the sessions to read now, the latest first.
-func due(st State, t time.Time) []sessions.Session {
+// listed are the latest Listed conversations as the Sessions page lists
+// them: the agents' own files and the sessions only magpie's gateway
+// recorded (WorkBuddy's, an agent's on another computer), each once
+// (sessions.GatewayKeys). Reading only the files left every agent seen
+// only through the gateway out of memory (bxgz233 on X: 1000+ WorkBuddy
+// sessions, none read).
+func listed() []sessions.Session {
+	native := sessions.List(Listed)
+	keys := map[string]bool{}
+	for _, s := range native {
+		for _, k := range sessions.GatewayKeys(s) {
+			keys[k] = true
+		}
+	}
+	all := sessions.MergeExternal(native, usage.ListedGateway(keys, Listed))
+	return all[:min(len(all), Listed)]
+}
+
+// transcriptOf reads s where it is kept: a gateway-only session from what
+// the gateway recorded of it, any other from its agent's file.
+func transcriptOf(s sessions.Session) (sessions.Transcript, error) {
+	if s.Gateway {
+		return sessions.GatewayTranscript(s.Agent, s.ID)
+	}
+	return sessions.TranscriptOf(s)
+}
+
+// forget says a read session's mark, its last turn at, can go: the
+// session is older than since, so it is never read again, or older than
+// keepMarks and than every session listed (oldest), so it was deleted or
+// fell off the listing, which it comes back to only with a turn after
+// the mark. A mark kept only keepMarks would have a session older than
+// that, inside the range, read again every hour.
+func forget(at, since, oldest time.Time) bool {
+	return at.Before(since) || now().Sub(at) > keepMarks && !oldest.IsZero() && at.Before(oldest)
+}
+
+// due are the sessions to read now, the latest first, and the last turn
+// of the oldest listed.
+func due(st State, t time.Time) ([]sessions.Session, time.Time) {
 	var out []sessions.Session
+	var oldest time.Time
 	for _, s := range list() {
+		if oldest.IsZero() || s.Last.Before(oldest) {
+			oldest = s.Last
+		}
 		switch {
-		case s.Agent == Agent, s.Gateway, s.ReadOnly, !s.Transcript,
+		case s.Agent == Agent, !s.Transcript,
 			s.ParentSession != "",
 			t.Sub(s.Last) < Quiet, s.Last.Before(st.Since):
 			continue
@@ -249,20 +421,50 @@ func due(st State, t time.Time) []sessions.Session {
 		out = append(out, s)
 	}
 	slices.SortStableFunc(out, func(a, b sessions.Session) int { return b.Last.Compare(a.Last) })
-	return out
+	return out, oldest
 }
 
 func key(s sessions.Session) string { return s.Agent + "/" + s.ID }
 
-func run(ctx context.Context, st State, model string, complete Complete) (ran, error) {
+// reads is how sessions are read; each step names the agents read wrong
+// before it, whose sessions are read again. 1: WorkBuddy's turns, each
+// its context and the user's words in one block, were read as context
+// whole, so every session had no turns and was marked done unread
+// (bxgz233 on X).
+const reads = 1
+
+var rereadAgents = []string{"workbuddy", "workbuddy-ai", "codebuddy"}
+
+// reread drops the Done marks a reading older than reads made of the
+// agents it read wrong.
+func reread(s *State) {
+	if s.Reads >= reads {
+		return
+	}
+	for k := range s.Done {
+		agent, _, _ := strings.Cut(k, "/")
+		if slices.Contains(rereadAgents, agent) {
+			delete(s.Done, k)
+		}
+	}
+	s.Reads = reads
+}
+
+func run(ctx context.Context, st State, model, effort string, complete Complete, limit int) (ran, error) {
 	r := ran{done: map[string]time.Time{}}
-	for _, s := range due(st, now()) {
-		if r.Read >= PerRun {
+	ss, oldest := due(st, now())
+	r.oldest = oldest
+	r.left = len(ss)
+	of.Store(int64(len(ss)))
+	for _, s := range ss {
+		if r.Read >= limit {
 			break
 		}
 		if ctx.Err() != nil {
 			return r, ctx.Err()
 		}
+		r.left--
+		doing.Add(1)
 		tr, err := read(s)
 		if err != nil {
 			// one that can't be read now is tried again when it changes
@@ -275,8 +477,12 @@ func run(ctx context.Context, st State, model string, complete Complete) (ran, e
 			continue
 		}
 		proj := memory.ProjectOf(s.Cwd)
-		reply, err := complete(ctx, model, prompt, request(text, known(proj), proj))
+		reply, err := complete(ctx, model, effort, prompt, request(text, known(proj), proj))
 		if err != nil {
+			r.left++ // read again next time
+			if ctx.Err() != nil {
+				return r, ctx.Err()
+			}
 			return r, fmt.Errorf("%s: %w", model, err)
 		}
 		r.Read++
@@ -382,7 +588,9 @@ Keep only what stays true beyond this conversation and that a later assistant co
 
 Each item rests on words the user wrote in this conversation: quote them exactly. Leave out what only the assistant said, such as rules it follows from its own instructions or notes.
 
-Leave out: the task itself and its progress, anything about this conversation alone, code details visible in the repository, secrets (keys, tokens, passwords), and anything already in "Already known". When nothing is worth keeping, answer [].
+A rule or convention of one project belongs in the project's own instruction files and docs, which the user keeps up to date, not here: leave it out unless it is about how this user works everywhere. Never keep an item that disagrees with what the project's files say in the conversation.
+
+Leave out: the task itself and its progress, anything about this conversation alone, code details visible in the repository, what the project's instruction files or docs say, secrets (keys, tokens, passwords), and anything already in "Already known". When nothing is worth keeping, answer [].
 
 Answer with a JSON array alone, at most 5 items:
 [{"text": "one short sentence, in the language the user wrote in", "kind": "preference", "scope": "global or project", "why": "what in the conversation shows it", "quote": "the user's own words that show it, copied exactly, short"}]
@@ -466,7 +674,8 @@ func keep(fs []found, s sessions.Session, proj *memory.Project, their string) in
 
 // Keep runs Run first after first, then every interval, until ctx ends,
 // and Dream after it when one is due (Dreams); auto gives the automatic
-// model at each run.
+// model at each run. Each tick applies memory's retention first
+// (memory.Prune), distilling on or off.
 func Keep(ctx context.Context, first, interval time.Duration, auto func() string, complete Complete) {
 	t := time.NewTimer(first)
 	defer t.Stop()
@@ -477,6 +686,17 @@ func Keep(ctx context.Context, first, interval time.Duration, auto func() string
 		case <-t.C:
 		}
 		t.Reset(interval)
+		// retention holds whether distilling is on or not: memories saved
+		// by agents leave candidates and archived ones too
+		if _, err := memory.Prune(); err != nil {
+			log.Println("memory: retention:", err)
+		}
+		// switched off (the default): nothing to read, nor a model to
+		// ask. auto picks one from every provider's models, and that
+		// loaded the whole catalog (3.6 MB) for a run that read nothing
+		if st, err := Load(); err == nil && !st.On {
+			continue
+		}
 		if _, err := Run(ctx, auto(), complete); err != nil && !errors.Is(err, ErrRunning) {
 			log.Println("memory: reading conversations:", err) // and in the Memory tab
 		}

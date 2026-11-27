@@ -35,13 +35,13 @@ func unsignedConversation(model string) string {
 		`"tools":[{"name":"Read","description":"Read a file","input_schema":{"type":"object","properties":{"file_path":{"type":"string"}}}},{"name":"Bash","description":"Run a command","input_schema":{"type":"object","properties":{"command":{"type":"string"}}}}],` +
 		`"messages":[` +
 		`{"role":"user","content":[{"type":"text","text":"This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\nSummary: the user asked to fix the split of long requests."}]},` +
-		`{"role":"assistant","content":[{"type":"thinking","thinking":` + jsonQuoted(grokThought) + `,"signature":""},{"type":"text","text":"Reading the split code."},{"type":"tool_use","id":"toolu_01Grok1","name":"Read","input":{"file_path":"internal/split.go"}}]},` +
+		`{"role":"assistant","content":[{"type":"thinking","thinking":` + jsonString(grokThought) + `,"signature":""},{"type":"text","text":"Reading the split code."},{"type":"tool_use","id":"toolu_01Grok1","name":"Read","input":{"file_path":"internal/split.go"}}]},` +
 		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01Grok1","content":"package split"}]},` +
 		`{"role":"assistant","content":[{"type":"thinking","thinking":"Now run the tests.","signature":""},{"type":"tool_use","id":"toolu_01Grok2","name":"Bash","input":{"command":"go test ./internal/split"}}]},` +
 		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01Grok2","content":"ok"}]}]}`
 }
 
-func jsonQuoted(s string) string {
+func jsonString(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
 }

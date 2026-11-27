@@ -28,25 +28,25 @@ import (
 // written.
 var Keys = []string{
 	// Appearance
-	"theme", "colorblind", "reduceMotion", "noBird", "lang", "uiFont", "codeFont",
+	"theme", "contrast", "accent", "colorblind", "reduceMotion", "noBird", "lang", "uiFont", "codeFont",
 	// the tray, the Dock and this computer
-	"tray", "dock", "dockWindow", "dockNever", "lightweight", "keepAwake", "keepAwakeDisplay",
-	"noWSLAgents", "sessionTerminal", "signInLinkOnly", "quitNoAsk",
+	"tray", "dock", "dockWindow", "dockNever", "lightweight", "gpuRendering", "keepAwake", "keepAwakeDisplay",
+	"noWSLAgents", "sessionTerminal", "signInLinkOnly", "quitNoAsk", "restoreOnQuit", "name",
 	// the menu bar's allowance cards
-	"trayUsages", "trayUsage", "trayUsageEvery", "trayNoLogos", "trayNoBird", "trayNoNumber", "trayPace", "trayNoCost", "trayWindows",
+	"trayUsages", "trayUsage", "trayUsageEvery", "trayNoLogos", "trayAnthropicMark", "trayNoBird", "trayNoNumber", "trayPace", "trayNoCost", "trayWindows",
 	// usage and alerts
-	"currency", "chineseUnits", "usageAlert", "balanceAlert", "resetReminder", "turnDoneAlert", "maskAlert",
+	"currency", "totalCurrency", "trayCurrency", "chineseUnits", "inUncached", "dayStart", "timeZone", "usageAlert", "balanceAlert", "resetReminder", "turnDoneAlert", "maskAlert",
 	// network
-	"proxy",
+	"proxy", "pluginProxy", "updateProxy", "updateSource",
 	// privacy
 	"redact", "redactPersonal", "redactKinds", "redactWords", "redactWordsAnyCase", "redactWordsWhole", "redactShape",
-	"noStats", "noUsageStats", "otel",
+	"hideRequestText", "noStats", "noUsageStats", "otel",
 	// warm-ups and check-ins
-	"codexWarmup", "claudeWarmup", "codexWarmAt", "claudeWarmAt", "codexWarmAts", "claudeWarmAts",
+	"codexWarmup", "claudeWarmup", "agyWarmup", "codexWarmAt", "claudeWarmAt", "codexWarmAts", "claudeWarmAts",
 	"workbuddyCheckin", "traeCheckin", "minimaxCheckin", "qoderCheckin", "checkinAt",
 	// models: replies, vision, images, search
-	"replyModel", "noLoopGuard", "claudeLeanPrompt", "claudePrintMode", "refusalRetries", "retryAfterCap",
-	"vision", "visionEffort", "imageGen", "videoGen", "imageTimeout", "classifyTimeout",
+	"replyModel", "noLoopGuard", "claudeLeanPrompt", "claudeNoExtraUsage", "claudeRegionHold", "claudeWaysOut", "claudePrintMode", "refusalRetries", "retryAfterCap",
+	"vision", "visionEffort", "imageGen", "videoGen", "imageTimeout", "imageResolution", "classifyTimeout",
 	// what every routing group does that says nothing of its own
 	"groupSink", "groupFirstToken", "groupPatience", "slowAgain",
 	"searcher", "searcherThen", "searcherEffort", "searchFirst",
@@ -59,17 +59,24 @@ var Keys = []string{
 // checks a saved value against (a value outside them is refused there,
 // from the window as from the CLI). A setting's "" is its default.
 var Choices = map[string][]string{
-	"theme":          settings.Themes,
-	"lang":           settings.Langs,
-	"tray":           settings.Trays,
-	"currency":       settings.Currencies,
-	"codexWarmup":    {"off", "week", "all"},
-	"claudeWarmup":   {"off", "week", "all"},
-	"trayUsageEvery": ints(settings.TrayEvery),
-	"updateChannel":  {settings.UpdateStable},
-	"updateEvery":    ints(settings.UpdateEveries),
-	"searchFirst":    {settings.SearchFirstModel, settings.SearchFirstAPI},
-	"replyModel":     settings.ReplyModels,
+	"theme":           settings.Themes,
+	"contrast":        {"", settings.ContrastMore, settings.ContrastNormal},
+	"lang":            settings.Langs,
+	"tray":            settings.Trays,
+	"currency":        settings.Currencies,
+	"totalCurrency":   settings.TotalCurrencies,
+	"trayCurrency":    settings.TotalCurrencies,
+	"codexWarmup":     {"off", "week", "all"},
+	"claudeWarmup":    {"off", "week", "all"},
+	"agyWarmup":       {"off", "week", "all"},
+	"trayUsageEvery":  ints(settings.TrayEvery),
+	"dayStart":        {"0", "1", "2", "3", "4", "5", "6"},
+	"updateChannel":   {settings.UpdateStable, settings.UpdateDaily},
+	"updateSource":    {settings.UpdateSourceSite, settings.UpdateSourceGitHub},
+	"updateEvery":     ints(settings.UpdateEveries),
+	"searchFirst":     {settings.SearchFirstModel, settings.SearchFirstAPI},
+	"replyModel":      settings.ReplyModels,
+	"imageResolution": {"1K", "2K", "4K"},
 }
 
 func ints(v []int) []string {
@@ -189,6 +196,10 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	if _, sent := fields["noAutoDownload"]; !sent {
 		in.NoAutoDownload = cur.NoAutoDownload
 	}
+	// nor the time zone, saved by its own row (JackyFill on X)
+	if _, sent := fields["timeZone"]; !sent {
+		in.TimeZone = cur.TimeZone
+	}
 	// nor the update channel (ssharpcc on X)
 	if _, sent := fields["updateChannel"]; !sent {
 		in.UpdateChannel = cur.UpdateChannel
@@ -201,6 +212,10 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	if _, sent := fields["redactWordsWhole"]; !sent {
 		in.RedactWordsWhole = cur.RedactWordsWhole
 	}
+	// nor whether request content is shown (llxth1 on X)
+	if _, sent := fields["hideRequestText"]; !sent {
+		in.HideRequestText = cur.HideRequestText
+	}
 	// nor whether a key goes as a made-up one of its form
 	if _, sent := fields["redactShape"]; !sent {
 		in.RedactShape = cur.RedactShape
@@ -212,6 +227,10 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	}
 	if _, sent := fields["imageTimeout"]; !sent {
 		in.ImageTimeout = cur.ImageTimeout
+	}
+	// nor the resolution an image is drawn at
+	if _, sent := fields["imageResolution"]; !sent {
+		in.ImageResolution = cur.ImageResolution
 	}
 	// nor how long a routing group's classifier is given (#2934)
 	if _, sent := fields["classifyTimeout"]; !sent {
@@ -235,6 +254,19 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	if _, sent := fields["reduceMotion"]; !sent {
 		in.ReduceMotion = cur.ReduceMotion
 	}
+	// nor Increase contrast, which pages before it never sent
+	if _, sent := fields["contrast"]; !sent {
+		in.Contrast = cur.Contrast
+	}
+	// nor the accent colour, which pages before it never sent
+	if _, sent := fields["accent"]; !sent {
+		in.Accent = cur.Accent
+	}
+	// nor what this magpie is called, which pages before it never sent
+	// (starballl on X): a page that leaves it out keeps it
+	if _, sent := fields["name"]; !sent {
+		in.Name = cur.Name
+	}
 	// nor whether the loading bird is kept off
 	if _, sent := fields["noBird"]; !sent {
 		in.NoBird = cur.NoBird
@@ -243,6 +275,15 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	// (zhujiu on Discord), which the Quit question sets too
 	if _, sent := fields["quitNoAsk"]; !sent {
 		in.QuitNoAsk = cur.QuitNoAsk
+	}
+	// nor whether the pages are drawn on the GPU (Linux), set from its
+	// own row
+	if _, sent := fields["gpuRendering"]; !sent {
+		in.GPURendering = cur.GPURendering
+	}
+	// nor whether a quit puts the agents back as they were
+	if _, sent := fields["restoreOnQuit"]; !sent {
+		in.RestoreOnQuit = cur.RestoreOnQuit
 	}
 	// nor what a reply's model name says, which they sent as memberModel:
 	// a change of it is that, and else the name stays as it is (vendor
@@ -264,8 +305,14 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	if _, sent := fields["maskAlert"]; !sent {
 		in.MaskAlert = cur.MaskAlert
 	}
+	// nor whether Requests' In leaves the cache out where its columns are
+	// left out (JonahFu on X)
+	if _, sent := fields["inUncached"]; !sent {
+		in.InUncached = cur.InUncached
+	}
 	in.AgentOrder, in.AgentsHidden, in.AgentsShown, in.AgentsHere = cur.AgentOrder, cur.AgentsHidden, cur.AgentsShown, cur.AgentsHere
 	in.Window, in.WindowMaximised, in.WindowAt = cur.Window, cur.WindowMaximised, cur.WindowAt // the window's own, as it was last resized and moved
+	in.OnTop = cur.OnTop                                                                       // and pinned on top, by its title bar's pin (window/ontop)
 	// and what other pages keep here: which models an agent is shown, and
 	// everything the user said of a model anywhere else in the app, set on
 	// its own. The per-model maps are carried whole rather than named one
@@ -277,6 +324,7 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.Visible, in.HiddenModels, in.OrderedModels = cur.Visible, cur.HiddenModels, cur.OrderedModels
 	in.PickedModels = cur.PickedModels       // "only models I pick" (#1337)
 	in.OwnModelsHidden = cur.OwnModelsHidden // an agent's own models left out (#1642)
+	in.PicksJoin = cur.PicksJoin             // a provider's picks taken in (eiyuuzaki2333)
 	in.FastPicks = cur.FastPicks             // switched in the agents' pickers (#954)
 	in.UltraPicks = cur.UltraPicks           // and sent Ultrafast (#1954)
 	in.AgentEfforts = cur.AgentEfforts       // picked in an agent's row (#1003)
@@ -284,20 +332,31 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.PluginOptions = cur.PluginOptions     // set on its own (plugin-option)
 	in.CheckinOff = cur.CheckinOff           // set on its own (checkin-account)
 	settings.CarryPerModel(&in, &cur)
+	in.Wallpaper = cur.Wallpaper // set on its own (appearance/wallpaper)
 	in.LAN, in.LANKey = cur.LAN, cur.LANKey
 	in.LANKeyID = cur.LANKeyID
-	in.Port = cur.Port                                 // set on its own (port), which moves the gateway
-	in.CORSOrigins = cur.CORSOrigins                   // set on its own (cors)
-	in.AllowIPs = cur.AllowIPs                         // set on its own (allowips)
-	in.AdminAllowIPs = cur.AdminAllowIPs               // set on its own (Areas' allow-ips)
-	in.FetchPrivate = cur.FetchPrivate                 // in settings.json only
-	in.RouterNote = cur.RouterNote                     // set on its own (the Library's servers/hub-note)
-	in.RouterAllTools = cur.RouterAllTools             // set on its own (the Library's servers/hub-tools)
-	in.GitHubToken = cur.GitHubToken                   // set on its own (github-token), never sent to the page
-	in.ProxyCustom = cur.ProxyCustom                   // set by settings.Save from the proxy, never by the page
-	in.Proxies = cur.Proxies                           // set on their own (proxies, T-110)
+	// Bark has its own route (bark); the page never sees its key
+	in.BarkServer, in.BarkKey, in.BarkDaily = cur.BarkServer, cur.BarkKey, cur.BarkDaily
+
+	in.Port = cur.Port                           // set on its own (port), which moves the gateway
+	in.CORSOrigins = cur.CORSOrigins             // set on its own (cors)
+	in.AllowIPs = cur.AllowIPs                   // set on its own (allowips)
+	in.AdminAllowIPs = cur.AdminAllowIPs         // set on its own (Areas' allow-ips)
+	in.MTLS = cur.MTLS                           // set on its own (mtls)
+	in.HTTPS = cur.HTTPS                         // set on its own (https)
+	in.FetchPrivate = cur.FetchPrivate           // in settings.json only
+	in.RouterNote = cur.RouterNote               // set on its own (the Library's servers/hub-note)
+	in.RouterAllTools = cur.RouterAllTools       // set on its own (the Library's servers/hub-tools)
+	in.RouterNoCode = cur.RouterNoCode           // set on its own (the Library's servers/hub-code)
+	in.GitHubToken = cur.GitHubToken             // set on its own (github-token), never sent to the page
+	in.ProxyCustom = cur.ProxyCustom             // set by settings.Save from the proxy, never by the page
+	in.PluginProxyCustom = cur.PluginProxyCustom // and plugin downloads' from theirs
+	in.UpdateProxyCustom = cur.UpdateProxyCustom // and updates'
+	in.ProxyNames = cur.ProxyNames
+	in.Proxies = cur.Proxies                           // set on its own (proxies), the password never sent to the page
 	in.RequestArchive = cur.RequestArchive             // the Gateway page's, set on its own
 	in.RequestArchiveMaxMB = cur.RequestArchiveMaxMB   // in settings.json only
+	in.RequestArchiveMB = cur.RequestArchiveMB         // in settings.json only
 	in.ClaudeRunsMost = cur.ClaudeRunsMost             // magpie claude-code runs, or settings.json (#2956)
 	in.GatewayConversations = cur.GatewayConversations // Sessions' explicit recording consent
 	in.RedactRules = cur.RedactRules                   // the masking rules, set on their own
@@ -306,24 +365,29 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.RedactModelScore = cur.RedactModelScore         // set on its own (privacy-model)
 	in.RedactModelOff = cur.RedactModelOff             // set on its own (privacy-model)
 	in.RedactModelAuto = cur.RedactModelAuto           // set on its own (masking)
+	in.RedactModelDir = cur.RedactModelDir             // set on its own (privacy-model's folder)
 	in.RedactActions = cur.RedactActions               // set on their own (redact-actions)
 	in.RedactAllow = cur.RedactAllow                   // set on its own (redact-allow)
 	in.DisabledModels = cur.DisabledModels             // set on their own (disabled-models, #1867)
+	in.AgentTelemetryOff = cur.AgentTelemetryOff       // set on its own (agent-telemetry), which writes the agents' files
 	// the request archive on this computer: the archive's switch while no
 	// S3 bucket, and its size in settings.json only
 	in.RequestArchiveLocal, in.RequestArchiveLocalMB = cur.RequestArchiveLocal, cur.RequestArchiveLocalMB
 	// used or left is the Usage page's toggle as much as Settings', set on its own
 	in.QuotaLeft = cur.QuotaLeft
-	in.QuotaReads = cur.QuotaReads   // set on its own (quota-reads)
-	in.SearchAll = cur.SearchAll     // set on its own (search-all)
-	in.SearchCount = cur.SearchCount // and so is this (search-count)
-	in.UsageOrder = cur.UsageOrder   // the Usage page's, dragged there
+	in.QuotaReads = cur.QuotaReads           // set on its own (quota-reads)
+	in.SearchAll = cur.SearchAll             // set on its own (search-all)
+	in.SearchCount = cur.SearchCount         // and so is this (search-count)
+	in.UsageOrder = cur.UsageOrder           // the Usage page's, dragged there
+	in.PluginPageOrder = cur.PluginPageOrder // the sidebar plugin pages, dragged there
 	// and what the tray panel's Allowances tab leaves out, set there
 	in.PanelUsageHidden = cur.PanelUsageHidden
 	// and the clients the Usage page's Agents list leaves out, set there
 	in.UsageAgentsHidden = cur.UsageAgentsHidden
 	// and the allowance cards the Usage page's Overview leaves out, set there
 	in.UsageCardsHidden = cur.UsageCardsHidden
+	// and the quota rows of a card it leaves out, set there too
+	in.UsageWindowsHidden = cur.UsageWindowsHidden
 	// and the names models' usage is counted under (magpie model alias)
 	in.UsageAliases = cur.UsageAliases
 	// and the clears of usage made on the Usage page
@@ -332,9 +396,11 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.ClientAgents = cur.ClientAgents
 	// how agents' lists name models, set on its own for the agents to be told
 	in.PlainNames, in.PlainOwnNames = cur.PlainNames, cur.PlainOwnNames
+	in.AgentSuffix = cur.AgentSuffix   // and each agent's own (agent-suffix)
 	in.BareModelIDs = cur.BareModelIDs // set on its own (bare-ids)
-	in.BusyLoad = cur.BusyLoad         // and so is this (busy-load)
-	in.Growth = cur.Growth             // and the growth policy (growth)
+	in.BareModelIDsOnly = cur.BareModelIDsOnly
+	in.BusyLoad = cur.BusyLoad // and so is this (busy-load)
+	in.Growth = cur.Growth     // and the growth policy (growth)
 	// and the growth policies and the default (growth-policies, T-129)
 	in.GrowthPolicies, in.GrowthDefault = cur.GrowthPolicies, cur.GrowthDefault
 	in.AuthHoldHours = cur.AuthHoldHours   // and the hold after authentication_failed (auth-holds/hours)
@@ -345,26 +411,41 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.FullContext = cur.FullContext     // set on its own (full-context)
 	in.CompactAt = cur.CompactAt         // and so is the threshold
 	in.AgentCompacts = cur.AgentCompacts // and each agent's own (agent-compact)
+	// and where in its window each compacts (agent-compact-pct)
+	in.AgentCompactPcts = cur.AgentCompactPcts
+	in.AgentContexts = cur.AgentContexts // and the windows each is told (agent-contexts)
+	in.ContextCap = cur.ContextCap       // and the longest window of every model (context-cap)
+	in.ContextCapAll = cur.ContextCapAll // and whether it holds the user's own windows
 	// Codex's background compaction, set on its own (codex-async-compact)
 	in.CodexAsyncCompact, in.CodexAsyncCompactPercent = cur.CodexAsyncCompact, cur.CodexAsyncCompactPercent
 	// Claude Desktop's list, set in its row on the Agents page
 	in.DesktopLongest = cur.DesktopLongest
 	// and whether it runs in a folder of its own, set there too (#5671)
 	in.DesktopIsolated = cur.DesktopIsolated
+	// and whether its Code tab has a Claude Code folder of its own (#6459)
+	in.DesktopIsolatedClaude = cur.DesktopIsolatedClaude
+	in.DesktopIsolatedClaudeChosen = cur.DesktopIsolatedClaudeChosen
 	// and the Get started card put away, from the card itself
 	in.GuideHidden = cur.GuideHidden
 
 	in.CodexTitles = cur.CodexTitles             // set on its own (codex-titles)
 	in.CodexDescriptions = cur.CodexDescriptions // set on its own (codex-descriptions)
 	in.CodexPredictions = cur.CodexPredictions   // and codex-predictions
+	in.CodexSuggestions = cur.CodexSuggestions   // and codex-suggestions
 	// and so is the model Codex's auto-review runs on (codex-auto-review)
 	in.CodexAutoReview = cur.CodexAutoReview
 	// and the models Codex's and Desktop's subagents are put on, set
 	// in their Agents rows
 	in.CodexSubagentModel = cur.CodexSubagentModel
+	in.CodexOpen = cur.CodexOpen // set on its own (codex-open)
 	in.DesktopSubagentModel = cur.DesktopSubagentModel
+	in.DesktopGateway = cur.DesktopGateway     // Desktop's address, set in its row
+	in.CodexServiceTier = cur.CodexServiceTier // codex-service-tier
+	in.CodexClient = cur.CodexClient           // codex-client
 	// and the model DeepSeek Harness compacts on, set in its row
 	in.DshCompactModel = cur.DshCompactModel
+	// and the model Codex compacts on, set in its row
+	in.CodexCompactModel = cur.CodexCompactModel
 	// and the model for requests masking would change (redact-route)
 	in.RedactRouteTo = cur.RedactRouteTo
 	in.DesktopSubagentEffort = cur.DesktopSubagentEffort
@@ -374,6 +455,8 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.CodexAutoReset = cur.CodexAutoReset
 	in.CodexAutoResetOnly = cur.CodexAutoResetOnly // and at which of the two times
 	in.CodexResetLead = cur.CodexResetLead         // and how early before one expires (codex-reset-lead)
+	// and which resets, by the days they have left (codex-reset-days)
+	in.CodexResetDaysLeast, in.CodexResetDaysMost = cur.CodexResetDaysLeast, cur.CodexResetDaysMost
 	// and which of them spend their credits, set there too
 	in.CodexNoCredits = cur.CodexNoCredits
 	in.CodexCreditsLast = cur.CodexCreditsLast   // and which only after everything else
@@ -395,13 +478,16 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	// gateway mode, set on its own (gateway-mode)
 	in.GatewayMode = cur.GatewayMode
 	in.NoAccountDiscovery = cur.NoAccountDiscovery // set on its own (account-discovery, or the CLI)
+	if c := in.Contrast; c != "" && c != settings.ContrastMore && c != settings.ContrastNormal {
+		return in, fmt.Errorf("contrast is %q, %q or \"\" (as the system), not %q", settings.ContrastMore, settings.ContrastNormal, c)
+	}
 	if v := strings.TrimSpace(in.Vision); v != "" && v != "off" && v != cur.Vision {
 		if _, _, ok := provider.Resolve(v); !ok {
 			return in, fmt.Errorf("no model %s to describe images", v)
 		}
 	}
 	if v := strings.TrimSpace(in.ImageGen); v != "" && v != "off" && v != cur.ImageGen {
-		if _, _, ok := provider.Resolve(v); !ok {
+		if gateway.DrawerMissingOf(v) != "" {
 			return in, fmt.Errorf("no model %s to generate images", v)
 		}
 	}

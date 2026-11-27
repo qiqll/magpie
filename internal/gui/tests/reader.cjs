@@ -244,6 +244,11 @@ async function openProvPrefs(page, id) {
   await adv.waitFor({ timeout: 60000 });
   if (!(await adv.evaluate((d) => d.open))) await adv.locator(":scope > summary").click();
   await page.locator(".editor .prov-prefs .row").filter({ visible: true }).first().waitFor({ timeout: 60000 });
+  // and the editor at rest: with a warm-up or check-in on, Advanced opens
+  // on its own, so no click waits out the modal's opening and a row read
+  // now is read mid-scale (warm-at-times, WebKit 900px, 0.66px over)
+  await page.waitForFunction(() => !document.querySelector("#modal").getAnimations({ subtree: true })
+    .some((a) => a.playState === "running" && a.effect?.getComputedTiming().endTime !== Infinity), null, { timeout: 60000 });
 }
 // inEditor brings a control in a provider's editor into sight. The editor
 // is in the modal, whose body isn't a view, so the app lets the scroll
@@ -320,4 +325,18 @@ async function closeRequest(page) {
   await page.locator("#ledReqPane").waitFor({ state: "hidden" });
 }
 
-module.exports = { openRequest, closeRequest, provPrefsProviders, openProvPrefs, inEditor, settled, inView, reach, wheelTo, click, openPart, watchSettingsReads, settingsDrawn, agentRow, openAgentSettings, pickItem };
+// openPage opens a page from the navigation as the reader does: its tab, or,
+// on a phone's tab bar where it is past the fifth, More and then its row in
+// More's menu (phonetabs.js).
+async function openPage(page, view) {
+  const tab = page.locator(`#nav [data-view="${view}"]`);
+  if (await tab.isVisible()) await tab.click();
+  else {
+    await page.locator("#nav .nav-more").click();
+    const name = (await tab.textContent()).trim();
+    await page.locator(".nav-more-menu .pm-item", { hasText: name }).first().click();
+  }
+  await page.locator(`#view-${view}`).waitFor();
+}
+
+module.exports = { openPage, openRequest, closeRequest, provPrefsProviders, openProvPrefs, inEditor, settled, inView, reach, wheelTo, click, openPart, watchSettingsReads, settingsDrawn, agentRow, openAgentSettings, pickItem };

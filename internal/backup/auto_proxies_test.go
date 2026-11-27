@@ -10,12 +10,15 @@ import (
 	"github.com/yetone/magpie/internal/settings"
 )
 
-// T-110: the saved proxies may hold a password, as the proxy does, and an
-// automatic backup isn't sealed: they are left out of it, and a restore
-// keeps this computer's own (KeepOwn).
+// T-110: a saved proxy may hold a password, and an automatic backup
+// isn't sealed: the password is left out of it. The proxy itself rides
+// with the providers that name it as "@id" (upstream's 58fb07095), its
+// password only when their keys do, which an automatic backup's never are.
 func TestAutoBackupLeavesOutSavedProxies(t *testing.T) {
 	autoHome(t)
-	if err := settings.SetProxies([]settings.SavedProxy{{Name: "Home", URL: "http://user:saved-SYNTHETIC-pass@10.0.0.9:3128"}}); err != nil {
+	s := settings.Load()
+	s.Proxies = []settings.NamedProxy{{ID: "pxhome", Name: "Home", URL: "10.0.0.9:3128", User: "user", Pass: "saved-SYNTHETIC-pass"}}
+	if err := settings.Save(s); err != nil {
 		t.Fatal(err)
 	}
 	b, err := AutoTick(context.Background(), t0, "test")
@@ -26,7 +29,10 @@ func TestAutoBackupLeavesOutSavedProxies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), "SYNTHETIC") || strings.Contains(string(data), "10.0.0.9") {
-		t.Fatal("a saved proxy is in the backup")
+	if strings.Contains(string(data), "SYNTHETIC") {
+		t.Fatal("a saved proxy's password is in the backup")
+	}
+	if !strings.Contains(string(data), `"pxhome"`) {
+		t.Fatal("the saved proxy the providers name isn't in the backup")
 	}
 }

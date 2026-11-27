@@ -153,7 +153,7 @@ func newIPsWorld(t *testing.T) *ipsWorld {
 	w.bID, w.b = makeArea(t, w.do, w.console, "工作", "plan")
 	for i, secret := range []string{w.a, w.b} {
 		b, _ := json.Marshal(map[string]string{"provider": "plan", "name": "k", "key": fmt.Sprintf("sk-area-%010d", i)})
-		if c, body := w.do("POST", AdminPath+"/accounts/key", lanPeer, secret, string(b)); c != http.StatusCreated {
+		if c, body := w.do("POST", AreaAdminPath+"/accounts/key", lanPeer, secret, string(b)); c != http.StatusCreated {
 			t.Fatal(c, body)
 		}
 	}
@@ -175,7 +175,7 @@ func newIPsWorld(t *testing.T) *ipsWorld {
 func (w *ipsWorld) post(t *testing.T, secret, path string, in any) (int, string) {
 	t.Helper()
 	b, _ := json.Marshal(in)
-	return w.do("POST", AdminPath+path, lanPeer, secret, string(b))
+	return w.do("POST", AreaAdminPath+path, lanPeer, secret, string(b))
 }
 
 // addIP is an IP the area's admin adds with one proxy at proxy.example,
@@ -214,7 +214,7 @@ func TestAdminIPsOwnAreaOnly(t *testing.T) {
 	pxA := w.addIP(t, w.a, "203.0.113.7")
 	pxB := w.addIP(t, w.b, "203.0.113.8")
 
-	c, body := w.do("GET", AdminPath+"/ips", lanPeer, w.a, "")
+	c, body := w.do("GET", AreaAdminPath+"/ips", lanPeer, w.a, "")
 	got := ipsOf(t, body)
 	if c != 200 || len(got) != 1 || got[0].IP != "203.0.113.7" || got[0].Area != "" || got[0].GivenByOwner || len(got[0].Proxies) != 1 || got[0].Proxies[0].ID != pxA {
 		t.Fatalf("A's list: %d %s", c, body)
@@ -270,7 +270,7 @@ func TestAdminIPsOwnAreaOnly(t *testing.T) {
 	}
 
 	// the console: every area's, each with its area, never the owner's
-	c, body = w.do("GET", AdminPath+"/ips", lanPeer, w.console, "")
+	c, body = w.do("GET", AreaAdminPath+"/ips", lanPeer, w.console, "")
 	all := ipsOf(t, body)
 	if c != 200 || len(all) != 2 || strings.Contains(body, "198.51.100") {
 		t.Fatalf("the console's list: %d %s", c, body)
@@ -280,13 +280,13 @@ func TestAdminIPsOwnAreaOnly(t *testing.T) {
 			t.Fatalf("the console's %s names %q", x.IP, x.Area)
 		}
 	}
-	if c, body = w.do("GET", AdminPath+"/ips?area="+w.bID, lanPeer, w.console, ""); c != 200 || len(ipsOf(t, body)) != 1 || ipsOf(t, body)[0].IP != "203.0.113.8" {
+	if c, body = w.do("GET", AreaAdminPath+"/ips?area="+w.bID, lanPeer, w.console, ""); c != 200 || len(ipsOf(t, body)) != 1 || ipsOf(t, body)[0].IP != "203.0.113.8" {
 		t.Fatalf("?area=: %d %s", c, body)
 	}
-	if c, body = w.do("GET", AdminPath+"/areas/"+w.aID+"/ips", lanPeer, w.console, ""); c != 200 || len(ipsOf(t, body)) != 1 || ipsOf(t, body)[0].IP != "203.0.113.7" {
+	if c, body = w.do("GET", AreaAdminPath+"/areas/"+w.aID+"/ips", lanPeer, w.console, ""); c != 200 || len(ipsOf(t, body)) != 1 || ipsOf(t, body)[0].IP != "203.0.113.7" {
 		t.Fatalf("/areas/{id}/ips: %d %s", c, body)
 	}
-	if c, _ = w.do("GET", AdminPath+"/ips?area="+w.bID, lanPeer, w.a, ""); c != http.StatusBadRequest {
+	if c, _ = w.do("GET", AreaAdminPath+"/ips?area="+w.bID, lanPeer, w.a, ""); c != http.StatusBadRequest {
 		t.Fatalf("A's ?area=: %d", c)
 	}
 	for _, path := range []string{"/ips", "/ips/update", "/ips/delete", "/ips/check", "/accounts/proxy"} {
@@ -294,7 +294,7 @@ func TestAdminIPsOwnAreaOnly(t *testing.T) {
 			t.Errorf("the console POST %s: %d %s", path, c, body)
 		}
 	}
-	if c, _ = w.do("GET", AdminPath+"/areas/"+w.aID+"/ips", lanPeer, w.a, ""); c != http.StatusForbidden {
+	if c, _ = w.do("GET", AreaAdminPath+"/areas/"+w.aID+"/ips", lanPeer, w.a, ""); c != http.StatusForbidden {
 		t.Fatalf("A read /areas/{id}/ips: %d", c)
 	}
 }
@@ -333,7 +333,7 @@ func TestAdminAccountProxyRoute(t *testing.T) {
 	if c != 200 || acc.Proxy == nil || acc.Proxy.ID != px || acc.Proxy.IP != "203.0.113.7" || acc.Proxy.Overridden {
 		t.Fatalf("attached: %d %s", c, body)
 	}
-	if c, body = w.do("GET", AdminPath+"/ips", lanPeer, w.a, ""); !strings.Contains(body, `"accounts":["`+w.aKey+`"]`) {
+	if c, body = w.do("GET", AreaAdminPath+"/ips", lanPeer, w.a, ""); !strings.Contains(body, `"accounts":["`+w.aKey+`"]`) {
 		t.Fatalf("the IP's accounts: %s", body)
 	}
 	if c, body := w.post(t, w.a, "/ips/delete", map[string]any{"ip": "203.0.113.7"}); c != http.StatusConflict || !strings.Contains(body, adminInUse) || !strings.Contains(body, w.aKey) {
@@ -349,7 +349,7 @@ func TestAdminAccountProxyRoute(t *testing.T) {
 	if err := provider.Save(*p); err != nil {
 		t.Fatal(err)
 	}
-	_, body = w.do("GET", AdminPath+"/accounts", lanPeer, w.a, "")
+	_, body = w.do("GET", AreaAdminPath+"/accounts", lanPeer, w.a, "")
 	if !strings.Contains(body, `"overridden":true`) {
 		t.Fatalf("the owner's change isn't overridden: %s", body)
 	}
@@ -539,7 +539,7 @@ func TestOwnerGivenProxyNotCheckable(t *testing.T) {
 	if err := renewal.GiveIP("198.51.100.1", w.aID); err != nil {
 		t.Fatal(err)
 	}
-	c, body := w.do("GET", AdminPath+"/ips", lanPeer, w.a, "")
+	c, body := w.do("GET", AreaAdminPath+"/ips", lanPeer, w.a, "")
 	got := ipsOf(t, body)
 	if c != 200 || len(got) != 1 || !got[0].GivenByOwner || got[0].Proxies[0].URL != "http://192.168.1.2:7890" || strings.Contains(body, "secret") {
 		t.Fatalf("the given IP: %d %s", c, body)
@@ -561,15 +561,22 @@ func TestOwnerGivenProxyNotCheckable(t *testing.T) {
 	if w.proxy.conns.Load() != before {
 		t.Fatal("connected")
 	}
-	// taken back, it leaves the account
+	// taken back, the account goes through nothing until it is given
+	// another, never the subscription's, global or a direct connection
 	if err := renewal.TakeBackIP("198.51.100.1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := provider.SweepAreaProxies(); err != nil {
 		t.Fatal(err)
 	}
-	if p, _ := provider.Find("plan"); len(p.AccountProxies) != 0 {
-		t.Fatalf("taken back, still on: %v", p.AccountProxies)
+	p, _ := provider.Find("plan")
+	if len(p.AccountProxies) != 1 {
+		t.Fatalf("taken back: %v", p.AccountProxies)
+	}
+	for _, v := range p.AccountProxies {
+		if v != netproxy.IPTakenBack {
+			t.Fatalf("taken back, still on: %v", p.AccountProxies)
+		}
 	}
 }
 
@@ -585,7 +592,7 @@ func TestAdminIPsUnreadable(t *testing.T) {
 		{"POST", "/ips/update", w.a, `{"ip":"203.0.113.9"}`},
 		{"POST", "/accounts/proxy", w.a, `{"id":"` + w.aKey + `","ip":"203.0.113.9","proxy":"px_0000000000"}`},
 	} {
-		c, body := w.do(call.method, AdminPath+call.path, lanPeer, call.secret, call.body)
+		c, body := w.do(call.method, AreaAdminPath+call.path, lanPeer, call.secret, call.body)
 		if c != http.StatusServiceUnavailable || !strings.Contains(body, adminIPsUnread) {
 			t.Errorf("%s %s: %d %s", call.method, call.path, c, body)
 		}

@@ -33,7 +33,7 @@ func TestAdminConsoleActsForArea(t *testing.T) {
 	logs := catchLog(t)
 	key := func(secret, id, prov, value string, hdr ...string) (int, string) {
 		b, _ := json.Marshal(map[string]string{"provider": prov, "name": "k", "key": value})
-		return do("POST", AdminPath+"/areas/"+id+"/accounts/key", lanPeer, secret, string(b), hdr...)
+		return do("POST", AreaAdminPath+"/areas/"+id+"/accounts/key", lanPeer, secret, string(b), hdr...)
 	}
 	c, body := key(console, studyID, "plan", "sk-console-for-study-01", ActorHeader, "alice@ops")
 	if c != http.StatusCreated || strings.Contains(body, "sk-console-for-study-01") {
@@ -44,7 +44,7 @@ func TestAdminConsoleActsForArea(t *testing.T) {
 	if owner, _, _ := area.Owner(acc.ID); owner != studyID {
 		t.Fatal("owner:", owner)
 	}
-	c, body = do("GET", AdminPath+"/accounts", lanPeer, study, "")
+	c, body = do("GET", AreaAdminPath+"/accounts", lanPeer, study, "")
 	if c != http.StatusOK || !strings.Contains(body, acc.ID) {
 		t.Fatal("study doesn't list it:", c, body)
 	}
@@ -75,17 +75,17 @@ func TestAdminConsoleActsForArea(t *testing.T) {
 			t.Fatalf("study's key for %s: %d %s", id, c, body)
 		}
 	}
-	if c, body := do("GET", AdminPath+"/areas/"+studyID+"/options", lanPeer, work, ""); c != http.StatusForbidden || !strings.Contains(body, adminConsoleOnly) {
+	if c, body := do("GET", AreaAdminPath+"/areas/"+studyID+"/options", lanPeer, work, ""); c != http.StatusForbidden || !strings.Contains(body, adminConsoleOnly) {
 		t.Fatal("work's key reads study's options:", c, body)
 	}
 	// the console on an area's own route: 403
 	b, _ := json.Marshal(map[string]string{"provider": "plan", "key": "sk-console-unprefixed-6"})
-	if c, body := do("POST", AdminPath+"/accounts/key", lanPeer, console, string(b)); c != http.StatusForbidden || !strings.Contains(body, adminAreaOnly) {
+	if c, body := do("POST", AreaAdminPath+"/accounts/key", lanPeer, console, string(b)); c != http.StatusForbidden || !strings.Contains(body, adminAreaOnly) {
 		t.Fatal("the console's unprefixed add:", c, body)
 	}
 
 	// its options are the area's
-	c, body = do("GET", AdminPath+"/areas/"+workID+"/options", lanPeer, console, "")
+	c, body = do("GET", AreaAdminPath+"/areas/"+workID+"/options", lanPeer, console, "")
 	var opts struct{ Providers []adminProvider }
 	json.Unmarshal([]byte(body), &opts)
 	if c != http.StatusOK || len(opts.Providers) != 2 {
@@ -95,7 +95,7 @@ func TestAdminConsoleActsForArea(t *testing.T) {
 	// another area's account is no such account; its own is removed
 	rm := func(id, ref string, hdr ...string) (int, string) {
 		b, _ := json.Marshal(map[string]string{"id": ref})
-		return do("POST", AdminPath+"/areas/"+id+"/accounts/remove", lanPeer, console, string(b), hdr...)
+		return do("POST", AreaAdminPath+"/areas/"+id+"/accounts/remove", lanPeer, console, string(b), hdr...)
 	}
 	if c, body := rm(workID, acc.ID); c != http.StatusNotFound {
 		t.Fatal("study's account through work:", c, body)
@@ -104,10 +104,10 @@ func TestAdminConsoleActsForArea(t *testing.T) {
 		t.Fatal("removed through another area:", owner)
 	}
 	// turned off, the area's key is refused, the console acts for it
-	if c, body := do("POST", AdminPath+"/areas/"+studyID+"/update", lanPeer, console, `{"off":true}`); c != http.StatusOK {
+	if c, body := do("POST", AreaAdminPath+"/areas/"+studyID+"/update", lanPeer, console, `{"off":true}`); c != http.StatusOK {
 		t.Fatal("off:", c, body)
 	}
-	if c, _ := do("GET", AdminPath+"/accounts", lanPeer, study, ""); c != http.StatusUnauthorized {
+	if c, _ := do("GET", AreaAdminPath+"/accounts", lanPeer, study, ""); c != http.StatusUnauthorized {
 		t.Fatal("study's key while off:", c)
 	}
 	if c, body := rm(studyID, acc.ID); c != http.StatusNoContent {
@@ -130,7 +130,7 @@ func TestAdminConsoleSharesAreaLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	add := func(path, secret string) int {
-		c, _ := do("POST", AdminPath+path, lanPeer, secret, `{"provider":"plan","key":"sk-owners-probe-0001"}`)
+		c, _ := do("POST", AreaAdminPath+path, lanPeer, secret, `{"provider":"plan","key":"sk-owners-probe-0001"}`)
 		return c
 	}
 	for i := 1; i <= conflictMost; i++ {
@@ -186,7 +186,7 @@ func TestAdminConsoleSignInIsItsOwn(t *testing.T) {
 	t.Cleanup(provider.SIWCForTest(oai.URL, oai.URL+"/v1"))
 
 	logs := catchLog(t)
-	base := AdminPath + "/areas/" + id
+	base := AreaAdminPath + "/areas/" + id
 	c, body := do("POST", base+"/signin", lanPeer, console, `{"agent":"chatgpt-api","way":"paste-url"}`, ActorHeader, "bob")
 	if c != http.StatusOK {
 		t.Fatal("start:", c, body)
@@ -198,24 +198,24 @@ func TestAdminConsoleSignInIsItsOwn(t *testing.T) {
 		t.Fatal("started:", body)
 	}
 	// the area's key: no such sign-in, read, pasted into or cancelled
-	if c, _ := do("GET", AdminPath+"/signin/"+st.ID, lanPeer, key, ""); c != http.StatusNotFound {
+	if c, _ := do("GET", AreaAdminPath+"/signin/"+st.ID, lanPeer, key, ""); c != http.StatusNotFound {
 		t.Fatal("the area reads the console's:", c)
 	}
-	if c, _ := do("POST", AdminPath+"/signin/"+st.ID+"/callback", lanPeer, key, `{"url":"http://127.0.0.1:1/?code=x"}`); c != http.StatusNotFound {
+	if c, _ := do("POST", AreaAdminPath+"/signin/"+st.ID+"/callback", lanPeer, key, `{"url":"http://127.0.0.1:1/?code=x"}`); c != http.StatusNotFound {
 		t.Fatal("the area pastes into the console's:", c)
 	}
-	if c, _ := do("POST", AdminPath+"/signin/"+st.ID+"/cancel", lanPeer, key, ""); c != http.StatusNotFound {
+	if c, _ := do("POST", AreaAdminPath+"/signin/"+st.ID+"/cancel", lanPeer, key, ""); c != http.StatusNotFound {
 		t.Fatal("the area cancels the console's:", c)
 	}
 	// nor the console for another area
 	otherID, _ := makeArea(t, do, console, "B")
-	if c, _ := do("GET", AdminPath+"/areas/"+otherID+"/signin/"+st.ID, lanPeer, console, ""); c != http.StatusNotFound {
+	if c, _ := do("GET", AreaAdminPath+"/areas/"+otherID+"/signin/"+st.ID, lanPeer, console, ""); c != http.StatusNotFound {
 		t.Fatal("the console reads it through another area:", c)
 	}
 
 	// turned off, the area's key adds nothing, while the console acts for
 	// it still: its sign-in goes on, and is finished while off
-	if c, body := do("POST", AdminPath+"/areas/"+id+"/update", lanPeer, console, `{"off":true}`); c != http.StatusOK {
+	if c, body := do("POST", AreaAdminPath+"/areas/"+id+"/update", lanPeer, console, `{"off":true}`); c != http.StatusOK {
 		t.Fatal("off:", c, body)
 	}
 	if got, ok := provider.SignInStatus(st.ID); !ok || got.State != "waiting" {
@@ -250,10 +250,10 @@ func TestAdminConsoleSignInIsItsOwn(t *testing.T) {
 	waitLogged(t, logs, "admin: console for area "+id+" (A) signed in to a chatgpt-api account", "actor=bob")
 
 	// one the area starts is no such sign-in to the console
-	if c, body := do("POST", AdminPath+"/areas/"+id+"/update", lanPeer, console, `{"off":false}`); c != http.StatusOK {
+	if c, body := do("POST", AreaAdminPath+"/areas/"+id+"/update", lanPeer, console, `{"off":false}`); c != http.StatusOK {
 		t.Fatal("on:", c, body)
 	}
-	c, body = do("POST", AdminPath+"/signin", lanPeer, key, `{"agent":"chatgpt-api","way":"paste-url"}`)
+	c, body = do("POST", AreaAdminPath+"/signin", lanPeer, key, `{"agent":"chatgpt-api","way":"paste-url"}`)
 	var own adminSignInState
 	json.Unmarshal([]byte(body), &own)
 	if c != http.StatusOK || own.ID == "" {
@@ -266,11 +266,11 @@ func TestAdminConsoleSignInIsItsOwn(t *testing.T) {
 	if c, _ := do("POST", base+"/signin/"+own.ID+"/cancel", lanPeer, console, ""); c != http.StatusNotFound {
 		t.Fatal("the console cancels the area's:", c)
 	}
-	if c, body := do("GET", AdminPath+"/signin/"+own.ID, lanPeer, key, ""); c != http.StatusOK || !strings.Contains(body, `"waiting"`) {
+	if c, body := do("GET", AreaAdminPath+"/signin/"+own.ID, lanPeer, key, ""); c != http.StatusOK || !strings.Contains(body, `"waiting"`) {
 		t.Fatal("the area reads its own:", c, body)
 	}
 	// turned off, the area's own sign-in is cancelled
-	if c, body := do("POST", AdminPath+"/areas/"+id+"/update", lanPeer, console, `{"off":true}`); c != http.StatusOK {
+	if c, body := do("POST", AreaAdminPath+"/areas/"+id+"/update", lanPeer, console, `{"off":true}`); c != http.StatusOK {
 		t.Fatal("off:", c, body)
 	}
 	if got, ok := provider.SignInStatus(own.ID); ok && got.State == "waiting" {
@@ -292,7 +292,7 @@ func TestAdminConsoleIPsForArea(t *testing.T) {
 		t.Fatal("the console adds A's IP:", c, body)
 	}
 	pxA := renewal.ProxyID(proxy)
-	c, body = w.do("GET", AdminPath+"/ips", lanPeer, w.a, "")
+	c, body = w.do("GET", AreaAdminPath+"/ips", lanPeer, w.a, "")
 	if got := ipsOf(t, body); c != http.StatusOK || len(got) != 1 || got[0].IP != "203.0.113.7" || got[0].GivenByOwner {
 		t.Fatal("A's IPs:", c, body)
 	}
@@ -328,7 +328,7 @@ func TestAdminConsoleIPsForArea(t *testing.T) {
 func TestAdminSignInKeptAfterOffIsLetGo(t *testing.T) {
 	do, console, _ := adminWorld(t)
 	id, _ := makeArea(t, do, console, "A")
-	if c, body := do("POST", AdminPath+"/areas/"+id+"/update", lanPeer, console, `{"off":true}`); c != http.StatusOK {
+	if c, body := do("POST", AreaAdminPath+"/areas/"+id+"/update", lanPeer, console, `{"off":true}`); c != http.StatusOK {
 		t.Fatal("off:", c, body)
 	}
 	kept := func(sid string) bool {
@@ -339,18 +339,18 @@ func TestAdminSignInKeptAfterOffIsLetGo(t *testing.T) {
 	}
 	a, _ := area.Get(id)
 	// each read before the next is kept, which drops those magpie hasn't
-	keepAreaSignIn(adminCall{area: a}, "si-key", nil)
+	keepAreaSignIn(areaCall{area: a}, "si-key", nil)
 	if kept("si-key") {
 		t.Fatal("off: the key's kept")
 	}
-	keepAreaSignIn(adminCall{area: a, console: true}, "si-console", nil)
+	keepAreaSignIn(areaCall{area: a, console: true}, "si-console", nil)
 	if !kept("si-console") {
 		t.Fatal("off: the console's let go")
 	}
-	if c, body := do("POST", AdminPath+"/areas/"+id+"/delete", lanPeer, console, ""); c != http.StatusNoContent {
+	if c, body := do("POST", AreaAdminPath+"/areas/"+id+"/delete", lanPeer, console, ""); c != http.StatusNoContent {
 		t.Fatal("delete:", c, body)
 	}
-	keepAreaSignIn(adminCall{area: a, console: true}, "si-console-2", nil)
+	keepAreaSignIn(areaCall{area: a, console: true}, "si-console-2", nil)
 	if kept("si-console-2") {
 		t.Fatal("deleted: the console's kept")
 	}
@@ -383,8 +383,8 @@ func TestAdminSignInRotatedKeyIsCancelled(t *testing.T) {
 		got, ok := provider.SignInStatus(sid)
 		return ok && got.State == "waiting"
 	}
-	old := start(AdminPath+"/signin", key)
-	c, body := do("POST", AdminPath+"/areas/"+id+"/rotate-key", lanPeer, console, "")
+	old := start(AreaAdminPath+"/signin", key)
+	c, body := do("POST", AreaAdminPath+"/areas/"+id+"/rotate-key", lanPeer, console, "")
 	var out struct{ AdminKey string }
 	json.Unmarshal([]byte(body), &out)
 	if c != http.StatusOK || out.AdminKey == "" || out.AdminKey == key {
@@ -393,7 +393,7 @@ func TestAdminSignInRotatedKeyIsCancelled(t *testing.T) {
 	if waiting(old) {
 		t.Fatal("the old secret's sign-in after the rotate")
 	}
-	if c, _ := do("POST", AdminPath+"/signin", lanPeer, key, `{"agent":"chatgpt-api","way":"paste-url"}`); c != http.StatusUnauthorized {
+	if c, _ := do("POST", AreaAdminPath+"/signin", lanPeer, key, `{"agent":"chatgpt-api","way":"paste-url"}`); c != http.StatusUnauthorized {
 		t.Fatal("the old secret starts one:", c)
 	}
 	// the owner's window rotates through the same call; the console's
@@ -410,14 +410,14 @@ func TestAdminSignInRotatedKeyIsCancelled(t *testing.T) {
 		}
 		return secret
 	}
-	ofConsole := start(AdminPath+"/areas/"+id+"/signin", console)
+	ofConsole := start(AreaAdminPath+"/areas/"+id+"/signin", console)
 	newest := rotate()
 	if !waiting(ofConsole) {
 		t.Fatal("the console's sign-in after the rotate")
 	}
 	provider.CancelSignIn(ofConsole)
 	// one the new secret starts is the area's until its next rotate
-	fresh := start(AdminPath+"/signin", newest)
+	fresh := start(AreaAdminPath+"/signin", newest)
 	if !waiting(fresh) {
 		t.Fatal("the new secret's sign-in")
 	}
@@ -438,7 +438,7 @@ func TestAdminSignInKeptAfterRotateIsLetGo(t *testing.T) {
 	if !ok {
 		t.Fatal("the area's key")
 	}
-	c, body := do("POST", AdminPath+"/areas/"+id+"/rotate-key", lanPeer, console, "")
+	c, body := do("POST", AreaAdminPath+"/areas/"+id+"/rotate-key", lanPeer, console, "")
 	var out struct{ AdminKey string }
 	json.Unmarshal([]byte(body), &out)
 	if c != http.StatusOK || out.AdminKey == "" {
@@ -466,19 +466,19 @@ func TestAdminSignInKeptAfterRotateIsLetGo(t *testing.T) {
 		}
 	})
 	// each read before the next is kept, which drops those magpie hasn't
-	keepAreaSignIn(adminCall{who: after, area: a}, "si-new", nil)
+	keepAreaSignIn(areaCall{who: after, area: a}, "si-new", nil)
 	if !kept("si-new") {
 		t.Fatal("the new secret's let go")
 	}
-	keepAreaSignIn(adminCall{who: before, area: a}, "si-old", nil)
+	keepAreaSignIn(areaCall{who: before, area: a}, "si-old", nil)
 	if kept("si-old") {
 		t.Fatal("the old secret's kept")
 	}
-	keepAreaSignIn(adminCall{who: after, area: a}, "si-new-2", nil)
+	keepAreaSignIn(areaCall{who: after, area: a}, "si-new-2", nil)
 	if !kept("si-new-2") {
 		t.Fatal("the new secret's let go after the old one's")
 	}
-	keepAreaSignIn(adminCall{area: a, console: true}, "si-console", nil)
+	keepAreaSignIn(areaCall{area: a, console: true}, "si-console", nil)
 	if !kept("si-console") {
 		t.Fatal("the console's let go")
 	}
@@ -520,19 +520,19 @@ func TestAdminSignInDoneAfterRotateClaimsNothing(t *testing.T) {
 	done := func(user string) provider.SignInState {
 		return provider.SignInState{Agent: "codex", User: user, State: "done"}
 	}
-	if st := claimDone(adminCall{who: before, area: a})(done("old@example.com")); st.State != "failed" {
+	if st := claimDone(areaCall{who: before, area: a})(done("old@example.com")); st.State != "failed" {
 		t.Fatal("the old secret's:", st)
 	}
 	if owner, _, _ := area.Owner(ref("old@example.com")); owner != "" {
 		t.Fatal("the old secret's account is", owner+"'s")
 	}
-	if st := claimDone(adminCall{who: after, area: a})(done("new@example.com")); st.State != "done" {
+	if st := claimDone(areaCall{who: after, area: a})(done("new@example.com")); st.State != "done" {
 		t.Fatal("the new secret's:", st)
 	}
 	if owner, _, _ := area.Owner(ref("new@example.com")); owner != id {
 		t.Fatal("the new secret's account is", owner+"'s")
 	}
-	if st := claimDone(adminCall{area: a, console: true})(done("console@example.com")); st.State != "done" {
+	if st := claimDone(areaCall{area: a, console: true})(done("console@example.com")); st.State != "done" {
 		t.Fatal("the console's:", st)
 	}
 }
@@ -553,7 +553,7 @@ func TestAdminConsoleConflictsTotalAcrossAreas(t *testing.T) {
 		t.Fatal(err)
 	}
 	add := func(path, secret string) (int, string) {
-		return do("POST", AdminPath+path, lanPeer, secret, `{"provider":"plan","key":"sk-owners-probe-0001"}`)
+		return do("POST", AreaAdminPath+path, lanPeer, secret, `{"provider":"plan","key":"sk-owners-probe-0001"}`)
 	}
 	// an area's own key spends its area's count alone
 	for i := range 5 {
@@ -574,7 +574,7 @@ func TestAdminConsoleConflictsTotalAcrossAreas(t *testing.T) {
 			t.Fatalf("the console for %s past its total: %d %s", id, c, body)
 		}
 	}
-	if c, _ := do("POST", AdminPath+"/areas/"+ids[3]+"/signin/claude-token", lanPeer, console, `{"token":"x"}`); c != http.StatusTooManyRequests {
+	if c, _ := do("POST", AreaAdminPath+"/areas/"+ids[3]+"/signin/claude-token", lanPeer, console, `{"token":"x"}`); c != http.StatusTooManyRequests {
 		t.Fatal("claude-token for another area, the console held:", c)
 	}
 	// each area's own key is held by its own count alone
@@ -627,7 +627,7 @@ func TestAdminConsoleChecksTotalAcrossAreas(t *testing.T) {
 func TestAdminProxyChecksConsoleBudget(t *testing.T) {
 	var p proxyChecks
 	now := time.Now()
-	on := func(id string) []string { return budgets(adminCall{area: area.Area{ID: id}, console: true}) }
+	on := func(id string) []string { return budgets(areaCall{area: area.Area{ID: id}, console: true}) }
 	if _, _, ok := p.begin(on("ar_a"), now); !ok {
 		t.Fatal("a")
 	}
@@ -659,7 +659,7 @@ func TestAdminProxyChecksConsoleBudget(t *testing.T) {
 	if len(p.started["ar_d"]) != 0 {
 		t.Fatal("a held check spent its area's")
 	}
-	if _, _, ok := p.begin(budgets(adminCall{area: area.Area{ID: "ar_c"}}), now); !ok {
+	if _, _, ok := p.begin(budgets(areaCall{area: area.Area{ID: "ar_c"}}), now); !ok {
 		t.Fatal("area c's own key held by the console's total")
 	}
 	p.end("ar_c")
@@ -678,7 +678,7 @@ func consoleConflicts(t *testing.T, do adminDo, console string, n int) {
 	for done := 0; done < n; {
 		id, _ := makeArea(t, do, console, "探"+strconv.Itoa(done), "plan")
 		for k := 0; k < conflictMost-1 && done < n; k, done = k+1, done+1 {
-			if c, body := do("POST", AdminPath+"/areas/"+id+"/accounts/key", lanPeer, console, `{"provider":"plan","key":"sk-owners-probe-0001"}`); c != http.StatusConflict {
+			if c, body := do("POST", AreaAdminPath+"/areas/"+id+"/accounts/key", lanPeer, console, `{"provider":"plan","key":"sk-owners-probe-0001"}`); c != http.StatusConflict {
 				t.Fatalf("the console's conflict %d: %d %s", done+1, c, body)
 			}
 		}

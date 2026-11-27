@@ -40,7 +40,7 @@ func TestAdminIPRenewalDays(t *testing.T) {
 		if code, body := w.post(t, w.a, "/ips", map[string]any{"ip": c.ip, "name": "x", "opened": c.opened}); code != http.StatusCreated {
 			t.Fatal(code, body)
 		}
-		_, body := w.do("GET", AdminPath+"/ips", lanPeer, w.a, "")
+		_, body := w.do("GET", AreaAdminPath+"/ips", lanPeer, w.a, "")
 		i := slices.IndexFunc(ipsOf(t, body), func(x adminIP) bool { return x.IP == c.ip })
 		r := ipsOf(t, body)[i].Renewal
 		if r == nil || r.State != c.state || r.DaysLeft != c.days || r.Due != c.due || !r.Opened.Equal(c.opened.UTC().Truncate(time.Second)) && !r.Opened.Equal(c.opened.UTC()) {
@@ -51,7 +51,7 @@ func TestAdminIPRenewalDays(t *testing.T) {
 		}
 	}
 	w.addIP(t, w.a, "203.0.113.7")
-	_, body := w.do("GET", AdminPath+"/ips", lanPeer, w.a, "")
+	_, body := w.do("GET", AreaAdminPath+"/ips", lanPeer, w.a, "")
 	for _, x := range ipsOf(t, body) {
 		if x.IP == "203.0.113.7" && x.Renewal != nil {
 			t.Errorf("an IP with no date tells a renewal: %+v", x.Renewal)
@@ -202,7 +202,7 @@ func TestAdminBatchIPs(t *testing.T) {
 	if n := w.proxy.conns.Load(); n != before+1 {
 		t.Fatalf("connections %d, want the name's check alone (%d)", n, before+1)
 	}
-	_, list := w.do("GET", AdminPath+"/ips", lanPeer, w.a, "")
+	_, list := w.do("GET", AreaAdminPath+"/ips", lanPeer, w.a, "")
 	ips := ipsOf(t, list)
 	if len(ips) != 2 || ips[0].IP != pubIP+"20" || len(ips[0].Proxies) != 2 || ips[1].IP != "203.0.113.7" || ips[1].GivenByOwner {
 		t.Fatalf("A's IPs after: %s", list)
@@ -272,7 +272,7 @@ func TestAdminBatchDryRun(t *testing.T) {
 	if n := w.proxy.conns.Load(); n != before || resolved.Load() != 0 {
 		t.Fatalf("a dry run connected %d, resolved %d", n-before, resolved.Load())
 	}
-	if _, body := w.do("GET", AdminPath+"/ips", lanPeer, w.a, ""); len(ipsOf(t, body)) != 0 {
+	if _, body := w.do("GET", AreaAdminPath+"/ips", lanPeer, w.a, ""); len(ipsOf(t, body)) != 0 {
 		t.Fatalf("a dry run wrote: %s", body)
 	}
 	px := w.addIP(t, w.a, "203.0.113.7")
@@ -348,7 +348,7 @@ func TestAdminBatchConflicts(t *testing.T) {
 // tells it.
 func (w *ipsWorld) accountProxyOf(t *testing.T, secret, ref string) *adminAccountProxy {
 	t.Helper()
-	_, body := w.do("GET", AdminPath+"/accounts", lanPeer, secret, "")
+	_, body := w.do("GET", AreaAdminPath+"/accounts", lanPeer, secret, "")
 	var accs []struct {
 		ID    string             `json:"id"`
 		Proxy *adminAccountProxy `json:"proxy"`
@@ -424,7 +424,7 @@ func TestAdminRereadIPs(t *testing.T) {
 	if p := w.accountProxyOf(t, w.a, aKey2); p == nil || p.IP != "203.0.113.51" || p.ID != taken {
 		t.Fatalf("the proxy that couldn't move: %+v", p)
 	}
-	_, list := w.do("GET", AdminPath+"/ips", lanPeer, w.a, "")
+	_, list := w.do("GET", AreaAdminPath+"/ips", lanPeer, w.a, "")
 	for _, x := range ipsOf(t, list) {
 		switch x.IP {
 		case "203.0.113.7":

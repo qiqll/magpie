@@ -2,7 +2,7 @@
 // files — Claude Code's projects/*/<id>.jsonl (and Qoder's, the same kind),
 // Codex's rollout files, OpenCode's database (or its older JSON files) and
 // ZCode's, Pi's session files and omp's, DeepSeek Harness's, Cline's, Grok
-// Build's, WorkBuddy's and CodeBuddy Code's, Droid's, Cursor CLI's and Alma's chat stores — with the tokens each spent, what that cost at the
+// Build's, WorkBuddy's and CodeBuddy Code's, Droid's, Cursor CLI's, Alma's and OpenMausBot's chat stores — with the tokens each spent, what that cost at the
 // effective price, and the command that resumes it. It only ever reads the
 // agents' folders.
 //
@@ -22,7 +22,6 @@ import (
 	"os"
 	pathpkg "path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -36,8 +35,10 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/bridgesid"
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/dirent"
+	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
@@ -121,7 +122,7 @@ type Session struct {
 	// Gateway: seen only through magpie's gateway, with no file of the
 	// agent's on this computer (external.go)
 	Gateway       bool          `json:"gateway,omitempty"`
-	Agent         string        `json:"agent"` // magpie agent id: claude, codex, opencode, pi, omp, zcode, dsh, cline, qoder, qoder-cn, grok, workbuddy, workbuddy-ai, codebuddy, droid, cursor, hermes, alma, kimi, agy
+	Agent         string        `json:"agent"` // magpie agent id: claude, codex, opencode, pi, omp, zcode, dsh, cline, qoder, qoder-cn, grok, workbuddy, workbuddy-ai, codebuddy, droid, cursor, hermes, alma, openmausbot, catpaw, liveagent, kimi, agy
 	ID            string        `json:"id"`
 	Cwd           string        `json:"cwd"`
 	Title         string        `json:"title"` // the name it was given, else the agent's own title, else the first prompt
@@ -216,16 +217,16 @@ type state struct {
 	// the agent whose file it is, for its parseVersions
 	Agent     string            `json:"agent,omitempty"`
 	Codex     *codexUsageState  `json:"-"`
-	codexPath string            // the rollout read, for its fork's parent
+	parsePath string            // the file read: a Codex fork's parent, a Pi subagent's lead (piLeadID)
 	Claude    *claudeUsageState `json:"claude,omitempty"`
-	Head      string            `json:"head,omitempty"`
+	Head      digest            `json:"head,omitzero"`
 	// int32 beside CdRead: the head is headLen bytes at most, and the 8 bytes
 	// it saves take a state from the 448-byte size class to 416 (#2278)
 	HeadSize int32 `json:"head_size,omitempty"`
 	// Claude Code: parsed by a magpie that reads /cd's relocated lines
 	// (ccRelocated), so Cwd is the folder the session was last moved to
 	CdRead        bool           `json:"cd_read,omitempty"`
-	ContentHash   string         `json:"content_hash,omitempty"`
+	ContentHash   digest         `json:"content_hash,omitzero"`
 	Size          int64          `json:"size"`
 	Mod           int64          `json:"mod"` // unix nanoseconds
 	Off           int64          `json:"off"` // after the last whole line read
@@ -274,6 +275,13 @@ type StateMore struct {
 	Custom                string            `json:"custom,omitempty"` // the name the user gave it
 	First                 string            `json:"first,omitempty"`  // the first message, when no prompt looked typed
 	Convs                 []string          `json:"convs,omitempty"`  // the gateway's ids for its requests (dshConvs)
+	// Claude Code subagent: what it was asked (its first user line, as
+	// ccTask reads it), and the agent-<id>.meta.json beside it. Kept with
+	// the file's state, so a restart opens neither again for each of
+	// thousands of subagent files (shangyuan0818 on X).
+	Task     string     `json:"task,omitempty"`
+	TaskRead bool       `json:"task_read,omitempty"`
+	SubMeta  *ccSubMeta `json:"sub_meta,omitempty"`
 	// ResponseIDs are the ids of the replies its own requests got, as the
 	// gateway wrote them on its routes and the agent kept them with the
 	// reply (dsh's replay state): they name a request after the fact, where
@@ -348,7 +356,7 @@ func moreOf(m StateMore) *StateMore {
 func (m *StateMore) zero() bool {
 	return m == nil || m.DBRevision == "" && !m.CodexIdentityConflict && m.CodexNickname == "" &&
 		len(m.CodexSpawnNames) == 0 && len(m.CodexSpawnConflicts) == 0 && len(m.CodexAgentIDs) == 0 &&
-		len(m.CodexAgentConflicts) == 0 && m.Named == "" && m.Custom == "" && m.First == "" &&
+		len(m.CodexAgentConflicts) == 0 && m.Named == "" && m.Custom == "" && m.First == "" && m.Task == "" && !m.TaskRead && m.SubMeta == nil &&
 		len(m.Convs) == 0 && len(m.ResponseIDs) == 0 && len(m.SeedConvs) == 0 && len(m.TurnConvs) == 0 &&
 		m.Root == "" && m.Leaf == "" && len(m.Compacts) == 0 && m.Since.IsZero() &&
 		m.Grok == nil && m.Droid == nil && m.Kimi == nil && m.Agy == nil && m.Dsh == nil && m.Cline == nil
@@ -421,12 +429,41 @@ func routedSkill(path string) string {
 // idleGap is the longest pause between two lines still counted as work.
 const idleGap = 5 * time.Minute
 
-// dateOf is the local date of a time, "" for none.
+// dateOf is the local date of a time (in Local), "" for none.
 func dateOf(t time.Time) string {
 	if t.IsZero() {
 		return ""
 	}
-	return t.In(time.Local).Format(time.DateOnly)
+	return t.In(Local()).Format(time.DateOnly)
+}
+
+// local is Settings' time zone as zone last read it: own is nil when none
+// is set, and the days are then the system's, time.Local as it is when
+// asked (a test moves it); local is nil before the first read.
+var local atomic.Pointer[struct{ own *time.Location }]
+
+// Local is the zone this magpie's days are dates in: Settings' timeZone
+// (JackyFill on X), else the system's. The setting is read again at each
+// load of the cache (zone), not on each line a parse dates.
+func Local() *time.Location {
+	z := local.Load()
+	if z == nil {
+		return zoneNow()
+	}
+	if z.own != nil {
+		return z.own
+	}
+	return time.Local
+}
+
+// zoneNow reads Settings' zone again, kept for Local, and is Local.
+func zoneNow() *time.Location {
+	own := settings.OwnZone()
+	local.Store(&struct{ own *time.Location }{own})
+	if own != nil {
+		return own
+	}
+	return time.Local
 }
 
 func (s *state) day(date string) *day {
@@ -471,7 +508,7 @@ func (s *state) saw(t time.Time, main bool) {
 		if gap := t.Sub(s.Last); main && !s.Last.IsZero() && gap < idleGap {
 			d := s.day(dateOf(t))
 			d.Active += gap.Milliseconds()
-			d.Hours.add(t.In(time.Local).Hour(), gap.Milliseconds())
+			d.Hours.add(t.In(Local()).Hour(), gap.Milliseconds())
 		}
 		s.Last = t
 	}
@@ -578,7 +615,11 @@ type fileMore struct {
 	hermes   *hermesDB
 	// Alma: its database, and what tells the chat's rows changed
 	alma *almaStore
-	rev  string
+	// OpenMausBot: its database, bots and usage rows
+	omb *ombStore
+	// CatPaw: its database, and the conversation's title and folder
+	catpaw *catpawConv
+	rev    string
 	// agy: what conversation_summaries.db says of the conversation
 	agy    *agySummary
 	editor *cursorEditorMeta
@@ -636,6 +677,62 @@ func byKey(files []file, keep func(*file) bool) map[string][]file {
 // ClaudeDir is Claude Code's folder: $CLAUDE_CONFIG_DIR, else ~/.claude.
 func ClaudeDir() string { return appdir.ClaudeDir() }
 
+// ClaudeDirs are every Claude Code folder of the user's, ClaudeDir first:
+// one Claude account is one CLAUDE_CONFIG_DIR (appdir.ClaudeHomes).
+func ClaudeDirs() []string { return appdir.ClaudeHomes() }
+
+// claudeFiles are the Claude Code session files of every folder
+// (ClaudeDirs), a session once: the same id kept in two folders (one
+// copied to the other) is counted under the first.
+func claudeFiles() []file {
+	dirs := ClaudeDirs()
+	switch len(dirs) {
+	case 0:
+		return nil
+	case 1:
+		return ccFiles("claude", dirs[0])
+	}
+	// listed first, so the answer is made at its size: grown file by file
+	// it was ~1 MB a pass with a few folders, a pass every 10 s while the
+	// Sessions page is open
+	lists, n := make([][]file, len(dirs)), 0
+	for i, d := range dirs {
+		lists[i] = ccFiles("claude", d)
+		n += len(lists[i])
+	}
+	// and the answer is the last one when it is the same
+	out := sameFiles{last: keptFiles("claude"), hint: n}
+	owner := takeClaudeOwners()
+	defer putClaudeOwners(owner)
+	for i, d := range dirs {
+		for _, f := range lists[i] {
+			// a subagent's key is its session's: it goes where its session is
+			if o, ok := owner[f.key]; ok && o != d {
+				continue
+			}
+			owner[f.key] = d
+			out.add(f)
+		}
+	}
+	return sameAsKept("claude", &out)
+}
+
+// claudeOwners is claudeFiles' map of each key's folder, kept from pass
+// to pass: made new, ~15k keys were ~1 MB of each.
+var claudeOwners shelf[map[string]string]
+
+func takeClaudeOwners() map[string]string {
+	if m, ok := claudeOwners.take(nil); ok {
+		return m
+	}
+	return map[string]string{}
+}
+
+func putClaudeOwners(m map[string]string) {
+	clear(m)
+	claudeOwners.give(m, nil)
+}
+
 // CodexDir is Codex's folder: $CODEX_HOME, else ~/.codex.
 func CodexDir() string { return appdir.CodexHome() }
 
@@ -687,8 +784,23 @@ func statFiles(files []file, follow bool) []file {
 				return
 			}
 		}
-		if fi, err := statOne(f.path, follow); err == nil && fi.Mode().IsRegular() {
+		fi, err := statOne(f.path, follow)
+		switch {
+		case err == nil && fi.Mode().IsRegular():
 			f.size, f.mod, ok[i] = fi.Size(), modOf(fi.ModTime()), true
+			if last, seen := statMemo.Load(f.path); !seen || last != (statGood{f.size, f.mod}) {
+				statMemo.Store(f.path, statGood{f.size, f.mod})
+			}
+		case err != nil && !errors.Is(err, fs.ErrNotExist):
+			// A stat that failed for any reason but the file's absence says
+			// nothing about it (a busy disk, a share that blinked): keep what
+			// it last was, or the session vanishes until the next good poll.
+			if last, seen := statMemo.Load(f.path); seen {
+				g := last.(statGood)
+				f.size, f.mod, ok[i] = g.size, g.mod, true
+			}
+		default:
+			statMemo.Delete(f.path)
 		}
 	})
 	for i, l := range listed {
@@ -702,6 +814,15 @@ func statFiles(files []file, follow bool) []file {
 	}
 	return kept
 }
+
+// statGood is a file's size and time as statFiles last read them; statMemo
+// holds them by path for a stat that fails and says nothing of the file.
+type statGood struct {
+	size int64
+	mod  modTime
+}
+
+var statMemo sync.Map
 
 // statOne is a file statFiles asks after alone: where no listing said, or
 // a link it follows.
@@ -768,6 +889,7 @@ type ccNames struct {
 	last []ccName
 	at   int // where the last listing is read up to
 	now  []ccName
+	made bool // now is made: until a name isn't the last's at its place, now is last[:at]
 }
 
 // of is filepath.Join(dir, name) and agent+":"+id, as last listed.
@@ -775,14 +897,40 @@ func (c *ccNames) of(dir, name, agent, id string) (string, string) {
 	// one file new or gone since is stepped over
 	for i := c.at; i < min(c.at+2, len(c.last)); i++ {
 		if l := c.last[i]; joinedIs(l.path, dir, name) && joinedIs(l.key, agent, id, ':') {
-			c.at = i + 1
-			c.now = append(c.now, l)
+			c.keep(i, l)
 			return l.path, l.key
 		}
 	}
 	n := ccName{filepath.Join(dir, name), agent + ":" + id}
-	c.now = append(c.now, n)
+	c.keep(-1, n)
 	return n.path, n.key
+}
+
+// keep has n, the last listing's ith name or a new one (-1), next in now.
+func (c *ccNames) keep(i int, n ccName) {
+	if !c.made && i == c.at {
+		c.at++
+		return
+	}
+	if !c.made {
+		c.made = true
+		c.now = append(make([]ccName, 0, len(c.last)+len(c.last)/8), c.last[:c.at]...)
+	}
+	if i >= 0 {
+		c.at = i + 1
+	}
+	c.now = append(c.now, n)
+}
+
+// names are the names listed: the last listing's when they are all of it.
+func (c *ccNames) names() []ccName {
+	switch {
+	case c.made:
+		return slices.Clip(c.now)
+	case c.at == len(c.last):
+		return c.last
+	}
+	return slices.Clone(c.last[:c.at])
 }
 
 // joinedIs is whether s is a, sep, b: filepath.Join(a, b) for a clean a
@@ -795,13 +943,34 @@ func joinedIs(s, a, b string, sep ...byte) bool {
 	return len(s) == len(a)+1+len(b) && s[len(a)] == c && s[:len(a)] == a && s[len(a)+1:] == b
 }
 
+// bridged says id is the session of a Claude Code run the Claude
+// subscription bridge started (bridgesid.Is), not one of the user's: the
+// gateway counts every call of it already, under the agent that asked, and
+// read here too it was counted again as a local session's (iwinux on X).
+// It is the id alone that tells, so it holds wherever the run saved it: an
+// account's folder or the user's own, a caller's project or magpie's, WSL.
+func bridged(agent, id string) bool { return agent == "claude" && bridgesid.Is(id) }
+
 func listCCFiles(agent, dir string) []file {
 	projects := filepath.Join(dir, "projects")
+	watch(dir) // statFiles reads only the projects that changed
 	last, _ := ccListed.Load(dir)
 	names := ccNames{last: func() []ccName { l, _ := last.([]ccName); return l }()}
-	names.now = make([]ccName, 0, len(names.last)+len(names.last)/8)
-	out := make([]file, 0, cap(names.now))
-	defer func() { ccListed.Store(dir, slices.Clip(names.now)) }()
+	// listed into a list of its own kept from the last pass, and given as
+	// the last pass's answer when it is the same once stat()ed
+	key := "cc\x00" + agent + "\x00" + dir
+	var out []file
+	if b, ok := ccScratch.LoadAndDelete(key); ok {
+		out = b.([]file)[:0]
+	} else {
+		out = make([]file, 0, len(names.last)+len(names.last)/8)
+	}
+	defer func() {
+		// the last listing's names are kept already
+		if names.made || names.at != len(names.last) {
+			ccListed.Store(dir, names.names())
+		}
+	}()
 	for _, project := range readDirectory(projects) {
 		if !dirent.IsFolder(projects, project) {
 			continue
@@ -809,10 +978,13 @@ func listCCFiles(agent, dir string) []file {
 		root := filepath.Join(projects, project.Name())
 		for _, e := range readDirectory(root) {
 			if !e.IsDir() && strings.HasSuffix(e.Name(), ".jsonl") {
+				if bridged(agent, strings.TrimSuffix(e.Name(), ".jsonl")) {
+					continue
+				}
 				path, key := names.of(root, e.Name(), agent, strings.TrimSuffix(e.Name(), ".jsonl"))
 				f := file{agent: agent, key: key, path: path, main: true}
 				out = append(out, f)
-			} else if dirent.IsFolder(root, e) {
+			} else if dirent.IsFolder(root, e) && !bridged(agent, e.Name()) {
 				path := filepath.Join(root, e.Name())
 				subs := filepath.Join(path, "subagents")
 				for _, sub := range readDirectory(subs) {
@@ -840,33 +1012,42 @@ func listCCFiles(agent, dir string) []file {
 			}
 		}
 	}
-	return statFiles(out, true)
+	same := sameFiles{last: keptFiles(key)}
+	for _, f := range statFiles(out, true) {
+		same.add(f)
+	}
+	ccScratch.Store(key, out[:0])
+	return sameAsKept(key, &same)
 }
+
+// ccScratch is each folder's list listCCFiles lists into, taken while it
+// does: two listing one folder at once each have their own.
+var ccScratch sync.Map // lister key → []file
 
 // allFiles are every agent's session files.
 // filesHook, when a test sets it, runs on each pass over every agent's
 // files.
 var filesHook func()
 
-func allFiles() []file { return allFilesWith(zcodeFiles) }
+func allFiles() []file { return allFilesWith(&allKept[0], zcodeFiles) }
 
 // allFilesForTitles is allFiles with ZCode's sessions listed from their own
 // rows alone: a name poll needs titles, not every message counted
 // (zcodeFiles joins them for a session's size and last activity).
-func allFilesForTitles() []file { return allFilesWith(zcodeTitleFiles) }
+func allFilesForTitles() []file { return allFilesWith(&allKept[1], zcodeTitleFiles) }
 
-func allFilesWith(zcode func() []file) []file {
+func allFilesWith(kept *filesKept, zcode func() []file) []file {
 	if filesHook != nil {
 		filesHook()
 	}
 	lists := callFileLists(codexFiles())
-	lists = append(lists, openCodeFiles(), piFiles(), raftFiles(), cindyFiles(), wslFiles("pi", "raft", "omp", "kimi"), zcode())
+	lists = append(lists, openCodeFiles(), piFiles(), raftFiles(), cindyFiles(), wslFiles("pi", "raft", "omp", "kimi", "antigravity", "agy"), zcode())
 	lists = append(lists, dshFiles(), clineFiles(), ccFiles("qoder", QoderDir("qoder")), ccFiles("qoder-cn", QoderDir("qoder-cn")),
-		grokFiles(), workbuddyFiles(), workbuddyAIFiles(), codebuddyFiles(), droidFiles(), ompFiles(), cursorFiles(), hermesFiles(), almaFiles(), kimiFiles(), agyFiles(),
+		grokFiles(), workbuddyFiles(), workbuddyAIFiles(), codebuddyFiles(), droidFiles(), ompFiles(), cursorFiles(), hermesFiles(), almaFiles(), openmausbotFiles(), catpawFiles(), liveagentFiles(), kimiFiles(), agyFiles(),
 		antigravityFiles()) // #2190
 	// each lister asked Reads already; a file listed under another
 	// agent's name is held to that agent too
-	return allowed(distinctOf(lists...))
+	return allowed(kept.distinct(lists...))
 }
 
 // distinctOf is lists one after another with each path kept once, the
@@ -923,15 +1104,26 @@ func putPathSet(m map[string]struct{}) {
 // listed. A path is one file to read and count: a session a database
 // holds twice under one id (a TEXT and a BLOB row, #2932), or a folder
 // two agents are told to share, would otherwise be counted twice.
+// fs is given back as it is when every path in it is once: it may be a
+// list kept and read elsewhere, so it is never written.
 func distinctPaths(fs []file) []file {
 	seen := pathSet()
 	defer putPathSet(seen)
-	out := fs[:0]
-	for _, f := range fs {
-		if _, ok := seen[f.path]; !ok {
-			seen[f.path] = struct{}{}
+	var out []file // made at the first path listed again
+	for i, f := range fs {
+		if _, ok := seen[f.path]; ok {
+			if out == nil {
+				out = append(make([]file, 0, len(fs)-1), fs[:i]...)
+			}
+			continue
+		}
+		seen[f.path] = struct{}{}
+		if out != nil {
 			out = append(out, f)
 		}
+	}
+	if out == nil {
+		return fs
 	}
 	return out
 }
@@ -943,7 +1135,7 @@ func Dirs() []string {
 	if ownOff() {
 		return nil
 	}
-	out := []string{ClaudeDir()}
+	out := ClaudeDirs()
 	out = append(out, CodexDirs()...)
 	var named []os.FileInfo
 	for _, d := range []struct{ dir, sessions string }{
@@ -965,6 +1157,9 @@ func Dirs() []string {
 		{cursorDataDir(), filepath.Join(cursorDataDir(), "projects")},
 		{filepath.Dir(cursorEditorDB()), cursorEditorDB()},
 		{AlmaDir(), almaDB()},
+		{OpenMausBotDir(), ombDB()},
+		{CatPawDir(), catpawDB()},
+		{LiveAgentDir(), liveagentSessions()},
 		{MiniMaxDir(), minimaxSessions()},
 		{KimiCodeDir(), kimiSessions()},
 		{AntigravityAppDir(), antigravityConversations()},
@@ -998,7 +1193,7 @@ func Dirs() []string {
 
 // rollout-2026-09-20T15-48-28-<thread id>[_<segment>].jsonl, and .jsonl.zst
 // once the Codex app's "compress local chat history" has packed an older one
-var rolloutName = regexp.MustCompile(`^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-([0-9A-Za-z-]+?)(?:_[0-9A-Za-z-]+)?\.jsonl(?:\.zst)?$`)
+var rolloutName = lazyre.New(`^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-([0-9A-Za-z-]+?)(?:_[0-9A-Za-z-]+)?\.jsonl(?:\.zst)?$`)
 
 // zstSuffix ends a rollout the Codex app has compressed.
 const zstSuffix = ".zst"
@@ -1047,17 +1242,14 @@ func forgetWarmListing() {
 
 // listCodexFiles is codexFiles listed now.
 func listCodexFiles() []file {
-	var out []file
-	for _, dir := range CodexDirs() {
-		// one folder's listing is the whole of it: copied, it was ~65 MB
-		// of what eight Sessions polls allocated
-		if out == nil {
-			out = codexFilesIn(dir)
-		} else {
-			out = append(out, codexFilesIn(dir)...)
-		}
+	dirs := CodexDirs()
+	lists := make([][]file, len(dirs))
+	for i, dir := range dirs {
+		lists[i] = codexFilesIn(dir)
 	}
-	return distinctPaths(out)
+	// one folder's listing is the whole of it: copied, it was ~65 MB of
+	// what eight Sessions polls allocated
+	return distinctPaths(concatKept("codex", lists...))
 }
 
 // CodexDirs are every Codex folder of the user's, CodexDir first.
@@ -1095,15 +1287,14 @@ func codexFilesIn(dir string) []file {
 	if !Reads("codex") {
 		return nil
 	}
-	var out []file
-	for _, folder := range []string{"sessions", "archived_sessions"} {
+	// its unchanged day folders aren't read again; a change in dir itself
+	// (history.jsonl, at each prompt) has them all read
+	watch(dir)
+	var lists [2][]file
+	for i, folder := range []string{"sessions", "archived_sessions"} {
 		root := filepath.Join(dir, folder)
 		if listed, ok := listedRollouts(root); ok {
-			if out == nil {
-				out = listed
-			} else {
-				out = append(out, listed...)
-			}
+			lists[i] = listed
 			continue
 		}
 		var found []file
@@ -1118,23 +1309,30 @@ func codexFilesIn(dir string) []file {
 			found = append(found, file{agent: "codex", key: "codex:" + m[1], path: p, main: true})
 			return nil
 		})
-		out = append(out, statFiles(found, false)...)
+		lists[i] = statFiles(found, false)
 	}
+	out := concatKept("codex\x00"+dir, lists[:]...)
 	// During compression, prefer the readable plain twin in the same
 	// directory: the new compressed file may not have its trailer yet.
-	plain := map[string]bool{}
+	// (a set kept from poll to poll: made new, it was ~0.4 MB of each, #2278)
+	plain := pathSet()
+	defer putPathSet(plain)
 	for _, f := range out {
 		if !strings.HasSuffix(f.path, zstSuffix) {
-			plain[f.path] = true
+			plain[f.path] = struct{}{}
 		}
 	}
-	kept := out[:0]
-	for _, f := range out {
-		if q, ok := strings.CutSuffix(f.path, zstSuffix); !ok || !plain[q] {
-			kept = append(kept, f)
-		}
+	twin := func(f file) bool {
+		q, ok := strings.CutSuffix(f.path, zstSuffix)
+		_, plainToo := plain[q]
+		return ok && plainToo
 	}
-	return distinctCodexFiles(kept)
+	// out may be a list kept and read elsewhere: a twin left out is left
+	// out of a copy
+	if slices.ContainsFunc(out, twin) {
+		out = slices.DeleteFunc(slices.Clone(out), twin)
+	}
+	return distinctCodexFiles(out)
 }
 
 // rolloutsListed is how many rollouts each root's last listing found.
@@ -1152,17 +1350,14 @@ var rolloutsSeen sync.Map // shown folder → []file
 // folders were listed twice and every rollout lstat()ed on each 15 s
 // Sessions poll. ok is false when a folder couldn't be read so, and
 // walkLinked and statFiles read root instead.
-func listedRollouts(root string) (out []file, ok bool) {
-	// sized as the last listing of root was: grown a rollout at a time,
-	// ~20k of them allocated five times their size on every poll
+func listedRollouts(root string) ([]file, bool) {
+	// made against the last listing of root, and that listing itself when
+	// nothing in it changed
+	key := "rollouts\x00" + root
+	out := sameFiles{last: keptFiles(key)}
 	if n, ok := rolloutsListed.Load(root); ok {
-		out = make([]file, 0, n.(int)+n.(int)/16)
+		out.hint = n.(int) + n.(int)/16
 	}
-	defer func() {
-		if ok {
-			rolloutsListed.Store(root, len(out))
-		}
-	}()
 	walk := root
 	if fi, err := os.Lstat(root); err != nil {
 		return nil, false
@@ -1173,6 +1368,11 @@ func listedRollouts(root string) (out []file, ok bool) {
 		}
 		walk = real
 	}
+	type span struct {
+		shown      string
+		start, end int
+	}
+	var leaves []span
 	var in func(real, shown string) bool
 	in = func(real, shown string) bool {
 		entries, ok := dirent.Stats(real)
@@ -1182,7 +1382,7 @@ func listedRollouts(root string) (out []file, ok bool) {
 		defer entries.Done(real)
 		prev, _ := rolloutsSeen.Load(shown)
 		seen, _ := prev.([]file)
-		start, made, leaf := len(out), false, true
+		start, leaf := out.n(), true
 		for _, e := range entries {
 			name := e.Name
 			switch e.Mode {
@@ -1200,26 +1400,35 @@ func listedRollouts(root string) (out []file, ok bool) {
 				if len(seen) > 0 && filepath.Base(seen[0].path) == name {
 					f := seen[0]
 					f.size, f.mod = e.Size, modOf(e.ModTime())
-					out = append(out, f)
+					out.add(f)
 					continue
 				}
 				if m := rolloutName.FindStringSubmatch(name); m != nil {
-					out = append(out, file{agent: "codex", key: "codex:" + m[1], path: filepath.Join(shown, name), main: true, size: e.Size, mod: modOf(e.ModTime())})
-					made = true
+					out.add(file{agent: "codex", key: "codex:" + m[1], path: filepath.Join(shown, name), main: true, size: e.Size, mod: modOf(e.ModTime())})
 				}
 			}
 		}
 		// a day folder's only: in a folder with folders in it, out has
 		// their rollouts among its own
-		if n, _ := prev.([]file); leaf && (made || len(out)-start != len(n)) {
-			rolloutsSeen.Store(shown, slices.Clone(out[start:]))
+		if leaf {
+			leaves = append(leaves, span{shown, start, out.n()})
 		}
 		return true
 	}
 	if !in(walk, root) {
 		return nil, false
 	}
-	return out, true
+	l, changed := out.list()
+	rolloutsListed.Store(root, len(l))
+	if changed {
+		listsKept.Store(key, l)
+		// each day folder's rollouts are its part of the list: a copy of
+		// each was the list again (#2278)
+		for _, sp := range leaves {
+			rolloutsSeen.Store(sp.shown, l[sp.start:sp.end:sp.end])
+		}
+	}
+	return l, true
 }
 
 // rolloutTwin is a Codex rollout's file in its other form: the compressed
@@ -1310,7 +1519,17 @@ const cacheVersion = 29
 // (a parse kept from before has none, under the same row revision).
 // dsh 3: the ids of its newest turn's messages (TurnConvs), which a
 // request still answering carried and has no reply id for yet.
-var parseVersions = map[string]int{"codex": 3, "zcode": 1, "dsh": 3, "antigravity": 2}
+// agy 1: a step's tokens are counted under the model its conversation's
+// database names (agyStepModels), not "agy".
+// agy 2, antigravity 3: the skills a prompt calls up (/<name>) and a
+// model's read of a SKILL.md calls up (agyAskedSkills, agyTools); the
+// app's tool calls, from its transcript.
+// pi 1, raft 1, cindy 1: a pi-subagents tool result's model work is its
+// subagents', counted from their own files (piSubagentsRead).
+// workbuddy 1, workbuddy-ai 1, codebuddy 1: a session's first prompt is
+// its <user_query> when WorkBuddy wrote it in one block with its context
+// (wbTyped).
+var parseVersions = map[string]int{"codex": 3, "zcode": 1, "dsh": 3, "antigravity": 3, "agy": 2, "pi": 1, "raft": 1, "cindy": 1, "workbuddy": 1, "workbuddy-ai": 1, "codebuddy": 1}
 
 type cacheFile struct {
 	Version int    `json:"version"`
@@ -1321,15 +1540,18 @@ type cacheFile struct {
 }
 
 // zone tells time zones apart well enough for the days kept by date: their
-// offsets in winter and in summer. Moved to another, the files are read again.
+// offsets in winter and in summer. Moved to another, the files are read
+// again. The zone is Local, read again here.
 func zone() string {
+	loc := zoneNow()
 	y := time.Now().Year()
-	_, w := time.Date(y, 1, 1, 0, 0, 0, 0, time.Local).Zone()
-	_, s := time.Date(y, 7, 1, 0, 0, 0, 0, time.Local).Zone()
+	_, w := time.Date(y, 1, 1, 0, 0, 0, 0, loc).Zone()
+	_, s := time.Date(y, 7, 1, 0, 0, 0, 0, loc).Zone()
 	return strconv.Itoa(w) + "/" + strconv.Itoa(s)
 }
 
 func loadCache() {
+	cacheUsed()
 	z := zone()
 	if loaded && z == cacheZone {
 		return
@@ -1338,9 +1560,17 @@ func loadCache() {
 	cacheGeneration++
 	cache = map[string]*state{}
 	saved() // the kept file as the last save left it
-	if b, err := os.ReadFile(CachePath()); err == nil {
-		if files, ok := decodeCache(b, z); ok {
+	if b, done, err := readCacheFile(CachePath()); err == nil {
+		files, ok := decodeCache(b, z)
+		old := !isBinaryCache(b)
+		done()
+		if ok {
 			cache = files
+			if old {
+				// an older magpie's JSON: written again in the binary
+				// form, or it stays JSON until a file changes
+				saveCache()
+			}
 		}
 	}
 }
@@ -1441,6 +1671,9 @@ var saving struct {
 	gap     time.Duration // the shortest gap the saves folded into next asked
 	wrote   time.Time     // when the last save was written
 	hurry   bool          // Saved is waiting: no save waits out saveGap
+	// failed says the last write didn't reach the disk: the parses in
+	// memory are then the only ones, and stay (dropIdleCache)
+	failed bool
 }
 
 type save struct {
@@ -1468,6 +1701,11 @@ func saved() {
 		saving.Wait()
 	}
 	saving.Unlock()
+	ccFamilyWrites.Wait()
+	ccRestWrites.Wait()
+	ccRestIDWrites.Wait()
+	ccUUIDWait()
+	flushCallPack()
 }
 
 // saveHook, when a test sets it, runs before each save is written.
@@ -1477,6 +1715,12 @@ func writeCache(c *save) {
 	if saveHook != nil {
 		saveHook()
 	}
+	ok := false
+	defer func() {
+		saving.Lock()
+		saving.failed = !ok
+		saving.Unlock()
+	}()
 	dir := filepath.Dir(c.path)
 	if os.MkdirAll(dir, 0o755) != nil {
 		return
@@ -1494,7 +1738,10 @@ func writeCache(c *save) {
 	}
 	if err != nil || os.Rename(tmp.Name(), c.path) != nil {
 		os.Remove(tmp.Name())
+		return
 	}
+	ok = true
+	writeCodexWindows(c.Files)
 }
 
 // refresh parses those of want that changed since their parse was kept, a
@@ -1509,7 +1756,7 @@ func refresh(want, all []file) {
 		if f.cold {
 			continue // in a stopped WSL distro: what was read of it stands
 		}
-		if s := parsed(f.path); s == nil || s.Size != f.size || s.Mod != f.mod.UnixNano() || ccStale(f, s) || (f.agent == "hermes" && (f.m().hermes == nil || f.m().rev == "" || s.more().DBRevision != f.m().rev)) || ((f.agent == "alma" || f.agent == "cursor" || f.agent == "agy" || f.agent == "antigravity") && s.more().DBRevision != f.m().rev) {
+		if s := parsed(f.path); s == nil || s.Size != f.size || s.Mod != f.mod.UnixNano() || ccStale(f, s) || (f.agent == "hermes" && (f.m().hermes == nil || f.m().rev == "" || s.more().DBRevision != f.m().rev)) || ((f.agent == "alma" || f.agent == "openmausbot" || f.agent == "catpaw" || f.agent == "cursor" || f.agent == "agy" || f.agent == "antigravity") && s.more().DBRevision != f.m().rev) {
 			if parsing[f.path] != nil {
 				// a refresh is reading it, another or this one (a path
 				// listed twice): its last parse stands until that one is
@@ -1594,13 +1841,16 @@ func refresh(want, all []file) {
 				j := &jobs[i]
 				// its file's calls lock is taken before a read slot, as
 				// readCalls takes them
-				calls := callsAlong(j.f, j.old)
+				// a rollout's window kept on disk: its calls are read on
+				// too, by readCalls, rather than ride a read from the start
+				old := codexWindowed(j.f, j.old)
+				calls := callsAlong(j.f, old)
 				release := readSlot()
 				end := readBegin()
 				if parseHook != nil {
 					parseHook()
 				}
-				j.parsed = parseWith(j.f, j.old, calls)
+				j.parsed = parseWith(j.f, old, calls)
 				end()
 				release()
 				if j.parsed.Agent != j.f.agent {
@@ -1657,6 +1907,7 @@ func refresh(want, all []file) {
 			if !unsaved {
 				continue
 			}
+			flushCallPack()
 			mu.Lock()
 			if generation == cacheGeneration {
 				saveCacheWithin(checkpointGap)
@@ -1665,6 +1916,7 @@ func refresh(want, all []file) {
 			unsaved = false
 		}
 	}
+	flushCallPack() // the calls read along, in one pack (call_pack.go)
 	mu.Lock()
 	progress.finish()
 	if generation == cacheGeneration {
@@ -1783,6 +2035,11 @@ func pricer() func(string) *catalog.Price {
 		if p, ok := prices[model]; ok {
 			return p
 		}
+		// held: a model's price looks its provider up among every
+		// provider, and with nothing held each look built them all again
+		// (~40 MB in 4 minutes of the Sessions page open, a check of every
+		// kept price on each 10 s refresh); held, a pass builds them once
+		defer provider.Hold()()
 		var pp *catalog.Price
 		if p, ok := PriceOf(s, model); ok {
 			pp = &p
@@ -1792,8 +2049,10 @@ func pricer() func(string) *catalog.Price {
 	}
 }
 
-// Reset forgets the kept parses, in memory only.
+// Reset forgets the kept parses, in memory only, and closes the index of
+// what was said, so a test's HOME can go.
 func Reset() {
+	ForgetSaid()
 	desktopTitles.Lock()
 	desktopTitles.names, desktopTitles.last = nil, nil
 	desktopTitles.Unlock()
@@ -1810,6 +2069,7 @@ func Reset() {
 	mu.Lock()
 	defer mu.Unlock()
 	saved()
+	ccFamiliesForget()
 	cache, loaded = nil, false
 	cacheGeneration++
 	forgetKeptStats()
@@ -1971,7 +2231,7 @@ func assemble(fs []file, price func(string) *catalog.Price, codexTitle func(stri
 		return s, false
 	}
 	if !s.ReadOnly {
-		s.Resume = resumeCommand(s.WSL, s.Agent, s.ID, s.Cwd, s.Path)
+		s.Resume = resumeFor(s.WSL, s.Agent, s.ID, s.Cwd, s.Path)
 	}
 	s.Carry, s.Transcript = carries(s), readable(s)
 	if s.Transcript {
@@ -2103,6 +2363,12 @@ func parserFor(agent string) sessionParser {
 		return sessionParser{whole: parseHermes}
 	case "alma":
 		return sessionParser{whole: parseAlma}
+	case "openmausbot":
+		return sessionParser{whole: parseOpenMausBot}
+	case "catpaw":
+		return sessionParser{whole: parseCatPaw}
+	case "liveagent":
+		return sessionParser{whole: parseLiveAgent}
 	case "opencode", "zcode":
 		return sessionParser{whole: parseOpenCode}
 	case "dsh":
@@ -2151,8 +2417,10 @@ func parseRead(f file, old *state, calls *callsRide) *state {
 			calls.release()
 		}
 	}()
-	// Summary caches contain aggregates only. After a restart, a changed
-	// Codex file rebuilds its transient response index from the source.
+	// sessions.json keeps aggregates only, and a rollout's window beside it
+	// (codex_window.go). A changed rollout with no window of its read kept
+	// rebuilds it from the source.
+	old = codexWindowed(f, old)
 	if f.agent == "codex" && old != nil && old.Codex == nil {
 		old = nil
 	}
@@ -2173,18 +2441,18 @@ func parseRead(f file, old *state, calls *callsRide) *state {
 
 	headBytes := headOf(f.path)
 	var s *state
-	if old != nil && !packed(f.path) && f.size >= old.Size && old.Off <= f.size && sameHead(headBytes, old.Head, int(old.HeadSize)) && old.ContentHash != "" && prefixHash(f.path, old.Size) == old.ContentHash {
+	if old != nil && !packed(f.path) && f.size >= old.Size && old.Off <= f.size && sameHead(headBytes, old.Head, int(old.HeadSize)) && old.ContentHash != (digest{}) && prefixHash(f.path, old.Size) == old.ContentHash {
 		s = old.clone()
 	} else {
 		s = &state{}
 	}
 	s.Size, s.Mod = f.size, f.mod.UnixNano()
-	s.Head, s.HeadSize = hashHead(headBytes), int32(len(headBytes))
+	s.Head, s.HeadSize = headDigest(headBytes), int32(len(headBytes))
 	s.CdRead = parser.claude
 	s.ContentHash = prefixHash(f.path, f.size)
 	var head func([]byte) bool
+	s.Agent, s.parsePath = f.agent, f.path
 	if f.agent == "codex" {
-		s.codexPath = f.path
 		head = func(b []byte) bool { return codexHead(s, b, f.main) }
 	}
 	line := func(b []byte, _, _ int64) bool {
@@ -2211,6 +2479,15 @@ func parseRead(f file, old *state, calls *callsRide) *state {
 	}
 	if calls != nil {
 		calls.finish(off, err)
+	}
+	if parser.claude && !f.main && err == nil && SubagentOf(f.path) != "" {
+		// read: found or not, so the parse is not read again for it
+		s.own().TaskRead = true
+		if s.more().SubMeta == nil {
+			if m, ok := readCCMeta(f.path); ok {
+				s.own().SubMeta = &m
+			}
+		}
 	}
 	if isBuddy(f.agent) && s.Cwd == "" {
 		workbuddyMeta(s, f.path)
@@ -2670,7 +2947,7 @@ func tsAt(b []byte, last bool) time.Time {
 	return t
 }
 
-var tag = regexp.MustCompile(`</?[A-Za-z][\w-]*[^<>]*>`)
+var tag = lazyre.New(`</?[A-Za-z][\w-]*[^<>]*>`)
 
 // untagged is a message the agent or a harness wrapped in tags, as words.
 func untagged(s string) string { return title(tag.ReplaceAllString(s, " ")) }
@@ -2711,7 +2988,7 @@ func titleCut(s string) (string, bool) {
 
 // ---- pricing ----------------------------------------------------------------
 
-var dated = regexp.MustCompile(`-\d{8}$`)
+var dated = lazyre.New(`-\d{8}$`)
 
 // priceOf prices a model as a session names it: one through magpie as
 // "<provider>/<model>" at the price the gateway counts it at — what the user
@@ -2727,6 +3004,13 @@ func priceOf(s settings.Settings, model string) (catalog.Price, bool) {
 	m := strings.TrimSpace(model)
 	if m == "" {
 		return catalog.Price{}, false
+	}
+	// Kimi Code's own sign-in names its models "kimi-code/<model>", and
+	// "kimi-code" there is Kimi Code's name, not magpie's provider: the
+	// call is priced as one to the user's Kimi Code membership (#3331),
+	// as the ledger prices it
+	if pr, ok, _ := provider.KimiCodeSessionPrice(s, m); ok {
+		return pr, true
 	}
 	if pid, rest, ok := strings.Cut(m, "/"); ok {
 		// without a rate window's rate (#2463): a session sums its calls by
@@ -2752,7 +3036,8 @@ func priceOf(s settings.Settings, model string) (catalog.Price, bool) {
 	// claude-opus-4-6
 	for _, id := range []string{bare, dated.ReplaceAllString(bare, ""), provider.PricedName(bare)} {
 		if pr, ok := catalog.PricedBy(makers(id), id); ok {
-			return pr, true
+			// an Antigravity role id at what Antigravity counts it at
+			return provider.AgyScoped(m, pr), true
 		}
 	}
 	// Grok Build's fast variant (grok-4.7-build-fast), which only the Grok
@@ -2783,8 +3068,8 @@ func makers(id string) []string {
 
 // ---- resuming ---------------------------------------------------------------
 
-var safeID = regexp.MustCompile(`^[0-9A-Za-z_-]+$`)
-var safeOmpProfile = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+var safeID = lazyre.New(`^[0-9A-Za-z_-]+$`)
+var safeOmpProfile = lazyre.New(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 // ResumeCommand is the shell line that picks a session up again in its
 // folder, or "" for an id that isn't plain.
@@ -2792,6 +3077,16 @@ func ResumeCommand(agent, id, cwd string) string { return resumeCommand("", agen
 
 // resumeCommand is ResumeCommand for a session in a WSL distro too, when
 // distro is set: see wslResume.
+// resumeFor is resumeCommand for a listed row: none for an agent whose
+// command is gone from this computer, which the line would fail to start.
+// A WSL distro's agent is looked for there, not here.
+func resumeFor(distro, agent, id, cwd, path string) string {
+	if distro == "" && cliGone(agent) {
+		return ""
+	}
+	return resumeCommand(distro, agent, id, cwd, path)
+}
+
 func resumeCommand(distro, agent, id, cwd, path string) string {
 	if !safeID.MatchString(id) {
 		return ""
@@ -2903,6 +3198,20 @@ func Titles(keys []string) map[string]string {
 	if len(keys) == 0 {
 		return out
 	}
+	// A ZCode session the CLI database has no row for (the app keeps its
+	// tasks in an index of its own) is still named as the app names it.
+	defer func() {
+		for _, k := range keys {
+			if out[k] != "" {
+				continue
+			}
+			if agent, id, ok := strings.Cut(k, ":"); ok && agent == "zcode" {
+				if t, ok := zcodeTaskOf("sess_" + zcodeBareID(id)); ok && title(t.title) != "" && !ocDefaultTitle(title(t.title)) {
+					out[k] = t.title
+				}
+			}
+		}
+	}()
 	want := make(map[string]bool, len(keys))
 	// alias maps the key a file is grouped under back to the key asked for:
 	// ZCode's request id, without the prefix its database gives it.
@@ -2971,7 +3280,7 @@ func Titles(keys []string) map[string]string {
 			subAsked[k] = f.path
 		}
 	}
-	zcodeTitleStamps(files, want)
+	files = zcodeTitleStamps(files, want)
 	groups := byKey(files, func(f *file) bool { return want[f.key] })
 	var fs []file
 	for _, f := range files {

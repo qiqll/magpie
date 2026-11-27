@@ -133,14 +133,18 @@ func TestProvidersSetterDoesNotBringARemovedProviderBack(t *testing.T) {
 	}
 }
 
-// A key added to Vertex AI is refused, as Save refuses it, and not written
-// to providers.json (where normalize would drop it unused).
+// Vertex AI takes one API key (express mode, or signing for its project):
+// a second added is refused, as Save refuses it, and not written to
+// providers.json.
 func TestVertexAddKeyRefused(t *testing.T) {
 	home := vertexHome(t)
 	newVertexGoogle(t)
 	writeFile(t, gcloudCredentials(home), vertexUser("1//0g-test-refresh"))
 	if err := Save(Provider{ID: "vertex-prod", Name: "Vertex prod", Preset: VertexPreset, Vertex: &Vertex{Project: "acme-vertex"}}); err != nil {
 		t.Fatal(err)
+	}
+	if err := AddKey("vertex-prod", "", "AIzaSyD-first-1111", ""); err != nil {
+		t.Errorf("the first key answered %v", err)
 	}
 	if err := AddKey("vertex-prod", "", "AIzaSyD-stray-1111", ""); err != errVertexKey {
 		t.Errorf("AddKey answered %v", err)
@@ -153,7 +157,7 @@ func TestVertexAddKeyRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(b), "AIzaSyD-stray") {
-		t.Errorf("a key was written for Vertex AI: %s", b)
+		t.Errorf("a second key was written for Vertex AI: %s", b)
 	}
 }
 

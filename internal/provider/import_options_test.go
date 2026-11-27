@@ -246,7 +246,8 @@ func TestImportNewOnlyClaudeAsksAnthropic(t *testing.T) {
 	}
 }
 
-// An area's Antigravity import is a conflict for an account magpie has by
+// An area's Gemini CLI import (Antigravity's is retired:
+// TestImportAntigravityRetired) is a conflict for an account magpie has by
 // Google's answer, its refresh token kept, and Admit's reason fails an
 // account before Google is asked.
 func TestImportNewOnlyGoogle(t *testing.T) {
@@ -266,11 +267,11 @@ func TestImportNewOnlyGoogle(t *testing.T) {
 	t.Cleanup(func() {
 		googleTokenURL, codeAssistProd, codeAssistDaily, googleUserInfoURL, antigravityVersionURL = oldToken, oldProd, oldDaily, oldWho, oldVer
 	})
-	if rs, err := ImportGoogleAccounts(context.Background(), "antigravity", []string{"1//first"}); err != nil || importStatuses(rs) != "g@x.com:added" {
+	if rs, err := ImportGoogleAccounts(context.Background(), "gemini", []string{"1//first"}); err != nil || importStatuses(rs) != "g@x.com:added" {
 		t.Fatal(importStatuses(rs), err)
 	}
 	o := ImportOptions{NewOnly: true, Claim: func(string, string) error { return nil }}
-	rs, err := ImportGoogleAccountsWith(context.Background(), "antigravity", []string{"1//second\n1//first"}, o)
+	rs, err := ImportGoogleAccountsWith(context.Background(), "gemini", []string{"1//second\n1//first"}, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,14 +282,14 @@ func TestImportNewOnlyGoogle(t *testing.T) {
 		t.Fatal("a known account's refresh token was written over")
 	}
 	// the window's import of the same renews it, as it did
-	if rs, _ := ImportGoogleAccounts(context.Background(), "antigravity", []string{"1//second"}); importStatuses(rs) != "g@x.com:updated" {
+	if rs, _ := ImportGoogleAccounts(context.Background(), "gemini", []string{"1//second"}); importStatuses(rs) != "g@x.com:updated" {
 		t.Fatalf("the window's: %s", importStatuses(rs))
 	}
 	mu.Lock()
 	asked = 0
 	mu.Unlock()
 	o.Admit = func() (func(ImportedAccount) ImportedAccount, string) { return nil, "an area has at most 500 accounts" }
-	rs, _ = ImportGoogleAccountsWith(context.Background(), "antigravity", []string{"1//third"}, o)
+	rs, _ = ImportGoogleAccountsWith(context.Background(), "gemini", []string{"1//third"}, o)
 	if rs[0].Status != "failed" || rs[0].Error != "an area has at most 500 accounts" {
 		t.Fatalf("not admitted: %+v", rs[0])
 	}

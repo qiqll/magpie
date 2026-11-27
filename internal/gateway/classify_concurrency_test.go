@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/yetone/magpie/internal/access"
 )
 
 type classifyResult struct {
@@ -37,13 +39,13 @@ func TestConcurrentClassificationSharesAnswer(t *testing.T) {
 		results := make(chan classifyResult, 17)
 		var calls atomic.Int32
 		want := verdict{Intent: "refactoring", Effort: "high", Score: 2, Sure: 0.9}
-		ask := func(string, []string, before, bool, string) (verdict, error) {
+		ask := func(access.Identity, string, []string, before, bool, string) (verdict, error) {
 			calls.Add(1)
 			<-release
 			return want, nil
 		}
 		run := func() {
-			v, cached, err := classify(ask, t.Name(), []string{"refactoring"}, before{}, true, "rename this package")
+			v, cached, err := classify(ask, access.Identity{}, t.Name(), []string{"refactoring"}, before{}, true, "rename this package")
 			results <- classifyResult{v, cached, err}
 		}
 		go run()
@@ -70,7 +72,7 @@ func TestConcurrentClassificationSharesAnswer(t *testing.T) {
 		if shared != 16 {
 			t.Fatalf("shared answers = %d, want 16", shared)
 		}
-		v, cached, err := classify(ask, t.Name(), []string{"refactoring"}, before{}, true, "rename this package")
+		v, cached, err := classify(ask, access.Identity{}, t.Name(), []string{"refactoring"}, before{}, true, "rename this package")
 		if v != want || !cached || err != nil || calls.Load() != 1 {
 			t.Fatalf("completed cache = %+v, %v, %v; calls = %d", v, cached, err, calls.Load())
 		}
@@ -84,7 +86,7 @@ func TestConcurrentClassificationDistinctKeys(t *testing.T) {
 		results := make(chan classifyResult, 7)
 		var calls atomic.Int32
 		want := verdict{Intent: "refactoring"}
-		ask := func(string, []string, before, bool, string) (verdict, error) {
+		ask := func(access.Identity, string, []string, before, bool, string) (verdict, error) {
 			calls.Add(1)
 			<-release
 			return want, nil
@@ -105,7 +107,7 @@ func TestConcurrentClassificationDistinctKeys(t *testing.T) {
 			{t.Name(), []string{"refactoring"}, before{}, false, "test"},
 		} {
 			go func() {
-				v, cached, err := classify(ask, input.model, input.intents, input.prev, input.effort, input.text)
+				v, cached, err := classify(ask, access.Identity{}, input.model, input.intents, input.prev, input.effort, input.text)
 				results <- classifyResult{v, cached, err}
 			}()
 		}
@@ -139,7 +141,7 @@ func TestConcurrentClassificationSharesFailure(t *testing.T) {
 				results := make(chan classifyResult, 2)
 				var calls atomic.Int32
 				want := verdict{Intent: "refactoring"}
-				ask := func(string, []string, before, bool, string) (verdict, error) {
+				ask := func(access.Identity, string, []string, before, bool, string) (verdict, error) {
 					n := calls.Add(1)
 					<-release
 					if n == 1 {
@@ -148,7 +150,7 @@ func TestConcurrentClassificationSharesFailure(t *testing.T) {
 					return want, nil
 				}
 				run := func() {
-					v, cached, err := classify(ask, t.Name(), []string{"refactoring"}, before{}, false, "rename")
+					v, cached, err := classify(ask, access.Identity{}, t.Name(), []string{"refactoring"}, before{}, false, "rename")
 					results <- classifyResult{v, cached, err}
 				}
 				go run()
@@ -166,13 +168,13 @@ func TestConcurrentClassificationSharesFailure(t *testing.T) {
 					}
 				}
 				if tc.rests {
-					_, cached, err := classify(ask, t.Name(), []string{"refactoring"}, before{}, false, "rename")
+					_, cached, err := classify(ask, access.Identity{}, t.Name(), []string{"refactoring"}, before{}, false, "rename")
 					if cached || err == nil || !strings.Contains(err.Error(), "not asked again") || calls.Load() != 1 {
 						t.Fatalf("cooldown = %v, %v; calls = %d", cached, err, calls.Load())
 					}
 					time.Sleep(classifyRest + time.Second)
 				}
-				v, cached, err := classify(ask, t.Name(), []string{"refactoring"}, before{}, false, "rename")
+				v, cached, err := classify(ask, access.Identity{}, t.Name(), []string{"refactoring"}, before{}, false, "rename")
 				if v != want || cached || err != nil || calls.Load() != 2 {
 					t.Fatalf("retry = %+v, %v, %v; calls = %d", v, cached, err, calls.Load())
 				}
@@ -188,18 +190,18 @@ func TestConcurrentClassificationPanicReleasesWaiters(t *testing.T) {
 		panicked := make(chan any, 1)
 		result := make(chan classifyResult, 1)
 		var calls atomic.Int32
-		ask := func(string, []string, before, bool, string) (verdict, error) {
+		ask := func(access.Identity, string, []string, before, bool, string) (verdict, error) {
 			calls.Add(1)
 			<-release
 			panic("classifier panic")
 		}
 		go func() {
 			defer func() { panicked <- recover() }()
-			classify(ask, t.Name(), nil, before{}, false, "rename")
+			classify(ask, access.Identity{}, t.Name(), nil, before{}, false, "rename")
 		}()
 		synctest.Wait()
 		go func() {
-			v, cached, err := classify(ask, t.Name(), nil, before{}, false, "rename")
+			v, cached, err := classify(ask, access.Identity{}, t.Name(), nil, before{}, false, "rename")
 			result <- classifyResult{v, cached, err}
 		}()
 		synctest.Wait()
@@ -212,8 +214,8 @@ func TestConcurrentClassificationPanicReleasesWaiters(t *testing.T) {
 			t.Fatalf("panic waiter = %+v; calls = %d", got, calls.Load())
 		}
 		want := verdict{Intent: "refactoring"}
-		retry := func(string, []string, before, bool, string) (verdict, error) { return want, nil }
-		v, cached, err := classify(retry, t.Name(), nil, before{}, false, "rename")
+		retry := func(access.Identity, string, []string, before, bool, string) (verdict, error) { return want, nil }
+		v, cached, err := classify(retry, access.Identity{}, t.Name(), nil, before{}, false, "rename")
 		if v != want || cached || err != nil {
 			t.Fatalf("retry after panic = %+v, %v, %v", v, cached, err)
 		}
@@ -227,24 +229,24 @@ func TestConcurrentClassificationPanicReleasesWaiters(t *testing.T) {
 func TestClassifierRestsInItsScopeAlone(t *testing.T) {
 	resetClassified(t)
 	var calls atomic.Int32
-	refused := func(string, []string, before, bool, string) (verdict, error) {
+	refused := func(access.Identity, string, []string, before, bool, string) (verdict, error) {
 		calls.Add(1)
 		return verdict{}, errors.New("over its limit")
 	}
-	answers := func(string, []string, before, bool, string) (verdict, error) {
+	answers := func(access.Identity, string, []string, before, bool, string) (verdict, error) {
 		calls.Add(1)
 		return verdict{Intent: "refactoring"}, nil
 	}
-	if _, _, err := classifyAs("key\x00alice", refused, t.Name(), []string{"refactoring"}, before{}, false, "rename"); err == nil {
+	if _, _, err := classifyAs("key\x00alice", refused, access.Identity{}, t.Name(), []string{"refactoring"}, before{}, false, "rename"); err == nil {
 		t.Fatal("alice's refusal answered")
 	}
 	for _, scope := range []string{"key\x00bob", ""} {
-		v, cached, err := classifyAs(scope, answers, t.Name(), []string{"refactoring"}, before{}, false, "rename")
+		v, cached, err := classifyAs(scope, answers, access.Identity{}, t.Name(), []string{"refactoring"}, before{}, false, "rename")
 		if err != nil || cached || v.Intent != "refactoring" {
 			t.Fatalf("%q after alice's refusal: %+v %v %v", scope, v, cached, err)
 		}
 	}
-	if _, _, err := classifyAs("key\x00alice", answers, t.Name(), []string{"refactoring"}, before{}, false, "rename again"); err == nil || !strings.Contains(err.Error(), "not asked again") {
+	if _, _, err := classifyAs("key\x00alice", answers, access.Identity{}, t.Name(), []string{"refactoring"}, before{}, false, "rename again"); err == nil || !strings.Contains(err.Error(), "not asked again") {
 		t.Fatalf("alice asked again in its rest: %v", err)
 	}
 	if n := calls.Load(); n != 3 {
@@ -258,19 +260,19 @@ func TestClassifierRestsInItsScopeAlone(t *testing.T) {
 // at the classifier still shows there.
 func TestCallersRefusalIsNotTheClassifiers(t *testing.T) {
 	resetClassified(t)
-	refused := func(string, []string, before, bool, string) (verdict, error) {
+	refused := func(access.Identity, string, []string, before, bool, string) (verdict, error) {
 		return verdict{}, callerRefused{errors.New("over its limit")}
 	}
-	if _, _, err := classifyAs("key\x00alice", refused, t.Name(), nil, before{}, false, "rename"); err == nil {
+	if _, _, err := classifyAs("key\x00alice", refused, access.Identity{}, t.Name(), nil, before{}, false, "rename"); err == nil {
 		t.Fatal("alice's refusal answered")
 	}
 	if why, _, ok := ClassifierFailure(t.Name()); ok {
 		t.Fatalf("the card says %q of alice's refusal", why)
 	}
-	down := func(string, []string, before, bool, string) (verdict, error) {
+	down := func(access.Identity, string, []string, before, bool, string) (verdict, error) {
 		return verdict{}, errors.New("classifier down")
 	}
-	if _, _, err := classifyAs("key\x00bob", down, t.Name(), nil, before{}, false, "rename"); err == nil {
+	if _, _, err := classifyAs("key\x00bob", down, access.Identity{}, t.Name(), nil, before{}, false, "rename"); err == nil {
 		t.Fatal("bob's failure answered")
 	}
 	if why, _, ok := ClassifierFailure(t.Name()); !ok || why != "classifier down" {

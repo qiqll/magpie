@@ -45,36 +45,36 @@ func TestAdminStatsOwnAreaOnly(t *testing.T) {
 	for i, fp := range []string{w.aFP, w.aFP, w.bFP, w.ownerFP, w.ownerFP, w.ownerFP} {
 		usage.Append(usage.Record{Time: w.now.Add(-time.Duration(i+1) * time.Minute), Provider: "plan", ProviderKeyID: fp, Model: "m1", Status: 200, Input: 10})
 	}
-	a, _ := w.stats(t, w.aKey, AdminPath+"/usage/stats?period=7d&groupBy=account")
+	a, _ := w.stats(t, w.aKey, AreaAdminPath+"/usage/stats?period=7d&groupBy=account")
 	if a.Totals.Requests != 2 || a.Totals.Input != 20 || len(a.Groups) != 1 || a.Groups[0].Key["account"] != "plan/"+w.aFP || a.Groups[0].Totals.Requests != 2 {
 		t.Fatalf("A's stats: %+v", a)
 	}
-	if c, body := w.do("GET", AdminPath+"/usage/stats?groupBy=area", lanPeer, w.aKey, ""); c != http.StatusBadRequest {
+	if c, body := w.do("GET", AreaAdminPath+"/usage/stats?groupBy=area", lanPeer, w.aKey, ""); c != http.StatusBadRequest {
 		t.Fatal("an area split by area:", c, body)
 	}
-	all, _ := w.stats(t, w.console, AdminPath+"/usage/stats?period=7d&groupBy=area")
+	all, _ := w.stats(t, w.console, AreaAdminPath+"/usage/stats?period=7d&groupBy=area")
 	if all.Totals.Requests != 3 || len(all.Groups) != 2 || statsGroupNamed(all, "area", w.aID).Totals.Requests != 2 || statsGroupNamed(all, "area", w.bID).Totals.Requests != 1 {
 		t.Fatalf("the console's every area: %+v", all)
 	}
 	if statsGroupNamed(all, "area", w.aID).Name["area"] != "A" {
 		t.Fatalf("an area's group isn't named by its note: %+v", all.Groups)
 	}
-	acc, _ := w.stats(t, w.console, AdminPath+"/usage/stats?period=7d&groupBy=account")
+	acc, _ := w.stats(t, w.console, AreaAdminPath+"/usage/stats?period=7d&groupBy=account")
 	if statsGroupNamed(acc, "account", "plan/"+w.ownerFP) != nil || len(acc.Groups) != 2 {
 		t.Fatalf("the console split by account: %+v", acc.Groups)
 	}
 	for _, path := range []string{"/usage/stats?period=7d&area=" + w.bID, "/areas/" + w.bID + "/usage/stats?period=7d"} {
-		if b, _ := w.stats(t, w.console, AdminPath+path); b.Totals.Requests != 1 || b.Totals.Input != 10 {
+		if b, _ := w.stats(t, w.console, AreaAdminPath+path); b.Totals.Requests != 1 || b.Totals.Input != 10 {
 			t.Fatalf("%s: %+v", path, b)
 		}
 	}
-	if c, body := w.do("GET", AdminPath+"/usage/stats?period=7d&account=plan/"+w.bFP, lanPeer, w.aKey, ""); c != http.StatusNotFound {
+	if c, body := w.do("GET", AreaAdminPath+"/usage/stats?period=7d&account=plan/"+w.bFP, lanPeer, w.aKey, ""); c != http.StatusNotFound {
 		t.Fatal("A filtered by B's account:", c, body)
 	}
-	if c, body := w.do("GET", AdminPath+"/usage/stats?area="+w.aID, lanPeer, w.aKey, ""); c != http.StatusBadRequest {
+	if c, body := w.do("GET", AreaAdminPath+"/usage/stats?area="+w.aID, lanPeer, w.aKey, ""); c != http.StatusBadRequest {
 		t.Fatal("an area's ?area=:", c, body)
 	}
-	if c, body := w.do("GET", AdminPath+"/areas/"+w.aID+"/usage/stats", lanPeer, w.bKey, ""); c != http.StatusForbidden {
+	if c, body := w.do("GET", AreaAdminPath+"/areas/"+w.aID+"/usage/stats", lanPeer, w.bKey, ""); c != http.StatusForbidden {
 		t.Fatal("B read the console's route of A:", c, body)
 	}
 }
@@ -97,7 +97,7 @@ func TestAdminStatsMatchesUsage(t *testing.T) {
 	rec("m3", usage.Record{RouteID: 5, Status: 200, Input: 99, Source: usage.SourceReported})
 	usage.Append(usage.Record{Time: at, Provider: "plan", ProviderKeyID: w.bFP, Model: "m1", Status: 200, Input: 1000})
 
-	c, body := w.do("GET", AdminPath+"/usage?period=7d", lanPeer, w.aKey, "")
+	c, body := w.do("GET", AreaAdminPath+"/usage?period=7d", lanPeer, w.aKey, "")
 	if c != 200 {
 		t.Fatal(c, body)
 	}
@@ -110,7 +110,7 @@ func TestAdminStatsMatchesUsage(t *testing.T) {
 			t.Errorf("%s: stats %+v, /usage %+v", what, g, want)
 		}
 	}
-	byModel, _ := w.stats(t, w.aKey, AdminPath+"/usage/stats?period=7d&granularity=day&groupBy=model")
+	byModel, _ := w.stats(t, w.aKey, AreaAdminPath+"/usage/stats?period=7d&granularity=day&groupBy=model")
 	same("totals", byModel.Totals, u.Totals)
 	if len(byModel.Groups) != len(u.ByModel) || len(u.ByModel) != 3 {
 		t.Fatalf("models: stats %+v, /usage %+v", byModel.Groups, u.ByModel)
@@ -124,7 +124,7 @@ func TestAdminStatsMatchesUsage(t *testing.T) {
 		}
 		same(m.Model, g.Totals, m.adminTotals)
 	}
-	days, _ := w.stats(t, w.aKey, AdminPath+"/usage/stats?period=7d&granularity=day")
+	days, _ := w.stats(t, w.aKey, AreaAdminPath+"/usage/stats?period=7d&granularity=day")
 	if len(days.Series) != len(days.Buckets) || len(days.Buckets) != 7 {
 		t.Fatalf("7d in days: %d buckets, %d points", len(days.Buckets), len(days.Series))
 	}
@@ -163,7 +163,7 @@ func statsAt(t *testing.T, recs []usage.Record, now time.Time, query string) adm
 	}
 	t.Cleanup(func() { visitLedger = was })
 	w := httptest.NewRecorder()
-	q, ok := readStatsQuery(w, httptest.NewRequest("GET", AdminPath+"/usage/stats?"+query, nil), false, map[string]bool{}, now)
+	q, ok := readStatsQuery(w, httptest.NewRequest("GET", AreaAdminPath+"/usage/stats?"+query, nil), false, map[string]bool{}, now)
 	if !ok {
 		t.Fatalf("%s: %d %s", query, w.Code, w.Body)
 	}
@@ -254,14 +254,14 @@ func TestAdminStatsLimits(t *testing.T) {
 		"tz=Mars/Base":                       400,
 		"status=great":                       400,
 	} {
-		if c, body := w.do("GET", AdminPath+"/usage/stats?"+q, lanPeer, w.aKey, ""); c != want {
+		if c, body := w.do("GET", AreaAdminPath+"/usage/stats?"+q, lanPeer, w.aKey, ""); c != want {
 			t.Errorf("%s: %d, want %d: %s", q, c, want, body)
 		}
 	}
-	if s, _ := w.stats(t, w.aKey, AdminPath+"/usage/stats?"+span(365, 0)); s.Granularity != "week" {
+	if s, _ := w.stats(t, w.aKey, AreaAdminPath+"/usage/stats?"+span(365, 0)); s.Granularity != "week" {
 		t.Fatalf("a year's default granularity: %s", s.Granularity)
 	}
-	if s, _ := w.stats(t, w.aKey, AdminPath+"/usage/stats?period=last:24h"); s.Granularity != "hour" {
+	if s, _ := w.stats(t, w.aKey, AreaAdminPath+"/usage/stats?period=last:24h"); s.Granularity != "hour" {
 		t.Fatalf("a day's default granularity: %s", s.Granularity)
 	}
 	// 60 models in 92 days: 92 × (50 + other) points pass, 92 × (60) don't
@@ -269,11 +269,11 @@ func TestAdminStatsLimits(t *testing.T) {
 		usage.Append(usage.Record{Time: w.now.Add(-time.Duration(i+1) * time.Second), Provider: "plan", ProviderKeyID: w.aFP, Model: fmt.Sprintf("m%02d", i), Status: 200, Input: i + 1})
 	}
 	q := span(91, 0) + "&granularity=day&groupBy=model"
-	s, _ := w.stats(t, w.aKey, AdminPath+"/usage/stats?"+q+"&top=50")
+	s, _ := w.stats(t, w.aKey, AreaAdminPath+"/usage/stats?"+q+"&top=50")
 	if len(s.Groups) != 50 || s.Other == nil || s.Other.Groups != 10 || len(s.Other.Points) != 92 || s.Other.Totals.Requests != 10 || s.Totals.Requests != 60 {
 		t.Fatalf("top 50: %d groups, other %+v", len(s.Groups), s.Other)
 	}
-	if c, body := w.do("GET", AdminPath+"/usage/stats?"+q+"&top=60", lanPeer, w.aKey, ""); c != http.StatusBadRequest {
+	if c, body := w.do("GET", AreaAdminPath+"/usage/stats?"+q+"&top=60", lanPeer, w.aKey, ""); c != http.StatusBadRequest {
 		t.Fatal("5520 points:", c, body)
 	}
 }
@@ -287,8 +287,8 @@ func TestAdminStatsCallerKeyOpaque(t *testing.T) {
 		usage.Append(usage.Record{Time: w.now.Add(-time.Minute), Provider: "plan", ProviderKeyID: fp, Model: "m1", Status: 200, CallerKeyID: id, CallerKeyName: name})
 	}
 	usage.Append(usage.Record{Time: w.now.Add(-2 * time.Minute), Provider: "plan", ProviderKeyID: w.aFP, Model: "m1", Status: 200})
-	a, aBody := w.stats(t, w.aKey, AdminPath+"/usage/stats?period=7d&groupBy=callerKey,agent")
-	b, bBody := w.stats(t, w.bKey, AdminPath+"/usage/stats?period=7d&groupBy=callerKey")
+	a, aBody := w.stats(t, w.aKey, AreaAdminPath+"/usage/stats?period=7d&groupBy=callerKey,agent")
+	b, bBody := w.stats(t, w.bKey, AreaAdminPath+"/usage/stats?period=7d&groupBy=callerKey")
 	for _, body := range []string{aBody, bBody} {
 		for _, s := range []string{id, id[3:11], "家里", "Alice"} {
 			if strings.Contains(body, s) {
@@ -305,10 +305,10 @@ func TestAdminStatsCallerKeyOpaque(t *testing.T) {
 	if len(a.Groups) != 2 || none == nil || keyed == nil || keyed.Totals.Requests != 2 || len(keyed.Key["callerKey"]) != 11 || b.Groups[0].Key["callerKey"] == keyed.Key["callerKey"] {
 		t.Fatalf("A's %+v, B's %+v", a.Groups, b.Groups)
 	}
-	if f, _ := w.stats(t, w.aKey, AdminPath+"/usage/stats?period=7d&callerKey="+keyed.Key["callerKey"]); f.Totals.Requests != 2 {
+	if f, _ := w.stats(t, w.aKey, AreaAdminPath+"/usage/stats?period=7d&callerKey="+keyed.Key["callerKey"]); f.Totals.Requests != 2 {
 		t.Fatalf("filtered by A's caller key: %+v", f.Totals)
 	}
-	if c, cBody := w.stats(t, w.console, AdminPath+"/usage/stats?period=7d&groupBy=callerKey"); !strings.Contains(cBody, name) || len(c.Groups) != 3 {
+	if c, cBody := w.stats(t, w.console, AreaAdminPath+"/usage/stats?period=7d&groupBy=callerKey"); !strings.Contains(cBody, name) || len(c.Groups) != 3 {
 		t.Fatal("the console isn't told the key's name:", cBody)
 	}
 }
@@ -336,7 +336,7 @@ func TestAdminStatsConcurrencyHeld(t *testing.T) {
 		was(since, fn)
 	}
 	t.Cleanup(func() { visitLedger = was })
-	path := AdminPath + "/usage/stats?period=7d"
+	path := AreaAdminPath + "/usage/stats?period=7d"
 	h := lanGuard(New().Handler()) // one gateway, its slots, for every call here
 	call := func(secret string) (int, string, http.Header) {
 		r := httptest.NewRequest("GET", path, nil)
@@ -391,7 +391,7 @@ func TestAdminStatsStatusPartition(t *testing.T) {
 	rec(usage.Record{RouteID: 3, Status: usage.StatusCanceled, Error: usage.AgentCanceled, ErrType: usage.CanceledErrType})
 	rec(usage.Record{RouteID: 4, Status: 200})
 	rec(usage.Record{RouteID: 5, Status: 200})
-	s, _ := w.stats(t, w.aKey, AdminPath+"/usage/stats?period=7d&groupBy=status")
+	s, _ := w.stats(t, w.aKey, AreaAdminPath+"/usage/stats?period=7d&groupBy=status")
 	sum := 0
 	for _, g := range s.Groups {
 		sum += g.Totals.Requests
@@ -435,7 +435,7 @@ func TestAdminStatsRefusedStopsReading(t *testing.T) {
 	t.Cleanup(func() { visitLedger = was })
 	run := func(query string) (adminStats, bool) {
 		w := httptest.NewRecorder()
-		q, ok := readStatsQuery(w, httptest.NewRequest("GET", AdminPath+"/usage/stats?"+query, nil), false, map[string]bool{}, now)
+		q, ok := readStatsQuery(w, httptest.NewRequest("GET", AreaAdminPath+"/usage/stats?"+query, nil), false, map[string]bool{}, now)
 		if !ok {
 			t.Fatalf("%s: %d %s", query, w.Code, w.Body)
 		}

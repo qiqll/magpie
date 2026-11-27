@@ -7,17 +7,35 @@ import (
 	"unicode/utf8"
 )
 
-// Admin keys (docs/subsystems/areas.md): an area's admin manages the
-// accounts its area owns and reads what they spent; the console's key
-// reads every area and makes, changes and deletes them. Both reach
-// /v1/magpie/admin/* alone (the gateway's adminGuard); what an area is
-// lives in internal/area.
+// Area-admin keys (docs/subsystems/areas.md), told by Key.Role: an
+// area's admin manages the accounts its area owns and reads what they
+// spent; the console's key reads every area and makes, changes and
+// deletes them. Both reach /v1/magpie/area-admin/* alone (the gateway's
+// readOnlyGuard); what an area is lives in internal/area. They are not
+// the management API's keys (Key.Admin, AdminLocal and AdminAny), which
+// are the owner's own keys and manage all of magpie.
 const (
-	AdminArea    = "area"
-	AdminConsole = "console"
+	RoleArea    = "area"
+	RoleConsole = "console"
 )
 
-// adminHeld is what an admin key is held to on disk, besides its Admin:
+// movedRoles moves a role written as Key.Admin, before the management
+// API took "admin" for its levels, to Key.Role, so neither is read as the
+// other: an "area" or "console" admin was always a role, never a level
+// (CleanAdmin has neither). A key written since has its role in "role"
+// and an Admin of its own or none, so this changes nothing of it.
+func movedRoles(keys []Key) {
+	for i := range keys {
+		if a := keys[i].Admin; a == RoleArea || a == RoleConsole {
+			if keys[i].Role == "" {
+				keys[i].Role = a
+			}
+			keys[i].Admin = ""
+		}
+	}
+}
+
+// adminHeld is what a role key is held to on disk, besides its Role:
 // read-only, to an account no provider has, and to no MCP server. A
 // magpie from before admin keys reads it as any other key, so it answers
 // it the stats routes alone, and of those only what a key held to
@@ -35,7 +53,7 @@ var adminActions = map[string]bool{
 // list of the gateway keys alone (the window's) has each where the store
 // has it, and a move or a new key goes before them.
 func firstAdmin(keys []Key) int {
-	if i := slices.IndexFunc(keys, func(k Key) bool { return k.Admin != "" }); i >= 0 {
+	if i := slices.IndexFunc(keys, func(k Key) bool { return k.Role != "" }); i >= 0 {
 		return i
 	}
 	return len(keys)
@@ -44,7 +62,7 @@ func firstAdmin(keys []Key) int {
 // ErrConsoleKey: the console has a key already; rotate or remove it.
 var ErrConsoleKey = errors.New("The console has a key already: rotate or remove that one")
 
-// AddAdmin makes an admin key of role, for area when role is AdminArea,
+// AddAdmin makes an admin key of role, for area when role is RoleArea,
 // and gives its secret: the only time it is told, but for copy-key. The
 // console has one key at most.
 func AddAdmin(role, area, name string) (Key, string, error) {
@@ -53,11 +71,11 @@ func AddAdmin(role, area, name string) (Key, string, error) {
 		return Key{}, "", errors.New("Use a name between 1 and 120 characters")
 	}
 	switch role {
-	case AdminArea:
+	case RoleArea:
 		if area == "" {
 			return Key{}, "", errors.New("An area admin's key needs its area")
 		}
-	case AdminConsole:
+	case RoleConsole:
 		area = ""
 	default:
 		return Key{}, "", errors.New("unknown admin role " + role)
@@ -68,7 +86,7 @@ func AddAdmin(role, area, name string) (Key, string, error) {
 	if err != nil {
 		return Key{}, "", err
 	}
-	if role == AdminConsole && slices.ContainsFunc(keys, func(k Key) bool { return k.Admin == AdminConsole }) {
+	if role == RoleConsole && slices.ContainsFunc(keys, func(k Key) bool { return k.Role == RoleConsole }) {
 		return Key{}, "", ErrConsoleKey
 	}
 	id, err := random(12)
@@ -79,7 +97,7 @@ func AddAdmin(role, area, name string) (Key, string, error) {
 	if err != nil {
 		return Key{}, "", err
 	}
-	k := Key{ID: id, Name: name, Secret: Prefix + token, Admin: role, Area: area, ReadOnly: true, Accounts: slices.Clone(adminHeld), MCP: []string{NoMCP}}
+	k := Key{ID: id, Name: name, Secret: Prefix + token, Role: role, Area: area, ReadOnly: true, Accounts: slices.Clone(adminHeld), MCP: []string{NoMCP}}
 	keys = append(keys, k)
 	if err := save(keys); err != nil {
 		return Key{}, "", err
@@ -95,7 +113,7 @@ func AreaKey(area string) (Key, bool, error) {
 	if err != nil {
 		return Key{}, false, err
 	}
-	i := slices.IndexFunc(keys, func(k Key) bool { return k.Admin == AdminArea && k.Area == area })
+	i := slices.IndexFunc(keys, func(k Key) bool { return k.Role == RoleArea && k.Area == area })
 	if i < 0 {
 		return Key{}, false, nil
 	}
@@ -111,7 +129,7 @@ func RemoveArea(area string) error {
 		return err
 	}
 	n := len(keys)
-	keys = slices.DeleteFunc(keys, func(k Key) bool { return k.Admin == AdminArea && k.Area == area })
+	keys = slices.DeleteFunc(keys, func(k Key) bool { return k.Role == RoleArea && k.Area == area })
 	if len(keys) == n {
 		return nil
 	}

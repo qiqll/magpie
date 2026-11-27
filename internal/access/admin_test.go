@@ -1,114 +1,76 @@
 package access
 
 import (
-	"slices"
+	"strings"
 	"testing"
-
-	"github.com/yetone/magpie/internal/settings"
+	"time"
 )
 
-// Admin keys are kept last: a key added, issued or moved goes before
-// them, so the window's list of gateway keys alone has each key where the
-// store has it. An admin key itself isn't moved.
-func TestAdminKeysStayLast(t *testing.T) {
+// ljayic on X: a key can be given the management API, but only a key the
+// user made for it, and only by the user.
+func TestAdminKey(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	if _, err := Update("add-key", Change{Name: "A"}); err != nil {
+	t.Setenv("HOME", t.TempDir())
+	plainID, plain := addKey(t, "plain")
+	if who, ok := Authenticate(plain); !ok || who.Admin != "" {
+		t.Fatalf("a new key has Admin %q", who.Admin)
+	}
+	if _, err := Update("admin-key", Change{Key: plainID, Admin: "sometimes"}); err == nil {
+		t.Fatal("an unknown level was taken")
+	}
+	for in, want := range map[string]string{"local": AdminLocal, "any": AdminAny, "off": ""} {
+		if _, err := Update("admin-key", Change{Key: plainID, Admin: in}); err != nil {
+			t.Fatal(in, err)
+		}
+		if who, _ := Authenticate(plain); who.Admin != want {
+			t.Errorf("admin %s: Admin %q, want %q", in, who.Admin, want)
+		}
+	}
+
+	// read-only: refused, and read-only takes the level away
+	if _, err := Update("admin-key", Change{Key: plainID, Admin: "any"}); err != nil {
 		t.Fatal(err)
 	}
-	admin, _, err := AddAdmin(AdminArea, "ar_1", "Area admin")
-	if err != nil {
+	if _, err := Update("access-key", Change{Key: plainID, ReadOnly: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Update("add-key", Change{Name: "B"}); err != nil {
+	if who, _ := Authenticate(plain); who.Admin != "" {
+		t.Error("a key made read-only kept Admin")
+	}
+	if _, err := Update("admin-key", Change{Key: plainID, Admin: "local"}); err == nil {
+		t.Error("a read-only key was given Admin")
+	}
+
+	// the extension's key
+	if _, err := Update("add-key", Change{Name: "ext", Browser: true}); err != nil {
 		t.Fatal(err)
 	}
 	keys, _ := List()
-	if len(keys) != 3 || keys[1].Name != "B" || keys[2].ID != admin.ID {
-		t.Fatal("a key added after an admin key:", names(keys))
+	if _, err := Update("admin-key", Change{Key: keys[len(keys)-1].ID, Admin: "local"}); err == nil {
+		t.Error("the extension's key was given Admin")
 	}
-	if _, err := Update("move-key", Change{Key: keys[0].ID, Index: ptr(2)}); err == nil {
-		t.Fatal("a key moved past the admin keys")
-	}
-	if _, err := Update("move-key", Change{Key: keys[0].ID, Index: ptr(1)}); err != nil {
+
+	// an issued key, even when the file says otherwise
+	issuerID, _ := addKey(t, "issuer")
+	if _, err := Update("admin-key", Change{Key: issuerID, Admin: "any"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Update("move-key", Change{Key: admin.ID, Index: ptr(0)}); err == nil {
-		t.Fatal("an admin key moved")
+	if _, err := Update("issuer-key", Change{Key: issuerID, Issues: true}); err != nil {
+		t.Fatal(err)
 	}
-	keys, _ = List()
-	if names(keys) != "B,A,Area admin" {
-		t.Fatal("order:", names(keys))
-	}
-	if _, err := Update("rotate-key", Change{Key: admin.ID, Secret: "my-own-value-123"}); err == nil {
-		t.Fatal("an admin key given a value of the user's own")
-	}
-	if who, ok := Authenticate(mustCopy(t, admin.ID)); !ok || who.Admin != AdminArea || who.Area != "ar_1" || !who.ReadOnly || len(who.Accounts) != 1 {
-		t.Fatal("the admin key's caller:", who, ok)
-	}
-}
-
-func names(keys []Key) string {
-	s := ""
-	for i, k := range keys {
-		if i > 0 {
-			s += ","
-		}
-		s += k.Name
-	}
-	return s
-}
-
-func mustCopy(t *testing.T, id string) string {
-	t.Helper()
-	s, err := Update("copy-key", Change{Key: id})
+	k, err := IssueKey(Issue{Name: "sandbox", TTL: time.Hour, Issuer: issuerID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s
-}
-
-func ptr[T any](v T) *T { return &v }
-
-// Sharing's default key, made or migrated, goes before the admin keys,
-// and is the key sharing names: never an admin key given a new value
-// (its admin locked out) or handed out as sharing's.
-func TestSharingKeyNeverAnAdminKey(t *testing.T) {
-	check := func(t *testing.T, admin Key, secret string) {
-		t.Helper()
-		keys, _ := List()
-		last := keys[len(keys)-1]
-		if last.ID != admin.ID || last.LAN || mustCopy(t, admin.ID) != secret {
-			t.Fatalf("the admin key changed: %+v", last)
-		}
-		s := settings.Load()
-		i := slices.IndexFunc(keys, func(k Key) bool { return k.ID == s.LANKeyID })
-		if i < 0 || keys[i].Admin != "" || !keys[i].LAN || i != len(keys)-2 || mustCopy(t, keys[i].ID) == "" {
-			t.Fatalf("sharing's key is %d of %s", i, names(keys))
+	if who, ok := Authenticate(k.Key); !ok || who.Admin != "" {
+		t.Errorf("an issued key has Admin %q", who.Admin)
+	}
+	keys, _ = List()
+	for _, key := range keys {
+		if key.Issuer != "" {
+			if _, err := Update("admin-key", Change{Key: key.ID, Admin: "any"}); err == nil || !strings.Contains(err.Error(), "issued") {
+				t.Errorf("an issued key was given Admin: %v", err)
+			}
 		}
 	}
-	t.Run("made", func(t *testing.T) {
-		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-		admin, secret, err := AddAdmin(AdminArea, "ar_1", "Area admin")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := ConfigureLAN(true, false); err != nil {
-			t.Fatal(err)
-		}
-		check(t, admin, secret)
-	})
-	t.Run("migrated", func(t *testing.T) {
-		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-		admin, secret, err := AddAdmin(AdminConsole, "", "Console")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := settings.Save(settings.Settings{LAN: true, LANKey: "sk-magpie-fixture-legacy"}); err != nil {
-			t.Fatal(err)
-		}
-		if err := MigrateLegacyLANKey(); err != nil {
-			t.Fatal(err)
-		}
-		check(t, admin, secret)
-	})
 }

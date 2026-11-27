@@ -112,8 +112,11 @@ func saveEdit(was, p Provider) error {
 // Save does; nothing it checks reads the accounts, so it is made under
 // providersMu.
 func checkMerged(p *Provider) error {
-	if p.IsVertex() && (strings.TrimSpace(p.Key) != "" || len(p.Keys) > 0) {
+	if p.IsVertex() && len(p.Keys) > 0 {
 		return errVertexKey
+	}
+	if p.IsVertex() && p.Vertex != nil && strings.TrimSpace(p.Vertex.BaseURL) != "" && strings.TrimSpace(p.Key) == "" {
+		return errVertexBaseURL
 	}
 	if p.InsecureTLS && !p.TakesInsecureTLS() {
 		return fmt.Errorf("%s is a preset's: only a provider you added with your own base URL can skip the certificate check", p.Name)

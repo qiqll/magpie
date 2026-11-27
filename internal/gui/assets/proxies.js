@@ -1,126 +1,229 @@
-// Settings › Network's saved proxies (T-110: 每加一个账户就需要修改一次全局
-// 代理): proxies the user named, each with a Test, to pick from where a
-// proxy is picked (savedProxyFill below, signInProxyChoices in app.js). Picking
-// one copies its address, so editing or removing one here changes nothing
-// picked before. app.js imports this when Settings draws Network, so it
-// weighs nothing on the core.
+// Settings › Network's saved proxies: their rows, the test and the form;
+// and, for a sign-in (T-110), the proxy a pasted address is traded
+// through (pastePickFill), a typed proxy's Test and Proxy IPs' proxies
+// beside it (savedProxyFill). app.js imports this when Settings or a
+// sign-in draws them, so it weighs nothing on the core.
 
-// what each one's Test found, by its address, and the form open: the
-// index edited, -1 for a new one, null for none; kept over redraws
-const spChecks = {};
-let spEdit = null;
-let spDraft = { name: "", url: "" };
-let spErr = "";
-
-window.savedProxiesFill = function (row, s) {
-  if (!row) return;
-  const list = s.proxies || [];
-  row.hidden = false;
-  const who = el("div", "who");
-  who.append(el("div", "name", t("Saved proxies")),
-    el("div", "sub", t("Name the proxies you use, then pick one when adding an account, for a provider or an account, or above. Picking one copies its address: a change here changes nothing picked before.")));
-  const box = el("div", "stack saved-proxies");
-  row.replaceChildren(who, box);
-  const redraw = () => savedProxiesFill(row.isConnected ? row : document.getElementById("savedProxies"), prefs || s);
-  const keep = (next) => api("settings/proxies", { proxies: next }).then((st) => {
-    prefs = st;
-    if (state) state.settings = st;
-    spEdit = null;
-    spErr = "";
-    redraw();
-  }, (e) => { spErr = e.message; redraw(); });
-  list.forEach((p, i) => {
-    const line = el("div", "sp-line");
-    line.dataset.name = p.name;
-    const words = el("span", "sp-words");
-    words.append(el("span", "sp-name", p.name), el("code", "sp-addr", proxyShown(p.url)));
-    const c = spChecks[p.url];
-    const test = el("button", "link sp-test", c?.busy ? t("Testing…") : t("Test"));
-    test.type = "button";
-    test.disabled = !!c?.busy;
-    test.title = t("Ask Cloudflare through the proxy and direct, and compare the addresses the two leave from");
-    test.onclick = () => {
-      spChecks[p.url] = { busy: true };
-      redraw();
-      api("proxy/check", { proxy: p.url })
-        .then((out) => { spChecks[p.url] = { out }; }, (e) => { spChecks[p.url] = { err: t(e.message) }; })
-        .finally(redraw);
+// { id, kind, name, url, user, hasPass, hasKey, hostKey, trust, adv, err,
+// busy } while one is added or edited; kind is "proxy" or "ssh", and an
+// SSH server's url is its host:port, without ssh://
+let proxyForm = null;
+const proxyChecks = {}; // id -> { busy, out }
+const isSSH = (url) => /^ssh:\/\//i.test(url || "");
+const bareSSH = (url) => (url || "").replace(/^ssh:\/\//i, "");
+// a proxy's failure magpie explained (netproxy.Why) in the reader's
+// language, Go's words after it
+function proxyWhy(o) {
+  const s = t(o.why, { addr: o.addr, was: o.was, now: o.now }), d = o.detail ?? o.error;
+  return d ? s + " (" + d + ")" : s;
+}
+// a check's failure, said as magpie explained it when it could
+const proxyFailed = (out) => (out.why ? proxyWhy(out) : out.error || "");
+// the country or region a check left from, by the trace page's ISO code,
+// named in the reader's language (IcyLiqu1d on X); a code Intl doesn't
+// know (Cloudflare's XX, T1) as it came
+function proxyRegion(loc) {
+  try { return new Intl.DisplayNames([intlLang()], { type: "region" }).of(loc) || loc; } catch { return loc || ""; }
+}
+// a check as one line: the latency and where it left from, or why it failed
+function proxyCheckLine(out) {
+  if (!out.ok) return t("Unreachable: {error}", { error: proxyFailed(out) });
+  return [t("Reachable, {ms} ms", { ms: out.ms }), out.loc && proxyRegion(out.loc)].filter(Boolean).join(" · ");
+}
+// testSavedProxy asks the server to test one saved proxy, only when a
+// Test (or a Save) is clicked; then draws with what it found
+function testSavedProxy(id, draw = renderSettings) {
+  proxyChecks[id] = { busy: true };
+  draw();
+  return api("proxies/test", { id })
+    .then((o) => { proxyChecks[id] = { out: o }; })
+    .catch((e) => { proxyChecks[id] = { out: { ok: false, error: t(e.message) } }; })
+    .finally(draw);
+}
+// proxyPickTest: the provider editor's Test beside its saved proxy. What
+// it found is said where the picker's hint is, until another mode or
+// proxy is chosen. An editor opened before Settings was read draws its
+// picker again once the saved proxies are in, their names and Saved mode
+// with them.
+window.proxyPickTest = function (box, saved, hint) {
+  if (!prefs) return void loadSettings().then(() => box.isConnected && savedProxyList().length && box.replaceWith(proxyPicker()), () => {});
+  if (!savedProxyList().length || saved.nextElementSibling?.classList.contains("proxy-test")) return;
+  const test = el("button", "text proxy-test", t("Test"));
+  test.type = "button";
+  let ref = "";
+  const draw = () => {
+    const chk = proxyChecks[ref.slice(1)];
+    test.disabled = !!chk?.busy;
+    test.textContent = chk?.busy ? t("Testing…") : t("Test");
+    if (!chk?.out || draft?.proxyMode !== "saved" || draft.proxyRef !== ref) return;
+    hint.textContent = hint.title = proxyCheckLine(chk.out);
+    hint.classList.toggle("err", !chk.out.ok);
+  };
+  test.onclick = () => {
+    ref = draft?.proxyRef || "";
+    if (ref) testSavedProxy(ref.slice(1), draw);
+  };
+  // another proxy chosen (the button's name) or another mode (its
+  // hidden) puts the hint back
+  new MutationObserver(() => {
+    hint.textContent = t(PROXY_HINT[draft?.proxyMode || ""]);
+    hint.title = "";
+    hint.classList.remove("err");
+  }).observe(saved, { childList: true, characterData: true, subtree: true, attributeFilter: ["hidden"] });
+  saved.after(test);
+};
+window.renderSavedProxies = function (s) {
+  const box = $("#proxiesList");
+  box.replaceChildren();
+  const done = (ns, id) => {
+    prefs = ns;
+    proxyForm = null;
+    // a save is tested at once, so a proxy that can't be used says why now
+    if (id) testSavedProxy(id);
+    else renderSettings();
+  };
+  for (const p of s.proxies || []) {
+    if (proxyForm && proxyForm.id === p.id) { box.append(proxyFormRow(done)); continue; }
+    const r = el("div", "row pref saved-proxy");
+    const who = el("div", "who");
+    const sub = el("div", "sub");
+    who.append(el("div", "name", p.name), sub);
+    const chk = proxyChecks[p.id];
+    const out = chk?.out || p.check;
+    const ssh = isSSH(p.url);
+    const addr = ssh ? bareSSH(p.url) : p.url;
+    const line = [ssh ? "SSH " + (p.user ? p.user + "@" : "") + addr : p.user ? p.user + "@" + p.url : p.url];
+    if (chk?.busy) line.push(t("Testing…"));
+    else if (out) line.push(proxyCheckLine(out));
+    if (p.uses?.length) line.push(t("Used by {n}", { n: p.uses.length }));
+    sub.textContent = line.join(" · ");
+    // the exit's own address, for whoever checks it against the proxy's
+    sub.title = [sub.textContent, !chk?.busy && out?.ok && out.ip].filter(Boolean).join(" · ");
+    sub.classList.toggle("err", !!out && !out.ok && !chk?.busy);
+    const val = el("div", "val");
+    const test = el("button", "text", chk?.busy ? t("Testing…") : t("Test"));
+    test.disabled = !!chk?.busy;
+    test.onclick = () => testSavedProxy(p.id);
+    const edit = el("button", "text", t("Edit"));
+    edit.onclick = () => {
+      proxyForm = { id: p.id, kind: ssh ? "ssh" : "proxy", name: p.name, url: addr, user: p.user || "", hasPass: !!p.hasPass, hasKey: !!p.hasKey, hostKey: p.hostKey || "" };
+      renderSettings();
     };
-    const edit = el("button", "link sp-edit", t("Edit"));
-    edit.type = "button";
-    edit.onclick = () => { spEdit = i; spDraft = { ...p }; spErr = ""; redraw(); };
-    const rm = el("button", "link sp-remove", t("Remove"));
-    rm.type = "button";
-    rm.onclick = () => keep(list.filter((_, j) => j !== i));
-    const acts = el("span", "acts");
-    acts.append(test, edit, rm);
-    line.append(words, acts);
-    box.append(line);
-    const [text, bad] = proxyCheckText(c);
-    if (text) {
-      const said = el("div", "sub sp-check", text);
-      said.setAttribute("role", "status");
-      said.classList.toggle("err", bad);
-      box.append(said);
-    }
-    if (spEdit === i) box.append(spForm(list, keep, redraw));
-  });
-  if (spErr && spEdit === null) box.append(el("div", "sub err sp-err", spErr));
-  if (spEdit === -1) box.append(spForm(list, keep, redraw));
-  else {
-    const add = el("button", "text sp-add", t("Add a proxy"));
-    add.type = "button";
-    add.onclick = () => { spEdit = -1; spDraft = { name: "", url: "" }; spErr = ""; redraw(); };
-    box.append(add);
+    const del = el("button", "text", t("Delete"));
+    del.disabled = !!p.uses?.length;
+    del.onclick = () => writingPrefs(api("proxies/delete", { id: p.id })).then((ns) => done(ns)).catch(statusTErr);
+    val.append(test, edit, del);
+    r.append(who, val);
+    box.append(r);
+  }
+  if (proxyForm && !proxyForm.id) box.append(proxyFormRow(done));
+  else if (!proxyForm) {
+    const r = el("div", "row pref");
+    const add = el("button", "text", t("Add proxy"));
+    add.onclick = () => { proxyForm = { id: "", kind: "proxy", name: "", url: "", user: "", hasPass: false }; renderSettings(); };
+    r.append(el("div", "who", ""), el("div", "val"));
+    r.lastChild.append(add);
+    box.append(r);
   }
 };
-
-// spForm: a saved proxy's name and address, with its login in fields of
-// their own as the other proxy rows have (proxyLoginRow).
-function spForm(list, keep, redraw) {
-  const form = el("form", "stack sp-form");
-  const name = input(spDraft.name, t("Name, like Home or Office"));
-  name.className = "sp-name-in";
+function proxyFormRow(done) {
+  const f = proxyForm;
+  const ssh = f.kind === "ssh";
+  const r = el("div", "row pref proxy-form" + (ssh ? " ssh" : ""));
+  const name = input(f.name, t("Name"));
+  const url = input(f.url, ssh ? "203.0.113.5:22" : "http://127.0.0.1:7890");
+  const userText = ssh ? t("User") : t("Username (optional)");
+  const passText = ssh ? t("Password") : t("Password (optional)");
+  const user = input(f.user, userText);
+  const pass = input("", f.hasPass ? "••••••••" : passText, "password");
   name.setAttribute("aria-label", t("Name"));
-  const addr = input(spDraft.url, "http://127.0.0.1:7890");
-  addr.className = "sp-url-in";
-  addr.setAttribute("aria-label", t("Proxy address"));
-  name.oninput = () => { spDraft.name = name.value; };
-  const login = proxyLoginRow(addr, (v) => { spDraft.url = v; });
-  const save = el("button", "text primary sp-save", t("Save"));
-  save.type = "submit";
-  const cancel = el("button", "text sp-cancel", t("Cancel"));
-  cancel.type = "button";
-  cancel.onclick = () => { spEdit = null; spErr = ""; redraw(); };
-  form.onsubmit = (e) => {
-    e.preventDefault();
-    const p = { name: (spDraft.name || "").trim(), url: (spDraft.url || addr.value || "").trim() };
-    if (!p.name || !p.url) { spErr = t("A saved proxy needs a name and an address"); return redraw(); }
-    const next = list.slice();
-    if (spEdit >= 0) next[spEdit] = p;
-    else next.push(p);
-    keep(next);
+  url.setAttribute("aria-label", ssh ? t("SSH server") : t("Proxy address"));
+  user.setAttribute("aria-label", userText);
+  pass.setAttribute("aria-label", passText);
+  const err = el("div", "sub err", f.err || "");
+  const save = el("button", "text", f.busy ? t("Logging in…") : t("Save"));
+  save.disabled = !!f.busy;
+  const cancel = el("button", "text", t("Cancel"));
+  // what is typed so far, kept when the kind or Advanced redraws the form
+  const keep = () => Object.assign(f, { name: name.value, url: url.value, user: user.value });
+  // a proxy or an SSH server: an SSH server is logged in to, and magpie
+  // carries the requests through it itself (@laiuuui on X: a VPS gives
+  // only SSH)
+  const kind = segs([["proxy", t("Proxy")], ["ssh", "SSH"]], f.kind, (k) => { keep(); f.kind = k; f.err = ""; renderSettings(); });
+  kind.classList.add("proxy-kind");
+  let key = null;
+  const body = () => {
+    const b = { id: f.id, name: name.value.trim(), url: url.value.trim(), user: user.value.trim() };
+    if (pass.value) b.pass = pass.value; // blank keeps the saved password
+    if (ssh) {
+      if (!isSSH(b.url)) b.url = "ssh://" + b.url;
+      if (key?.value.trim()) b.key = key.value; // blank keeps the saved key
+      if (f.trust) b.trustNewKey = true;
+    }
+    return b;
   };
-  const acts = el("span", "acts");
-  acts.append(cancel, save);
-  // name and address on one line, the login under them in the same
-  // columns, as the global proxy's row draws them
-  const fields = el("div", "sp-fields");
-  fields.append(name, addr);
-  form.append(fields, login, acts);
-  if (spErr) form.append(el("div", "sub err sp-err", spErr));
-  for (const f of form.querySelectorAll("input")) f.onkeydown = (e) => e.stopPropagation();
-  setTimeout(() => { if (name.isConnected && !name.value) name.focus(NO_SCROLL); });
-  return form;
+  save.onclick = () => {
+    const need = [name, url, ...(ssh ? [user] : [])].find((x) => !x.value.trim());
+    if (need) return need.focus();
+    const b = body();
+    keep();
+    // an SSH server is logged in to before it is kept, which takes a moment
+    f.busy = ssh;
+    if (ssh) renderSettings();
+    let id = f.id;
+    writingPrefs(api("proxies/save", b, (h) => { id = h.get("X-Magpie-Proxy") || id; }))
+      .then((ns) => done(ns, id))
+      .catch((e) => { f.busy = false; f.err = e.proxy ? proxyWhy(e.proxy) : t(e.message); renderSettings(); });
+  };
+  cancel.onclick = () => { proxyForm = null; renderSettings(); };
+  for (const x of [name, url, user, pass]) {
+    x.className = "words proxy-credential";
+    x.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") save.onclick(); else if (e.key === "Escape") cancel.onclick(); };
+  }
+  const val = el("div", "proxy-controls");
+  val.append(name, url, user, pass, cancel, save);
+  r.append(kind, val);
+  if (ssh) {
+    // the key and the server's trusted host key: set by few, so folded
+    const adv = el("details", "more advanced proxy-advanced");
+    adv.open = !!f.adv;
+    adv.ontoggle = () => { f.adv = adv.open; };
+    adv.append(el("summary", "", t("Advanced")));
+    const inner = el("div", "inner");
+    key = el("textarea", "words proxy-key");
+    key.placeholder = f.hasKey ? t("A private key is saved; paste another to replace it") : t("Private key (instead of or with the password)");
+    key.setAttribute("aria-label", t("Private key"));
+    key.spellcheck = false;
+    key.rows = 3;
+    key.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Escape") cancel.onclick(); };
+    inner.append(key);
+    if (f.hostKey) {
+      const hk = el("div", "proxy-hostkey");
+      const fp = el("div", "sub", f.trust ? t("The key the server shows next is trusted") : t("Host key {fingerprint}", { fingerprint: f.hostKey }));
+      fp.title = f.hostKey;
+      hk.append(fp);
+      if (!f.trust) {
+        const again = el("button", "text", t("Trust a new key"));
+        again.onclick = () => { keep(); f.trust = true; renderSettings(); };
+        hk.append(again);
+      }
+      inner.append(hk);
+    }
+    adv.append(inner);
+    r.append(adv);
+  }
+  r.append(err);
+  err.hidden = !f.err;
+  return r;
 }
 
 // typedChecks: what a typed proxy's Test found, by the address tested,
-// kept over the sign-in's redraws as spChecks is
+// kept over the sign-in's redraws
 const typedChecks = {};
 
 // typedProxyTest adds Test to a typed proxy's login row (proxyLoginRow;
 // T-110: 手动输入代理时希望增加一个代理测试的按钮): it checks the address
-// typed, login and all, as a saved one's Test does, and says what it found
+// typed, login and all (/api/proxy/check), and says what it found
 // under the row while that address stays typed.
 function typedProxyTest(auth, addr) {
   if (auth.querySelector(".typed-proxy-test")) return;
@@ -162,26 +265,26 @@ function typedProxyTest(auth, addr) {
   draw();
 }
 
-// savedProxyFill adds Saved… to a proxy's login row (auth): the saved
-// proxy picked, or a proxy a Proxy IPs one goes out through (ipProxies,
-// drawn again once they are read, if they change what it lists: a menu
-// open from it stays), is put in addr, its login moved into the row's
-// fields as a pasted one is, then after is called. None in the saved
-// list's own form. A typed proxy's row (proxyLoginRow) gets its Test here
-// too.
+// savedProxyFill adds Saved… to a proxy's login row (auth): a proxy a
+// Proxy IPs one goes out through (ipProxies, drawn again once they are
+// read, if they change what it lists: a menu open from it stays) is put
+// in addr, its login moved into the row's fields as a pasted one is, then
+// after is called. Settings › Network's saved proxies aren't listed: their
+// passwords never come to the page, so each is picked as itself ("@id",
+// the Saved mode, or signInProxyChoices), never copied. A typed proxy's
+// row (proxyLoginRow) gets its Test here too.
 window.savedProxyFill = function (auth, addr, after) {
   if (auth.classList.contains("proxy-login")) typedProxyTest(auth, addr);
-  savedProxyButton(auth, addr, after);
-  window.ipProxiesRead?.().then(() => savedProxyButton(auth, addr, after, true));
+  ipProxyButton(auth, addr, after);
+  window.ipProxiesRead?.().then(() => ipProxyButton(auth, addr, after, true));
 };
-function savedProxyButton(auth, addr, after, again) {
-  const ps = [...(state?.settings || prefs)?.proxies || []], saved = ps.length;
-  for (const x of window.ipProxies?.() || []) if (!ps.some((p) => p.url === x.url)) ps.push(x);
+function ipProxyButton(auth, addr, after, again) {
+  const ps = [...window.ipProxies?.() || []];
   const drawn = JSON.stringify(ps);
   if (again && auth.savedDrawn === drawn) return;
   auth.savedDrawn = drawn;
   auth.querySelector(".saved-proxy")?.remove();
-  if (!ps.length || auth.closest(".saved-proxies")) return;
+  if (!ps.length || auth.closest(".proxy-form")) return;
   const b = el("button", "link saved-proxy", t("Saved…"));
   b.type = "button";
   b.onclick = (e) => {
@@ -193,7 +296,7 @@ function savedProxyButton(auth, addr, after, again) {
       for (const f of auth.querySelectorAll("input.proxy-credential")) f.oninput?.();
       auth.querySelector(".typed-proxy-check")?.redraw?.();
       after?.();
-    }, ps.length > saved ? "Saved proxies and proxy IPs" : "Saved proxies");
+    }, "Proxy IPs");
   };
   // before Test, whose result line takes the row's whole width
   const at = auth.querySelector(".typed-proxy-test");

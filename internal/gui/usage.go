@@ -42,7 +42,7 @@ var (
 func init() {
 	usageapi.Clients = func() []usageapi.Client {
 		var out []usageapi.Client
-		for _, a := range agent.Clients() {
+		for _, a := range agent.Looks() {
 			out = append(out, usageapi.Client{ID: a.ID, Name: a.Name, Icon: a.Icon})
 		}
 		return out
@@ -290,6 +290,8 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		qs = usage.WithWindowHolds(qs, usage.Clock())
 		// and when each began, for its Pace number (fflake33)
 		qs = provider.WithWindowStarts(qs, usage.Clock())
+		// and how long each runs, for the table's columns (LotusDecoder on X)
+		qs = provider.WithWindowPeriods(qs)
 		// and which an account can't spend for another window used up,
 		// for the accounts' sum (#4791)
 		qs = provider.WithHeldWindows(qs, usage.Clock())
@@ -318,7 +320,7 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		provider.RefreshUsage(ctx, id, r.URL.Query().Get("user"))
-		writeJSON(rw, withTrayKinds(claudeModelWeeks(provider.WithHeldWindows(provider.WithWindowStarts(usage.WithWindowHolds(provider.WithUnusable(provider.InProviderOrder(provider.WithCheckins(provider.Quotas(ctx)))), usage.Clock()), usage.Clock()), usage.Clock()), usage.Clock())))
+		writeJSON(rw, withTrayKinds(claudeModelWeeks(provider.WithHeldWindows(provider.WithWindowPeriods(provider.WithWindowStarts(usage.WithWindowHolds(provider.WithUnusable(provider.InProviderOrder(provider.WithCheckins(provider.Quotas(ctx)))), usage.Clock()), usage.Clock())), usage.Clock()), usage.Clock())))
 	})
 	// WorkBuddy's daily check-in pressed now, from the Usage card, for
 	// each account not in yet today, as `magpie accounts checkin` does; the
@@ -394,6 +396,16 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 			return
 		}
 		writeJSON(rw, rs[0])
+	})
+	// the accounts a check-in reaches whose provider is switched off, for
+	// the Usage page's folded Switched off group (wxkwxk666 on X): asks
+	// nothing, switches nothing on
+	mux.HandleFunc("GET /api/usage/checkins/off", func(rw http.ResponseWriter, r *http.Request) {
+		qs := provider.OffCheckins()
+		if qs == nil {
+			qs = []provider.SubscriptionQuota{}
+		}
+		writeJSON(rw, qs)
 	})
 	// what was left of each window over time, for the quota cards' curves
 	// (#651); ?days= back

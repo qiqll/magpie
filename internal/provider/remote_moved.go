@@ -44,12 +44,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/yetone/magpie/internal/catalog"
+	"github.com/yetone/magpie/internal/lazyre"
 )
 
 // seekDial is how long each address is given to take the connection.
@@ -99,7 +100,7 @@ func SeekHere(ats []string) (restore func()) {
 
 // unconnected says err is a connection that was never made: what a
 // computer that moved, or is off, leaves behind.
-var unconnected = regexp.MustCompile(`dial tcp |connectex|no route to host|host is down|network is unreachable`)
+var unconnected = lazyre.New(`dial tcp |connectex|no route to host|host is down|network is unreachable`)
 
 // SeekMoved is p, a Remote magpie a request found no one at (err), at
 // the address it was found at on this computer's network, saved there:
@@ -109,14 +110,60 @@ func SeekMoved(ctx context.Context, p Provider, err error) (Provider, bool) {
 	if !p.IsRemoteMagpie() || err == nil || !unconnected.MatchString(err.Error()) {
 		return p, false
 	}
+	if q, ok := Readdressed(p); ok {
+		// saved at another address since the request read it: typed in,
+		// or found by a look within seekEvery, which a request still
+		// asking the old one met as no look at all (le13ure on X)
+		return q, true
+	}
 	ctx, cancel := context.WithTimeout(ctx, seekFor)
 	defer cancel()
 	q := seekOnce(ctx, p.ID)
 	if q == nil || strings.TrimSpace(q.Chat) == strings.TrimSpace(p.Chat) {
 		return p, false
 	}
-	p.Chat, p.Responses, p.Anthropic, p.Decide = q.Chat, q.Responses, q.Anthropic, q.Decide
+	p.Chat, p.Responses, p.Anthropic, p.Decide, p.Addresses = q.Chat, q.Responses, q.Anthropic, q.Decide, q.Addresses
 	return p, true
+}
+
+// Readdressed is p, a Remote magpie, at the address it is saved at now,
+// when that is another than p's: the user typed the new one in, or a look
+// (seekMoved) found it there, while a request held p as it read it (le13ure
+// on X: a request asked the old address again and again, through its
+// retries and its patience, after the new one was saved). Only the
+// addresses, its other ones too (Addresses), are taken; a key's view of p
+// stays as it was.
+func Readdressed(p Provider) (Provider, bool) {
+	if !p.IsRemoteMagpie() {
+		return p, false
+	}
+	q := lookIn(sharedAll(), p.ID)
+	if q == nil || q.ID != p.ID || !q.IsRemoteMagpie() || q.Chat == "" || q.Chat == p.Chat && slices.Equal(q.Addresses, p.Addresses) {
+		return p, false
+	}
+	p.Chat, p.Responses, p.Anthropic, p.Decide, p.Addresses = q.Chat, q.Responses, q.Anthropic, q.Decide, q.Addresses
+	return p, true
+}
+
+// edited is closed, and made anew, each time providers.json is written
+// here (store): a request pausing before it asks again wakes for it.
+var edited = struct {
+	sync.Mutex
+	ch chan struct{}
+}{ch: make(chan struct{})}
+
+// Edited is closed when this magpie next writes the providers.
+func Edited() <-chan struct{} {
+	edited.Lock()
+	defer edited.Unlock()
+	return edited.ch
+}
+
+func editedNow() {
+	edited.Lock()
+	close(edited.ch)
+	edited.ch = make(chan struct{})
+	edited.Unlock()
 }
 
 // a look under way, for those who wait for it
@@ -224,7 +271,9 @@ func isRemote(ctx context.Context, p Provider, scheme, at string) bool {
 	if !proves(ctx, scheme, at, p.Key) {
 		return false
 	}
-	p.Chat, p.Responses, p.Anthropic, p.Decide = scheme+"://"+at, "", "", ""
+	// at this address alone: another of p's (Addresses) answering would
+	// prove nothing of this one
+	p.Chat, p.Responses, p.Anthropic, p.Decide, p.Addresses = scheme+"://"+at, "", "", "", nil
 	p.remoteMagpieEndpoints()
 	b, err := remoteBody(ctx, p, "GET", "/v1/models", seekAnswer)
 	if err != nil {
@@ -298,6 +347,12 @@ var proveClient = func() *http.Client {
 // the proof only key's holder, reached at at, can make. Neither key nor
 // any header of the provider's own goes with the ask.
 func proves(ctx context.Context, scheme, at, key string) bool {
+	return provesVia(ctx, scheme, at, "", key, proveClient.Do)
+}
+
+// provesVia is proves with the ask made through do, at the magpie's root
+// path under at (a Remote magpie's address may have one).
+func provesVia(ctx context.Context, scheme, at, path, key string, do func(*http.Request) (*http.Response, error)) bool {
 	if key == "" {
 		return false
 	}
@@ -309,13 +364,13 @@ func proves(ctx context.Context, scheme, at, key string) bool {
 	body, _ := json.Marshal(map[string]string{"nonce": nonce, "key_id": RemoteKeyID(key)})
 	ctx, cancel := context.WithTimeout(ctx, seekAnswer)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, scheme+"://"+at+RemoteProvePath, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, scheme+"://"+at+path+RemoteProvePath, bytes.NewReader(body))
 	if err != nil {
 		return false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	res, err := proveClient.Do(req)
+	res, err := do(req)
 	if err != nil {
 		return false
 	}

@@ -22,6 +22,7 @@ import (
 
 	"github.com/yetone/magpie/internal/area"
 	"github.com/yetone/magpie/internal/renewal"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 const (
@@ -189,10 +190,15 @@ func TestReleaseClearsAreaProxy(t *testing.T) {
 	}
 }
 
-// SweepAreaProxies takes an area's proxy off its accounts once the owner
-// removed its IP, and leaves the owner's value.
+// SweepAreaProxies has an area's account whose IP the owner removed send
+// nothing (netproxy.IPTakenBack), never fall back to the global proxy or
+// direct, keeps the record, and puts the proxy back once the IP and its
+// proxy are the area's again; the area can still take it off.
 func TestSweepAreaProxiesAfterOwnerRemoval(t *testing.T) {
 	a, _, keys, _ := areaProxyHome(t)
+	if err := settings.Save(settings.Settings{Proxy: "http://127.0.0.1:7890"}); err != nil {
+		t.Fatal(err)
+	}
 	id := renewal.ProxyID(areaProxyA)
 	if err := AttachAreaProxy(a.ID, keys[0], "203.0.113.9", id); err != nil {
 		t.Fatal(err)
@@ -204,11 +210,46 @@ func TestSweepAreaProxiesAfterOwnerRemoval(t *testing.T) {
 	if err := SweepAreaProxies(); err != nil {
 		t.Fatal(err)
 	}
-	if got := keyProxy(t, keys[0]); got != "" {
-		t.Fatalf("the IP removed, the key still goes through %q", got)
+	if got := keyProxy(t, keys[0]); got != netproxy.IPTakenBack {
+		t.Fatalf("the IP removed, the key goes through %q", got)
+	}
+	if err := dialThrough(t, keyProxy(t, keys[0])); !errors.Is(err, netproxy.ErrIPTakenBack) {
+		t.Fatalf("a request through it: %v", err)
+	}
+	if got, _ := area.Get(a.ID); got.Accounts[0].Proxy == nil || got.Accounts[0].Proxy.ID != id {
+		t.Fatalf("the record: %+v", got.Accounts[0].Proxy)
+	}
+	if err := SweepAreaProxies(); err != nil || keyProxy(t, keys[0]) != netproxy.IPTakenBack {
+		t.Fatalf("a second sweep: %v %q", err, keyProxy(t, keys[0]))
+	}
+	// given back to the area (as the console gives an IP: SetIPs never
+	// makes an IP an area's), it goes through its proxy again
+	if _, err := renewal.AddAreaIP(a.ID, renewal.IP{IP: "203.0.113.9", Proxies: []string{areaProxyA}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := SweepAreaProxies(); err != nil {
+		t.Fatal(err)
+	}
+	if got := keyProxy(t, keys[0]); got != areaProxyA {
+		t.Fatalf("given back, the key goes through %q", got)
+	}
+	// taken back again, the area takes it off: the global proxy then
+	now, rev, _ := renewal.IPs()
+	now = slices.DeleteFunc(now, func(x renewal.IP) bool { return x.IP == "203.0.113.9" })
+	if err := renewal.SetIPs(now, rev, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := SweepAreaProxies(); err != nil {
+		t.Fatal(err)
+	}
+	if err := DetachAreaProxy(a.ID, keys[0]); err != nil {
+		t.Fatal(err)
+	}
+	if got := keyProxy(t, keys[0]); got == netproxy.IPTakenBack || strings.Contains(got, "203.0.113") {
+		t.Fatalf("taken off, the key goes through %q", got)
 	}
 	if got, _ := area.Get(a.ID); got.Accounts[0].Proxy != nil {
-		t.Fatalf("the record stays: %+v", got.Accounts[0].Proxy)
+		t.Fatalf("taken off, the record stays: %+v", got.Accounts[0].Proxy)
 	}
 }
 
@@ -455,7 +496,7 @@ func TestAreaSweepBesideARereadMove(t *testing.T) {
 	if err := SweepAreaProxies(); err != nil {
 		t.Fatal(err)
 	}
-	if got := keyProxy(t, keys[0]); got != "" {
-		t.Fatalf("the IP removed, the key still goes through %q", got)
+	if got := keyProxy(t, keys[0]); got != netproxy.IPTakenBack {
+		t.Fatalf("the IP removed, the key goes through %q", got)
 	}
 }

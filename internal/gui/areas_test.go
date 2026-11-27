@@ -46,7 +46,7 @@ func TestAreasRoutes(t *testing.T) {
 	do("/api/areas/create", map[string]any{"note": "工作"})
 	all, _ := areas.List()
 	study, work := all[0].ID, all[1].ID
-	if who, ok := access.Authenticate(out["secret"].(string)); !ok || who.Admin != access.AdminArea || who.Area != study {
+	if who, ok := access.Authenticate(out["secret"].(string)); !ok || who.Role != access.RoleArea || who.Area != study {
 		t.Fatal("its key:", who, ok)
 	}
 	ref := "relay/" + provider.KeyID("sk-owner-000000001")

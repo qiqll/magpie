@@ -1,9 +1,10 @@
 package provider
 
 import (
-	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/yetone/magpie/internal/lazyre"
 )
 
 // errNotSignedIn is the Error of an account's card with no sign-in to read it
@@ -14,7 +15,7 @@ const errNotSignedIn = "not signed in"
 // signs in again: a revoked sign-in, a refused Copilot or ChatGPT one, a
 // saved one to add again. Not "sign-in has expired" alone: Codex's own
 // says that of a token Codex renews as it runs (codexTokenAsKept).
-var signedOutCard = regexp.MustCompile(`(?i)sign in again|add the account again`)
+var signedOutCard = lazyre.New(`(?i)sign in again|add the account again`)
 
 // WithUnusable is qs with each account's card that can't be used now told
 // so (Unusable), for the Usage page's Overview to leave it out (需求方

@@ -35,7 +35,7 @@ func newRowsWorld(t *testing.T) *rowsWorld {
 	w.bID, w.bKey = makeArea(t, do, console, "B", "plan")
 	add := func(secret, key string) {
 		b, _ := json.Marshal(map[string]string{"provider": "plan", "name": "key of " + key[:6], "key": key})
-		if c, body := do("POST", AdminPath+"/accounts/key", lanPeer, secret, string(b)); c != http.StatusCreated {
+		if c, body := do("POST", AreaAdminPath+"/accounts/key", lanPeer, secret, string(b)); c != http.StatusCreated {
 			t.Fatal(c, body)
 		}
 	}
@@ -81,7 +81,7 @@ func TestAdminRequestsOwnAreaOnly(t *testing.T) {
 	for i, fp := range []string{w.aFP, w.aFP, w.bFP, w.ownerFP, w.ownerFP, w.ownerFP} {
 		usage.Append(usage.Record{Time: w.now.Add(-time.Duration(i+1) * time.Minute), Provider: "plan", ProviderKeyID: fp, Model: "m1", Status: 200, Input: 10})
 	}
-	a, _ := w.page(t, w.aKey, AdminPath+"/usage/requests?period=7d")
+	a, _ := w.page(t, w.aKey, AreaAdminPath+"/usage/requests?period=7d")
 	if a.Total != 2 || len(a.Rows) != 2 || rowRefs(a)["plan/"+w.aFP] != 2 || a.Summary.Requests != 2 || a.Summary.Input != 20 {
 		t.Fatalf("A's page: %+v", a)
 	}
@@ -90,7 +90,7 @@ func TestAdminRequestsOwnAreaOnly(t *testing.T) {
 			t.Fatal("an area's row names its area:", r)
 		}
 	}
-	all, _ := w.page(t, w.console, AdminPath+"/usage/requests?period=7d")
+	all, _ := w.page(t, w.console, AreaAdminPath+"/usage/requests?period=7d")
 	if all.Total != 3 || rowRefs(all)["plan/"+w.aFP] != 2 || rowRefs(all)["plan/"+w.bFP] != 1 || rowRefs(all)["plan/"+w.ownerFP] != 0 {
 		t.Fatalf("the console's every area: %+v", all)
 	}
@@ -99,22 +99,22 @@ func TestAdminRequestsOwnAreaOnly(t *testing.T) {
 			t.Fatal("a console row names no area:", r)
 		}
 	}
-	b, _ := w.page(t, w.console, AdminPath+"/usage/requests?period=7d&area="+w.bID)
+	b, _ := w.page(t, w.console, AreaAdminPath+"/usage/requests?period=7d&area="+w.bID)
 	if b.Total != 1 || rowRefs(b)["plan/"+w.bFP] != 1 {
 		t.Fatalf("the console's ?area=B: %+v", b)
 	}
-	b2, _ := w.page(t, w.console, AdminPath+"/areas/"+w.bID+"/usage/requests?period=7d")
+	b2, _ := w.page(t, w.console, AreaAdminPath+"/areas/"+w.bID+"/usage/requests?period=7d")
 	if b2.Total != 1 || rowRefs(b2)["plan/"+w.bFP] != 1 {
 		t.Fatalf("the console's /areas/B: %+v", b2)
 	}
-	if c, body := w.do("GET", AdminPath+"/usage/requests?area=ar_nope", lanPeer, w.console, ""); c != http.StatusNotFound {
+	if c, body := w.do("GET", AreaAdminPath+"/usage/requests?area=ar_nope", lanPeer, w.console, ""); c != http.StatusNotFound {
 		t.Fatal("an area there is none of:", c, body)
 	}
 	// B's account isn't A's to filter by: not found, as one that isn't
-	if c, body := w.do("GET", AdminPath+"/usage/requests?period=7d&account=plan/"+w.bFP, lanPeer, w.aKey, ""); c != http.StatusNotFound {
+	if c, body := w.do("GET", AreaAdminPath+"/usage/requests?period=7d&account=plan/"+w.bFP, lanPeer, w.aKey, ""); c != http.StatusNotFound {
 		t.Fatal("A filtered by B's account:", c, body)
 	}
-	if c, body := w.do("GET", AdminPath+"/areas/"+w.aID+"/usage/requests", lanPeer, w.bKey, ""); c != http.StatusForbidden {
+	if c, body := w.do("GET", AreaAdminPath+"/areas/"+w.aID+"/usage/requests", lanPeer, w.bKey, ""); c != http.StatusForbidden {
 		t.Fatal("B read the console's route of A:", c, body)
 	}
 }
@@ -126,7 +126,7 @@ func TestAdminRequestsFromAdded(t *testing.T) {
 	added := a.Accounts[0].Added
 	usage.Append(usage.Record{Time: added.Add(-time.Minute), Provider: "plan", ProviderKeyID: w.aFP, Model: "m1", Status: 200, Input: 1000})
 	usage.Append(usage.Record{Time: w.now.Add(-time.Minute), Provider: "plan", ProviderKeyID: w.aFP, Model: "m1", Status: 200, Input: 7})
-	p, _ := w.page(t, w.aKey, AdminPath+"/usage/requests?period=7d")
+	p, _ := w.page(t, w.aKey, AreaAdminPath+"/usage/requests?period=7d")
 	if p.Total != 1 || p.Summary.Input != 7 {
 		t.Fatalf("from Added: %+v", p)
 	}
@@ -151,8 +151,8 @@ func TestAdminRequestsSummaryIsUsage(t *testing.T) {
 	rec(usage.Record{RouteID: 4, Status: 200, Input: 5})
 	rec(usage.Record{RouteID: 5, Status: 200, Input: 99, Source: usage.SourceReported, RequestID: "rep-1"})
 	rec(usage.Record{RouteID: 6, Status: 403, Rejected: true})
-	p, _ := w.page(t, w.aKey, AdminPath+"/usage/requests?period=7d")
-	c, body := w.do("GET", AdminPath+"/usage?period=7d", lanPeer, w.aKey, "")
+	p, _ := w.page(t, w.aKey, AreaAdminPath+"/usage/requests?period=7d")
+	c, body := w.do("GET", AreaAdminPath+"/usage?period=7d", lanPeer, w.aKey, "")
 	if c != 200 {
 		t.Fatal(c, body)
 	}
@@ -175,7 +175,7 @@ func TestAdminRequestsSummaryIsUsage(t *testing.T) {
 	if statuses[rowFailed] != 2 || statuses[rowRetried] != 1 || statuses[rowCanceled] != 1 || statuses[rowOK] != 1 {
 		t.Fatalf("statuses: %v", statuses)
 	}
-	f, _ := w.page(t, w.aKey, AdminPath+"/usage/requests?period=7d&status=failed")
+	f, _ := w.page(t, w.aKey, AreaAdminPath+"/usage/requests?period=7d&status=failed")
 	if f.Total != 2 || f.Summary.Failed != 1 {
 		t.Fatalf("status=failed: %+v", f)
 	}
@@ -196,8 +196,8 @@ func TestAdminRequestsNoClientIP(t *testing.T) {
 			ClientIP: hidden["client ip"], Host: hidden["host"], Requested: hidden["requested"], Session: hidden["session"], NativeSession: hidden["native session"],
 			User: hidden["user"], Error: hidden["error"], Subagent: hidden["subagent"]})
 	}
-	_, areaBody := w.page(t, w.aKey, AdminPath+"/usage/requests?period=7d")
-	_, consoleBody := w.page(t, w.console, AdminPath+"/usage/requests?period=7d")
+	_, areaBody := w.page(t, w.aKey, AreaAdminPath+"/usage/requests?period=7d")
+	_, consoleBody := w.page(t, w.console, AreaAdminPath+"/usage/requests?period=7d")
 	for name, v := range hidden {
 		if v == "" {
 			continue
@@ -227,8 +227,8 @@ func TestAdminRequestsCallerKeyOpaque(t *testing.T) {
 		usage.Append(usage.Record{Time: w.now.Add(-time.Minute), Provider: "plan", ProviderKeyID: fp, Model: "m1", Status: 200, CallerKeyID: id, CallerKeyName: name})
 	}
 	usage.Append(usage.Record{Time: w.now.Add(-2 * time.Minute), Provider: "plan", ProviderKeyID: w.aFP, Model: "m1", Status: 200})
-	a, aBody := w.page(t, w.aKey, AdminPath+"/usage/requests?period=7d")
-	b, bBody := w.page(t, w.bKey, AdminPath+"/usage/requests?period=7d")
+	a, aBody := w.page(t, w.aKey, AreaAdminPath+"/usage/requests?period=7d")
+	b, bBody := w.page(t, w.bKey, AreaAdminPath+"/usage/requests?period=7d")
 	for _, body := range []string{aBody, bBody} {
 		for _, s := range []string{id, id[3:11], "家里", "Alice", "callerKeyName"} {
 			if strings.Contains(body, s) {
@@ -252,13 +252,13 @@ func TestAdminRequestsCallerKeyOpaque(t *testing.T) {
 	if len(ak) != 11 || !strings.HasPrefix(ak, "ck_") || b.Rows[0].CallerKey == ak {
 		t.Fatalf("A's %q, B's %q", ak, b.Rows[0].CallerKey)
 	}
-	if f, _ := w.page(t, w.aKey, AdminPath+"/usage/requests?period=7d&callerKey="+ak); f.Total != 2 {
+	if f, _ := w.page(t, w.aKey, AreaAdminPath+"/usage/requests?period=7d&callerKey="+ak); f.Total != 2 {
 		t.Fatalf("filtered by A's caller key: %+v", f)
 	}
-	if again, _ := w.page(t, w.aKey, AdminPath+"/usage/requests?period=7d"); again.Rows[0].CallerKey != a.Rows[0].CallerKey {
+	if again, _ := w.page(t, w.aKey, AreaAdminPath+"/usage/requests?period=7d"); again.Rows[0].CallerKey != a.Rows[0].CallerKey {
 		t.Fatal("a caller key not stable within its area")
 	}
-	if _, cBody := w.page(t, w.console, AdminPath+"/usage/requests?period=7d"); !strings.Contains(cBody, name) {
+	if _, cBody := w.page(t, w.console, AreaAdminPath+"/usage/requests?period=7d"); !strings.Contains(cBody, name) {
 		t.Fatal("the console isn't told the key's name:", cBody)
 	}
 }
@@ -316,12 +316,12 @@ func jsonFields(t reflect.Type) []string {
 func TestAdminRequestsAreaParamRefused(t *testing.T) {
 	w := newRowsWorld(t)
 	for _, q := range []string{"?area=" + w.aID, "?area=" + w.bID, "?area="} {
-		if c, body := w.do("GET", AdminPath+"/usage/requests"+q, lanPeer, w.aKey, ""); c != http.StatusBadRequest {
+		if c, body := w.do("GET", AreaAdminPath+"/usage/requests"+q, lanPeer, w.aKey, ""); c != http.StatusBadRequest {
 			t.Errorf("%s: %d %s", q, c, body)
 		}
 	}
 	for _, q := range []string{"?period=year", "?period=all", "?tz=Mars/Base", "?limit=0", "?limit=501", "?status=great", "?cursor=nope", "?period=2026-01-01..2026-11-17"} {
-		if c, body := w.do("GET", AdminPath+"/usage/requests"+q, lanPeer, w.aKey, ""); c != http.StatusBadRequest {
+		if c, body := w.do("GET", AreaAdminPath+"/usage/requests"+q, lanPeer, w.aKey, ""); c != http.StatusBadRequest {
 			t.Errorf("%s: %d %s", q, c, body)
 		}
 	}
@@ -336,11 +336,11 @@ func TestAdminRequestsEmptyAreaReadsNothing(t *testing.T) {
 	was := visitLedger
 	visitLedger = func(since time.Time, fn func(usage.Record) bool) { visits++; was(since, fn) }
 	t.Cleanup(func() { visitLedger = was })
-	p, _ := w.page(t, empty, AdminPath+"/usage/requests?period=7d")
+	p, _ := w.page(t, empty, AreaAdminPath+"/usage/requests?period=7d")
 	if visits != 0 || p.Total != 0 || len(p.Rows) != 0 {
 		t.Fatalf("visits %d, page %+v", visits, p)
 	}
-	w.page(t, w.aKey, AdminPath+"/usage/requests?period=7d")
+	w.page(t, w.aKey, AreaAdminPath+"/usage/requests?period=7d")
 	if visits != 1 {
 		t.Fatal("an area with an account visited", visits)
 	}
@@ -357,7 +357,7 @@ func TestAdminRequestsCursorStable(t *testing.T) {
 		usage.Append(usage.Record{Time: at, RouteID: int64(i / 2), Provider: "plan", ProviderKeyID: w.aFP, Model: "m1", Status: 200, Input: i + 1, RequestID: "req-" + string(rune('a'+i))})
 	}
 	seen := map[string]int{}
-	path := AdminPath + "/usage/requests?period=7d&limit=2"
+	path := AreaAdminPath + "/usage/requests?period=7d&limit=2"
 	p, _ := w.page(t, w.aKey, path)
 	total, pages := p.Total, 1
 	for {
@@ -390,7 +390,7 @@ func TestAdminRequestsCursorStable(t *testing.T) {
 	if c, body := w.do("GET", path+"&model=m2&cursor="+first.Next, lanPeer, w.aKey, ""); c != http.StatusBadRequest {
 		t.Fatal("a cursor of another query:", c, body)
 	}
-	if c, body := w.do("GET", AdminPath+"/usage/requests?period=7d&limit=2&cursor="+first.Next, lanPeer, w.bKey, ""); c != http.StatusBadRequest {
+	if c, body := w.do("GET", AreaAdminPath+"/usage/requests?period=7d&limit=2&cursor="+first.Next, lanPeer, w.bKey, ""); c != http.StatusBadRequest {
 		t.Fatal("A's cursor taken by B:", c, body)
 	}
 }
@@ -407,7 +407,7 @@ func TestAdminRequestsNoSessionRows(t *testing.T) {
 	t.Cleanup(func() { usage.LogCalls = was })
 	usage.Append(usage.Record{Time: w.now.Add(-time.Minute), Provider: "plan", ProviderKeyID: w.aFP, Model: "m1", Status: 200, Source: usage.SourceReported, RequestID: "req-reported"})
 	usage.Append(usage.Record{Time: w.now.Add(-time.Minute), Provider: "plan", ProviderKeyID: w.aFP, Model: "m1", Status: 200, RequestID: "req-own"})
-	p, body := w.page(t, w.aKey, AdminPath+"/usage/requests?period=7d")
+	p, body := w.page(t, w.aKey, AreaAdminPath+"/usage/requests?period=7d")
 	if p.Total != 1 || p.Rows[0].VendorRequestID != "req-own" {
 		t.Fatalf("rows: %s", body)
 	}

@@ -46,8 +46,9 @@ const (
 )
 
 // importAgents are the built-in subscriptions whose credentials an area
-// imports.
-var importAgents = []string{"codex", "claude", "antigravity", "gemini"}
+// imports. Antigravity is retired (provider.ErrAntigravityRetired): an
+// account imported to it would be served by nothing, then swept to Backup.
+var importAgents = []string{"codex", "claude", "gemini"}
 
 // keyImports are the plugin subscriptions whose keys an area imports, by
 // the finder of their keys in the files: Factory's fk- keys, as the
@@ -64,7 +65,7 @@ var areaImports struct {
 
 // startImport takes area id's import slot for c, before its body is read,
 // or answers 429 too_many_imports; the func it gives lets it go.
-func startImport(w http.ResponseWriter, c adminCall) (func(), bool) {
+func startImport(w http.ResponseWriter, c areaCall) (func(), bool) {
 	id := c.area.ID
 	areaImports.Lock()
 	defer areaImports.Unlock()
@@ -140,7 +141,7 @@ const (
 	importRanOut        = "the import ran out of time: import the rest again"
 )
 
-func (s *Server) adminImport(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) adminImport(w http.ResponseWriter, r *http.Request, c areaCall) {
 	if s.heldAnswered(w, c, time.Now()) {
 		return
 	}
@@ -170,6 +171,10 @@ func (s *Server) adminImport(w http.ResponseWriter, r *http.Request, c adminCall
 		return
 	}
 	keysIn, byKey := keyImports[in.Agent]
+	if in.Agent == "antigravity" {
+		adminError(w, http.StatusBadRequest, adminBadRequest, provider.ErrAntigravityRetired.Error())
+		return
+	}
 	if !slices.Contains(importAgents, in.Agent) && !byKey {
 		adminError(w, http.StatusBadRequest, adminBadRequest, "accounts of "+in.Agent+" can't be imported: sign in to it instead")
 		return
@@ -252,7 +257,7 @@ func (s *Server) adminImport(w http.ResponseWriter, r *http.Request, c adminCall
 // area has with those being read, so it is never taken past its 500.
 type areaImport struct {
 	s          *Server
-	c          adminCall
+	c          areaCall
 	agent, pid string
 	pick       *proxyPick
 	opened     time.Time

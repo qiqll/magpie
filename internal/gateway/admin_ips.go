@@ -148,7 +148,7 @@ func readIPs(w http.ResponseWriter) ([]renewal.IP, bool) {
 
 // areaIP is the area's IP at the address ip, or false with 404 (or 503)
 // answered: the owner's and another area's are no such IP.
-func areaIP(w http.ResponseWriter, c adminCall, ip string) (renewal.IP, bool) {
+func areaIP(w http.ResponseWriter, c areaCall, ip string) (renewal.IP, bool) {
 	ips, ok := readIPs(w)
 	if !ok {
 		return renewal.IP{}, false
@@ -211,7 +211,7 @@ func checkAreaProxies(w http.ResponseWriter, r *http.Request, proxies []string) 
 	return true
 }
 
-func (s *Server) adminIPs(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) adminIPs(w http.ResponseWriter, r *http.Request, c areaCall) {
 	scope, ok := adminScope(w, r, c)
 	if !ok {
 		return
@@ -225,7 +225,7 @@ func (s *Server) adminIPs(w http.ResponseWriter, r *http.Request, c adminCall) {
 	for _, a := range scope {
 		for _, x := range ips {
 			if a.ID != "" && x.Area == a.ID {
-				out = append(out, ipOf(x, a, c.who.Admin == access.AdminConsole, now))
+				out = append(out, ipOf(x, a, c.who.Role == access.RoleConsole, now))
 			}
 		}
 	}
@@ -233,7 +233,7 @@ func (s *Server) adminIPs(w http.ResponseWriter, r *http.Request, c adminCall) {
 }
 
 // replyIP answers the area's IP ip as it is now.
-func replyIP(w http.ResponseWriter, c adminCall, x renewal.IP, status int) {
+func replyIP(w http.ResponseWriter, c areaCall, x renewal.IP, status int) {
 	a, err := area.Get(c.area.ID)
 	if err != nil {
 		a = c.area
@@ -241,7 +241,7 @@ func replyIP(w http.ResponseWriter, c adminCall, x renewal.IP, status int) {
 	writeJSON(w, status, ipOf(x, a, false, time.Now()))
 }
 
-func (s *Server) adminAddIP(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) adminAddIP(w http.ResponseWriter, r *http.Request, c areaCall) {
 	var in struct {
 		IP      string     `json:"ip"`
 		Name    string     `json:"name"`
@@ -280,7 +280,7 @@ func inUse(w http.ResponseWriter, accounts []string) {
 	})
 }
 
-func (s *Server) adminUpdateIP(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) adminUpdateIP(w http.ResponseWriter, r *http.Request, c areaCall) {
 	var in struct {
 		IP            string     `json:"ip"`
 		Name          *string    `json:"name"`
@@ -344,7 +344,7 @@ func (s *Server) adminUpdateIP(w http.ResponseWriter, r *http.Request, c adminCa
 	replyIP(w, c, got, http.StatusOK)
 }
 
-func (s *Server) adminDeleteIP(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) adminDeleteIP(w http.ResponseWriter, r *http.Request, c areaCall) {
 	var in struct {
 		IP string `json:"ip"`
 	}
@@ -374,7 +374,7 @@ func (s *Server) adminDeleteIP(w http.ResponseWriter, r *http.Request, c adminCa
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) adminAccountProxy(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) adminAccountProxy(w http.ResponseWriter, r *http.Request, c areaCall) {
 	var in struct {
 		ID    string `json:"id"`
 		IP    string `json:"ip"`
@@ -612,7 +612,7 @@ type adminProxyCheck struct {
 	Error   string `json:"error"`
 }
 
-func (s *Server) adminCheckProxy(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) adminCheckProxy(w http.ResponseWriter, r *http.Request, c areaCall) {
 	wait, console, ok := s.proxyChecks.begin(budgets(c), time.Now())
 	if !ok {
 		checksHeld(w, wait, console)
