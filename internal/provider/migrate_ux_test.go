@@ -116,8 +116,9 @@ func TestMoveTidiesItsPlugin(t *testing.T) {
 // installed again (or the editor's Move) has it at once, accounts and all.
 func TestNoWayBack(t *testing.T) {
 	ctx, abs, installs := fakePlugin(t)
+	wasRetiring := retiring
 	retiring = func() []string { return []string{"fakeco"} }
-	t.Cleanup(func() { retiring = MovableIDs })
+	t.Cleanup(func() { retiring = wasRetiring })
 	setFakeLogins(t, fakeLogin("a@fake", "r-a", true, true))
 	_ = setMigration("fakeco", func(m *Migration) { *m = Migration{State: MovedBack, Package: abs} })
 	if errs := MoveRetiring(ctx); errs["fakeco"] != nil || !Moved("fakeco") {

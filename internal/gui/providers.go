@@ -1223,7 +1223,9 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		// only its plugin's row is listed now: built-in accounts not moved
 		// yet are providersJSON.Unmoved's
 		out.Move = &moveJSON{Package: provider.MovePackage(p.ID), State: provider.MovePlugin}
-	} else if provider.Movable(p.ID) {
+	} else if provider.Deprecated(p.ID) || provider.Movable(p.ID) && provider.Moved(p.ID) {
+		// a kept built-in (Antigravity here) says a move only once moved
+		// by hand: it is deprecated for nobody else
 		m, _ := provider.MigrationOf(p.ID)
 		out.Move = &moveJSON{Package: provider.MovePackage(p.ID), State: m.State, Error: m.Err, Why: m.Why}
 		if m.State == provider.MoveMoving {
@@ -1718,7 +1720,14 @@ func providersState() providersJSON {
 	agents := agent.DetectedIn(heldAgents())
 	s := providersJSON{Providers: []providerJSON{}, Presets: []presetJSON{}, Excluded: []excludedJSON{}}
 	s.OnPlugins = provider.OnPlugins()
-	s.Movable = provider.MovableIDs()
+	// a kept built-in (Antigravity here) is listed once moved by hand only:
+	// the Add sheet and the deprecated line leave it alone otherwise
+	s.Movable = provider.DeprecatedIDs()
+	for _, id := range provider.MovableIDs() {
+		if !provider.Deprecated(id) && provider.Moved(id) {
+			s.Movable = append(s.Movable, id)
+		}
+	}
 	// a retired built-in whose plugin is installed is the plugin's, moved
 	// or not: the add sheet signs in to it through the plugin alone
 	for _, id := range s.Movable {
@@ -1737,8 +1746,9 @@ func providersState() providersJSON {
 	}
 	s.AgyMove = provider.AgyMoveUsers()
 	for _, c := range provider.MoveCandidates() {
-		// Antigravity's plugin is retired too: its accounts go to agy-cli,
-		// on AgyMove's line
+		// Antigravity's plugin is withdrawn: its plugin's accounts go to
+		// agy-cli, on AgyMove's line (MoveCandidates has none of its
+		// built-in's: it is kept here)
 		if c.ID == "antigravity" && len(s.AgyMove) > 0 {
 			continue
 		}

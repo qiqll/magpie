@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -50,5 +51,33 @@ func TestCLIProxyExportsAntigravity(t *testing.T) {
 	}
 	if name != "antigravity-ag@example.com.json" || !strings.Contains(string(data), `"refresh_token": "rt-ag"`) {
 		t.Fatalf("exported %s: %s", name, data)
+	}
+}
+
+// A kept built-in is offered to no move: not the hourly one (MoveRetiring),
+// not the Providers line's (MoveCandidates), not HandOver's list, while
+// its saved accounts are there to move.
+func TestAntigravityOfferedNoMove(t *testing.T) {
+	googleSandbox(t, &fakeGoogle{})
+	if err := addGoogleLogin("antigravity", "ag@example.com", "", googleAuth{RefreshToken: "rt-ag", Project: "proj-ag"}); err != nil {
+		t.Fatal(err)
+	}
+	ForgetAccounts()
+	if Deprecated("antigravity") || slices.Contains(DeprecatedIDs(), "antigravity") {
+		t.Fatal("antigravity is deprecated")
+	}
+	if !Movable("antigravity") {
+		t.Fatal("antigravity can't be moved by hand any more")
+	}
+	for _, c := range MoveCandidates() {
+		if c.ID == "antigravity" {
+			t.Fatalf("antigravity is a move candidate: %+v", c)
+		}
+	}
+	if _, moved := MoveRetiring(context.Background())["antigravity"]; moved {
+		t.Fatal("the hourly move tried antigravity")
+	}
+	if Moved("antigravity") {
+		t.Fatal("antigravity was moved")
 	}
 }

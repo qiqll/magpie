@@ -406,12 +406,9 @@ func TestImportGeminiOwnNewOnly(t *testing.T) {
 	}
 }
 
-// Antigravity's built-in is retired: an import for it, the window's or an
-// area's, is refused before Google is asked, and keeps no login the hourly
-// move would later sweep into Backup. Gemini CLI's import still works.
 // Antigravity keeps its built-in here (flyingfish, 2026-11-27), so an
 // account for it imports as Gemini CLI's does.
-func TestImportAntigravityKepthWithItsBuiltIn(t *testing.T) {
+func TestImportAntigravityKeptWithItsBuiltIn(t *testing.T) {
 	googleSandbox(t, &fakeGoogle{})
 	cpa := `{"type":"antigravity","refresh_token":"1//n","email":"n@x.com"}`
 	for _, o := range []ImportOptions{{}, {NewOnly: true}} {

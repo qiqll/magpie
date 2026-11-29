@@ -34,7 +34,8 @@ package agent
 // leave its picker with it: with no account under Antigravity (local agy
 // CLI), noticeAntigravityOwn says how to have them back beside magpie's,
 // run by the user's own agy (T_t__biu, zysicyj on X). The Antigravity
-// subscription it named before is retired, and its accounts serve nothing.
+// subscription it named before is retired upstream; flyingfish keeps its
+// built-in, which serves its accounts as it did.
 //
 // The same file is read by agy (Antigravity's CLI) too, below its own
 // ~/.gemini/antigravity-cli/settings.json: an agy connected on its own row

@@ -229,8 +229,9 @@ func TestMoveCutShort(t *testing.T) {
 	}
 	fakeMover(t)
 	movers["fakeco"].pkg = abs
+	wasRetiring := retiring
 	retiring = func() []string { return []string{"fakeco"} }
-	t.Cleanup(func() { retiring = MovableIDs })
+	t.Cleanup(func() { retiring = wasRetiring })
 	loginsMu.Lock()
 	_ = writeLogins([]savedLogin{fakeLogin("a@fake", "rot-a", false, true)})
 	loginsMu.Unlock()

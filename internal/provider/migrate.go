@@ -66,11 +66,7 @@ const (
 // retiring are the built-ins magpie moves onto their plugins by itself:
 // every one with a mover, since each built-in is being retired (the owner,
 // 10-16: 陆续把内置Provider下线掉). A tests' list stands in for it.
-var retiring = func() []string {
-	// antigravity is kept with its built-in (flyingfish, 2026-11-27): it is
-	// never moved onto its plugin by itself
-	return slices.DeleteFunc(MovableIDs(), func(id string) bool { return id == "antigravity" })
-}
+var retiring = DeprecatedIDs
 
 // moveRetry is how long a failed move waits before it is tried again,
 // while the built-in carries on. One whose built-in is retired waits
@@ -291,6 +287,23 @@ var errStays = errors.New("stays with the plugin")
 // Movable is whether the built-in id has a plugin it can move to.
 func Movable(id string) bool { return movers[id] != nil }
 
+// keptBuiltins are the built-ins that have a plugin to move to but keep
+// their own code here: antigravity (flyingfish, the owner's call of
+// 2026-11-27, over upstream's retirement of 11-15). Nothing moves them by
+// itself (retiring, HandOver, MoveCandidates) and the window says nothing
+// of them being deprecated; a user may still move one by hand (`magpie
+// plugin move`), and one moved stays on its plugin (Moved).
+var keptBuiltins = map[string]bool{"antigravity": true}
+
+// Deprecated is whether the built-in id is being retired onto its plugin:
+// one with a plugin to move to (Movable) that isn't kept (keptBuiltins).
+func Deprecated(id string) bool { return Movable(id) && !keptBuiltins[id] }
+
+// DeprecatedIDs are MovableIDs without the kept built-ins.
+func DeprecatedIDs() []string {
+	return slices.DeleteFunc(MovableIDs(), func(id string) bool { return keptBuiltins[id] })
+}
+
 // BuiltinRetired is whether magpie's built-in id is retired: its plugin serves
 // it, and the built-in serves nothing, moved or not. One whose accounts
 // haven't moved yet (a failed install, an account the plugin turned away)
@@ -381,7 +394,7 @@ func MoveCandidates() []MoveCandidate {
 	}
 	out := []MoveCandidate{}
 	for id, mv := range movers {
-		if Moved(id) {
+		if Moved(id) || keptBuiltins[id] {
 			continue
 		}
 		if m, ok := MigrationOf(id); ok && m.State == MoveRemoved {
@@ -1098,7 +1111,7 @@ func HandOver(ctx context.Context, accounts bool) map[string]error {
 	out := map[string]error{}
 	var pps []plugin.Provider
 	asked := false
-	for _, id := range MovableIDs() {
+	for _, id := range DeprecatedIDs() {
 		mv := movers[id]
 		m, ok := MigrationOf(id)
 		if ok && m.State == MoveRemoved {

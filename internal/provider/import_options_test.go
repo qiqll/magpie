@@ -246,8 +246,8 @@ func TestImportNewOnlyClaudeAsksAnthropic(t *testing.T) {
 	}
 }
 
-// An area's Gemini CLI import (Antigravity's is retired:
-// TestImportAntigravityRetired) is a conflict for an account magpie has by
+// An area's Gemini CLI import (Antigravity's:
+// TestImportAntigravityKeptWithItsBuiltIn) is a conflict for an account magpie has by
 // Google's answer, its refresh token kept, and Admit's reason fails an
 // account before Google is asked.
 func TestImportNewOnlyGoogle(t *testing.T) {
