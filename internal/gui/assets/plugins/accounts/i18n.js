@@ -4,7 +4,6 @@ magpie.strings({
   zh: {
     "Per model": "按模型",
     "Credits and balance": "积分与余额",
-    "Add account": "添加账号",
     "Refresh all usage": "刷新全部用量",
     "Refresh list": "刷新列表",
     "Read every account's allowance again": "重新读取每个账号的额度",
@@ -208,7 +207,6 @@ magpie.strings({
   "zh-TW": {
     "Per model": "依模型",
     "Credits and balance": "點數與餘額",
-    "Add account": "新增帳號",
     "Refresh all usage": "重新整理全部用量",
     "Refresh list": "重新整理列表",
     "Read every account's allowance again": "重新讀取每個帳號的額度",
@@ -412,7 +410,6 @@ magpie.strings({
   ja: {
     "Per model": "モデル別",
     "Credits and balance": "クレジットと残高",
-    "Add account": "アカウントを追加",
     "Refresh all usage": "すべての使用量を更新",
     "Refresh list": "一覧を更新",
     "Read every account's allowance again": "すべてのアカウントの利用枠を読み直す",
@@ -616,7 +613,6 @@ magpie.strings({
   de: {
     "Per model": "Je Modell",
     "Credits and balance": "Guthaben und Credits",
-    "Add account": "Konto hinzufügen",
     "Refresh all usage": "Alle Nutzung aktualisieren",
     "Refresh list": "Liste aktualisieren",
     "Read every account's allowance again": "Das Kontingent jedes Kontos neu lesen",
