@@ -179,11 +179,6 @@ func jsonStr(x map[string]any, keys ...string) string {
 	return ""
 }
 
-// ErrAntigravityRetired is why no Antigravity account is imported: its
-// built-in is retired (Google bans the accounts it serves), so one kept
-// for it would be served by nothing. agy-cli serves Google's accounts now.
-var ErrAntigravityRetired = errors.New("Antigravity is retired in magpie (Google bans accounts used through it), so its accounts can't be imported: sign in through agy-cli instead")
-
 // ImportGoogleAccounts brings in the accounts in exports from other tools
 // (see above), each file's text one element of files, and says what
 // became of each.
@@ -197,10 +192,10 @@ func ImportGoogleAccountsWith(ctx context.Context, agent string, files []string,
 	if settings.AccountDiscoveryOff() {
 		return nil, errAccountDiscoveryOff
 	}
-	if agent == "antigravity" && PluginServes(agent) {
-		// an account kept for the retired built-in is served by nothing,
-		// and the hourly move would sweep it into Backup
-		return nil, ErrAntigravityRetired
+	// antigravity keeps its built-in here (flyingfish, 2026-11-27): it
+	// imports as it did, an account moved onto its plugin aside
+	if PluginServes(agent) {
+		return nil, fmt.Errorf("%s accounts are its plugin's; magpie imports none of its own", agent)
 	}
 	app, ok := googleAppOf(agent)
 	if !ok {

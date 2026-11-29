@@ -23,9 +23,7 @@ import (
 
 // CLIProxyAgents are the agents whose accounts CLIProxyAPI takes as auth
 // files.
-// Antigravity's is no longer one: its built-in is retired and its
-// accounts are its plugin's.
-var CLIProxyAgents = []string{"codex", "claude"}
+var CLIProxyAgents = []string{"codex", "claude", "antigravity"}
 
 // CLIProxyAuthFile is the account user of agent as CLIProxyAPI's auth
 // file: its name and its JSON.
@@ -42,6 +40,8 @@ func CLIProxyAuthFile(agent, user string) (name string, data []byte, err error) 
 		name, v, err = cliproxyCodex(user)
 	case "claude":
 		name, v, err = cliproxyClaude(user)
+	case "antigravity":
+		name, v, err = cliproxyAntigravity(user)
 	default:
 		return "", nil, fmt.Errorf("CLIProxyAPI takes no auth file for %s accounts", agent)
 	}
@@ -173,4 +173,28 @@ func cliproxyFileName(name string) string {
 		}
 		return r
 	}, name)
+}
+
+func cliproxyAntigravity(user string) (string, map[string]any, error) {
+	for _, g := range googleLogins("antigravity") {
+		if !strings.EqualFold(g.User, user) {
+			continue
+		}
+		a := g.acct.auth
+		if a.RefreshToken == "" {
+			break
+		}
+		v := map[string]any{"type": "antigravity", "access_token": a.AccessToken, "refresh_token": a.RefreshToken,
+			"email": g.User, "expired": "", "expires_in": 0, "timestamp": time.Now().UnixMilli()}
+		if a.Expiry > 0 {
+			exp := time.UnixMilli(a.Expiry)
+			v["expired"] = exp.UTC().Format(time.RFC3339)
+			v["expires_in"] = max(0, int64(time.Until(exp).Seconds()))
+		}
+		if a.Project != "" {
+			v["project_id"] = a.Project
+		}
+		return "antigravity-" + g.User + ".json", v, nil
+	}
+	return "", nil, fmt.Errorf("no Antigravity account %q with a sign-in to export", user)
 }

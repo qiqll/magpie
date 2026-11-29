@@ -511,10 +511,9 @@ An area admin signs in from a browser that isn't on this computer, so each
 way finishes with nothing coming back to this computer's ports: Codex by
 device code or the address pasted, Sign in with ChatGPT (`chatgpt-api`)
 by the address pasted, Copilot by device code, Claude by a setup-token or
-`claude auth login`'s code pasted, Gemini by the address pasted.
-Antigravity is retired upstream (Google suspends its accounts): an area
-neither signs in to it nor imports it, and an import asked of it answers
-400 with `provider.ErrAntigravityRetired`'s words, which name agy-cli. A subscription a plugin serves signs in by the methods read to
+`claude auth login`'s code pasted, Gemini and Antigravity by the address
+pasted (Antigravity keeps its built-in here, though upstream retired it:
+Google suspends accounts it sees used through Antigravity's own client). A subscription a plugin serves signs in by the methods read to
 be safe for areas ([Plugin sign-ins](#plugin-sign-ins-t-209)). Another
 tool's files come in by [Imports](#imports-t-211-t-220).
 
@@ -758,7 +757,7 @@ taken: an area pastes it to `signin/{id}/callback`.
   token only (`accessOnly`, never refreshed) only once its access token's
   own claims name the id_token's email, workspace and plan and ChatGPT
   answers `/wham/usage` with it (`codexAccessChecked`); a Google one,
-  Gemini CLI's (T-232; Antigravity's no more, it is retired), by Google's userinfo (none fails), a Claude one by Anthropic's answer for
+  Antigravity's or Gemini CLI's (T-232), by Google's userinfo (none fails), a Claude one by Anthropic's answer for
   its access token (`askClaudeProfile`, `/api/oauth/profile`, the owner's
   call of 2026-11-18: the window still asks Anthropic nothing). A Claude
   token that has run out by its own `expiresAt`, or that Anthropic

@@ -80,12 +80,12 @@ func TestCLIProxyAuthFile(t *testing.T) {
 	if _, _, err := CLIProxyAuthFile("copilot", "x"); err == nil {
 		t.Fatal("a Copilot account exported")
 	}
-	// Antigravity's built-in is retired: its saved sign-in isn't exported
-	if _, _, err := CLIProxyAuthFile("antigravity", "g@example.com"); err == nil {
-		t.Fatal("a retired Antigravity account exported")
+	// Antigravity keeps its built-in here: its saved sign-in exports too
+	if _, _, err := CLIProxyAuthFile("antigravity", "nobody@example.com"); err == nil {
+		t.Fatal("an Antigravity account magpie doesn't have exported")
 	}
-	if slices.Contains(CLIProxyAgents, "antigravity") {
-		t.Error("CLIProxyAgents still lists Antigravity")
+	if !slices.Contains(CLIProxyAgents, "antigravity") {
+		t.Error("CLIProxyAgents left Antigravity out")
 	}
 	// one whose vendor refused its sign-in carries a dead token: refused
 	ls := readLogins()

@@ -66,7 +66,11 @@ const (
 // retiring are the built-ins magpie moves onto their plugins by itself:
 // every one with a mover, since each built-in is being retired (the owner,
 // 10-16: 陆续把内置Provider下线掉). A tests' list stands in for it.
-var retiring = MovableIDs
+var retiring = func() []string {
+	// antigravity is kept with its built-in (flyingfish, 2026-11-27): it is
+	// never moved onto its plugin by itself
+	return slices.DeleteFunc(MovableIDs(), func(id string) bool { return id == "antigravity" })
+}
 
 // moveRetry is how long a failed move waits before it is tried again,
 // while the built-in carries on. One whose built-in is retired waits
@@ -329,11 +333,10 @@ var retiredBuiltins = map[string]bool{
 	"grok":            true,
 	"devin":           true,
 	CommandCodePlanID: true,
-	// Google bans accounts it sees on Code Assist through Antigravity's
-	// own client (the owner, 11-15): the built-in asks Google nothing, and
-	// its plugin serves the users who have it, withdrawn for anyone new
-	// (plugin.WithdrawnOf), who are pointed to Antigravity (local agy CLI)
-	"antigravity": true,
+	// antigravity is not retired here (flyingfish, 2026-11-27): Google
+	// still bans accounts it sees on Code Assist through Antigravity's own
+	// client, as upstream said when it withdrew it on 11-15, and the owner
+	// chose to keep the built-in rather than move accounts to the plugin.
 }
 
 // PluginServes is whether the built-in id's subscription is its plugin's to

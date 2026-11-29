@@ -1,16 +1,19 @@
 package provider
 
 import (
-	"context"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
-// Antigravity's built-in is retired (11-15): Google bans accounts it sees
-// on Code Assist through Antigravity's client. A saved account is still
-// read by its mover, but nothing lists, reads usage for or asks Google
-// with it, while Gemini CLI's accounts, on the same code, are untouched.
-func TestRetiredAntigravityAsksGoogleNothing(t *testing.T) {
+// Antigravity keeps its built-in here (flyingfish, 2026-11-27): Google
+// still bans accounts it sees on Code Assist through its own client, as
+// upstream said when it retired the built-in, and the owner chose to keep
+// it rather than move accounts to the plugin. A saved account is listed,
+// its usage is read and Google is asked with it, as before the retirement;
+// it is never moved onto its plugin by itself.
+func TestAntigravityKeptWithItsBuiltIn(t *testing.T) {
 	f := &fakeGoogle{quota: `{"buckets":[]}`, models: `{"models":{}}`}
 	googleSandbox(t, f)
 	exp := time.Now().Add(time.Hour).UnixMilli()
@@ -19,39 +22,33 @@ func TestRetiredAntigravityAsksGoogleNothing(t *testing.T) {
 	}
 	ForgetAccounts()
 
-	if !PluginServes("antigravity") {
-		t.Fatal("antigravity's built-in is not retired")
+	if BuiltinRetired("antigravity") || PluginServes("antigravity") {
+		t.Fatal("antigravity's built-in is retired")
 	}
-	if ls := googleLogins("antigravity"); len(ls) != 0 {
-		t.Fatalf("googleLogins(antigravity) = %d accounts, want none: the built-in serves nothing", len(ls))
+	if slices.Contains(retiring(), "antigravity") {
+		t.Fatal("antigravity is moved onto its plugin by itself")
 	}
-	if _, ok := googleAccountOf("antigravity"); ok {
-		t.Fatal("googleAccountOf(antigravity) gave an account")
+	if ls := googleLogins("antigravity"); len(ls) != 1 || ls[0].User != "ag@example.com" {
+		t.Fatalf("googleLogins(antigravity) = %+v, want the saved account", ls)
 	}
-	if ls := googleSavedLogins("antigravity"); len(ls) != 1 || ls[0].User != "ag@example.com" {
-		t.Fatalf("googleSavedLogins(antigravity) = %+v, want the saved account for its mover", ls)
+	if _, ok := googleAccountOf("antigravity"); !ok {
+		t.Fatal("googleAccountOf(antigravity) gave no account: the built-in doesn't serve it")
 	}
-	if ms := movingOf(t, "antigravity"); len(ms) != 1 {
-		t.Fatalf("the mover carries %d accounts, want 1: %+v", len(ms), ms)
-	}
-	for _, q := range fetchSubscriptionUsage(context.Background()) {
-		if q.Provider == "antigravity" {
-			t.Fatalf("usage has an Antigravity card: %+v", q)
-		}
-	}
-	f.mu.Lock()
-	asked := len(f.heads)
-	f.mu.Unlock()
-	if asked != 0 {
-		t.Fatalf("Google was asked %d times with only an Antigravity account saved", asked)
-	}
+}
 
-	// Gemini CLI's accounts, on the same code, are served as before
-	if err := addGoogleLogin("gemini", "g@example.com", "", googleAuth{AccessToken: "at-g", RefreshToken: "rt-g", Project: "proj-g", Expiry: exp}); err != nil {
+// Antigravity's export as CLIProxyAPI's auth file is back with its built-in:
+// an account with a refresh token becomes one.
+func TestCLIProxyExportsAntigravity(t *testing.T) {
+	googleSandbox(t, &fakeGoogle{})
+	if err := addGoogleLogin("antigravity", "ag@example.com", "", googleAuth{RefreshToken: "rt-ag", Project: "proj-ag"}); err != nil {
 		t.Fatal(err)
 	}
 	ForgetAccounts()
-	if ls := googleLogins("gemini"); len(ls) != 1 {
-		t.Fatalf("googleLogins(gemini) = %d accounts, want 1", len(ls))
+	name, data, err := CLIProxyAuthFile("antigravity", "ag@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "antigravity-ag@example.com.json" || !strings.Contains(string(data), `"refresh_token": "rt-ag"`) {
+		t.Fatalf("exported %s: %s", name, data)
 	}
 }

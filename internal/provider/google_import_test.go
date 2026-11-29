@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -410,39 +409,24 @@ func TestImportGeminiOwnNewOnly(t *testing.T) {
 // Antigravity's built-in is retired: an import for it, the window's or an
 // area's, is refused before Google is asked, and keeps no login the hourly
 // move would later sweep into Backup. Gemini CLI's import still works.
-func TestImportAntigravityRetired(t *testing.T) {
+// Antigravity keeps its built-in here (flyingfish, 2026-11-27), so an
+// account for it imports as Gemini CLI's does.
+func TestImportAntigravityKepthWithItsBuiltIn(t *testing.T) {
 	googleSandbox(t, &fakeGoogle{})
-	var asked sync.Mutex
-	hits := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asked.Lock()
-		hits++
-		asked.Unlock()
-		http.NotFound(w, r)
-	}))
-	defer srv.Close()
-	oldToken, oldWho := googleTokenURL, googleUserInfoURL
-	googleTokenURL, googleUserInfoURL = srv.URL+"/token", srv.URL+"/userinfo"
-	t.Cleanup(func() { googleTokenURL, googleUserInfoURL = oldToken, oldWho })
-
 	cpa := `{"type":"antigravity","refresh_token":"1//n","email":"n@x.com"}`
 	for _, o := range []ImportOptions{{}, {NewOnly: true}} {
 		res, err := ImportGoogleAccountsWith(context.Background(), "antigravity", []string{cpa}, o)
-		if !errors.Is(err, ErrAntigravityRetired) || res != nil {
-			t.Fatalf("NewOnly %v: res %+v, err %v; want ErrAntigravityRetired", o.NewOnly, res, err)
+		if err != nil || len(res) != 1 {
+			t.Fatalf("NewOnly %v: res %+v, err %v", o.NewOnly, res, err)
 		}
 	}
-	if !strings.Contains(ErrAntigravityRetired.Error(), "agy-cli") {
-		t.Errorf("the refusal names no way on: %q", ErrAntigravityRetired)
-	}
-	asked.Lock()
-	defer asked.Unlock()
-	if hits != 0 {
-		t.Errorf("Google was asked %d times for a refused import", hits)
-	}
+	var kept bool
 	for _, l := range readLogins() {
-		if l.Agent == "antigravity" {
-			t.Errorf("a login was kept for the retired built-in: %s", l.User)
+		if l.Agent == "antigravity" && l.User == "n@x.com" {
+			kept = true
 		}
+	}
+	if !kept {
+		t.Fatal("no antigravity login was kept")
 	}
 }

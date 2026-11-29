@@ -52,6 +52,7 @@ var adminSignIns = []adminSignInWay{
 	{Agent: "copilot", Name: "GitHub Copilot", Ways: []string{wayDevice}, Sites: []string{"github.com", "ghe.com"}},
 	{Agent: "claude", Name: "Claude", Ways: []string{waySetupToken, wayPasteCode}},
 	{Agent: "gemini", Name: "Gemini", Ways: []string{wayPasteURL}},
+	{Agent: "antigravity", Name: "Antigravity", Ways: []string{wayPasteURL}},
 }
 
 // signInWays are the subscriptions an area may sign in to now:

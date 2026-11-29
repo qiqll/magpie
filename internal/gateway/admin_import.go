@@ -46,9 +46,8 @@ const (
 )
 
 // importAgents are the built-in subscriptions whose credentials an area
-// imports. Antigravity is retired (provider.ErrAntigravityRetired): an
-// account imported to it would be served by nothing, then swept to Backup.
-var importAgents = []string{"codex", "claude", "gemini"}
+// imports.
+var importAgents = []string{"codex", "claude", "antigravity", "gemini"}
 
 // keyImports are the plugin subscriptions whose keys an area imports, by
 // the finder of their keys in the files: Factory's fk- keys, as the
@@ -171,10 +170,6 @@ func (s *Server) adminImport(w http.ResponseWriter, r *http.Request, c areaCall)
 		return
 	}
 	keysIn, byKey := keyImports[in.Agent]
-	if in.Agent == "antigravity" {
-		adminError(w, http.StatusBadRequest, adminBadRequest, provider.ErrAntigravityRetired.Error())
-		return
-	}
 	if !slices.Contains(importAgents, in.Agent) && !byKey {
 		adminError(w, http.StatusBadRequest, adminBadRequest, "accounts of "+in.Agent+" can't be imported: sign in to it instead")
 		return
