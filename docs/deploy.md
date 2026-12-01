@@ -1,6 +1,7 @@
 # 部署 magpie 和 magpie-console（Linux 服务器）
 
 本页两部分：magpie 本身的首次安装与日常更新，以及 magpie-console 的取得、安装和更新。
+同一台机器上再部署一套（用系统服务、不带 `--user`）见第 7 节。
 
 magpie-console 是独立项目，源码在私有仓库
 <https://github.com/qiqll/magpie-console>（`main` 分支），有自己的二进制，
@@ -276,3 +277,154 @@ systemctl --user start magpie-console
 ```
 
 设了 `MAGPIE_CONSOLE_SECRET` 时主密钥不在文件里，要另行保管。
+
+## 7. 同一台机器上再部署一套（系统服务）
+
+已经按第 1、4 节跑着一套 magpie 和 console 时，可以在同一台机器上再起一套，
+互不影响。`magpie daemon install` 和 `magpie-console install-service` 只写
+systemd **用户**单元，第二套要自己写 `/etc/systemd/system/` 下的系统单元，
+用 `systemctl`（不带 `--user`）管理，开机即起，不需要 `enable-linger`。
+
+两套要分开三样：端口、数据目录、运行身份。用一个专用系统用户跑第二套，它有
+自己的 HOME，magpie 的设置和账号、console 的数据库就自然和第一套分开。
+
+| | 第一套 | 第二套（示例） |
+| --- | --- | --- |
+| 运行身份 | 你自己（用户单元） | 系统用户 `magpie2` |
+| 数据 | `~/.config/magpie`、`~/.magpie-console` | `/var/lib/magpie2/.config/magpie`、`/var/lib/magpie2/.magpie-console` |
+| magpie 网关 | `127.0.0.1:3425` | `127.0.0.1:3525`（`MAGPIE_ADDR`） |
+| magpie 页面 | `127.0.0.1:3430` | `127.0.0.1:3530`（`--web=`） |
+| magpie-console | `0.0.0.0:7790` | `127.0.0.1:7791`（`MAGPIE_CONSOLE_ADDR`） |
+
+以下命令以 root 运行。
+
+### 用户和二进制
+
+```sh
+useradd --system --create-home --home-dir /var/lib/magpie2 --shell /sbin/nologin magpie2
+
+# 二进制放在 magpie2 读得到的地方；第一套的在 /root 或家目录下时，magpie2 进不去
+install -m 0755 "$(command -v magpie)" /usr/local/bin/magpie
+install -m 0755 "$(command -v magpie-console)" /usr/local/bin/magpie-console
+sudo -u magpie2 /usr/local/bin/magpie --version         # 能打印版本即可
+```
+
+以后更新时，第一套服务 `ExecStart` 用的那个文件和 `/usr/local/bin` 下这个都要
+覆盖，两套分别重启。
+
+### magpie
+
+页面的密钥固定写在单元里，链接重启后不变：
+
+```sh
+KEY=$(openssl rand -hex 20); echo "$KEY"    # 记下来，打开页面要用
+
+cat > /etc/systemd/system/magpie2.service <<UNIT
+[Unit]
+Description=magpie (second instance)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=magpie2
+Group=magpie2
+WorkingDirectory=/var/lib/magpie2
+Environment=HOME=/var/lib/magpie2
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=MAGPIE_ADDR=127.0.0.1:3525
+Environment=MAGPIE_WEB_KEY=$KEY
+ExecStart=/usr/local/bin/magpie serve --web=127.0.0.1:3530
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+chmod 600 /etc/systemd/system/magpie2.service          # 里面有密钥
+
+systemctl daemon-reload
+systemctl enable --now magpie2
+systemctl is-active magpie2                            # 过几秒再看一次，仍是 active
+ss -ltnp | grep -E ':3525|:3530'                       # 网关和页面都在监听
+journalctl -u magpie2 -n 30 --no-pager
+```
+
+- 监听地址写在 `--web=` 后面。`magpie serve` 不认 `--addr`，写了会以
+  `unknown "--addr"` 退出并不停重启。
+- `daemon install` 会把当前 shell 的 `PATH`、代理变量和 nvm 的 node 带进服务，
+  手写的单元不会。插件要 node，或出网要代理时，自己加 `Environment=PATH=…`、
+  `Environment=HTTPS_PROXY=…`。
+- 经反向代理对外时加 `Environment=MAGPIE_WEB_URL=<外部地址>`，打印的链接才对。
+- `magpie daemon status/restart` 只管用户单元，管不到它；用
+  `systemctl restart magpie2`、`journalctl -u magpie2 -f`。
+
+页面打开后按第 2 节准备：供应商、控制台密钥都要在**这一套**的页面里重新做，
+第一套里的不会带过来。
+
+### magpie-console
+
+`init` 和 `set-key` 用 `magpie2` 的身份跑，`-H` 让数据写进
+`/var/lib/magpie2/.magpie-console`，而不是第一套的 `~/.magpie-console`；
+`MAGPIE_URL` 指向第二套的网关 3525：
+
+```sh
+cd /var/lib/magpie2
+sudo -u magpie2 -H /usr/local/bin/magpie-console init
+sudo -u magpie2 -H env MAGPIE_URL=http://127.0.0.1:3525 /usr/local/bin/magpie-console set-key
+#   粘贴第二套页面里生成的控制台密钥；显示 "Kept." 才算成功
+
+cat > /etc/systemd/system/magpie2-console.service <<'UNIT'
+[Unit]
+Description=magpie-console (second instance)
+After=network-online.target magpie2.service
+Wants=network-online.target
+
+[Service]
+User=magpie2
+Group=magpie2
+WorkingDirectory=/var/lib/magpie2
+Environment=HOME=/var/lib/magpie2
+Environment=MAGPIE_URL=http://127.0.0.1:3525
+Environment=MAGPIE_CONSOLE_ADDR=127.0.0.1:7791
+ExecStart=/usr/local/bin/magpie-console serve
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable --now magpie2-console
+systemctl is-active magpie2-console
+journalctl -u magpie2-console -n 30 --no-pager
+```
+
+第一套 console 的单元里还有别的 `MAGPIE_CONSOLE_*`（`systemctl --user cat
+magpie-console` 可以看到）就照抄过来。`MAGPIE_CONSOLE_SECURE=1` 只在 nginx 是
+https 时设，http 下设了会登录不上。备份：
+`sudo -u magpie2 -H /usr/local/bin/magpie-console backup /var/lib/magpie2/backup-$(date +%F)`。
+
+### nginx
+
+复制第一套的配置，例如
+`cp /etc/nginx/conf.d/magpie-test.conf /etc/nginx/conf.d/magpie-test2.conf`，
+然后逐项改：
+
+| 项 | 改成 | 漏改的后果 |
+| --- | --- | --- |
+| `listen` | 一个新的对外端口 | 和第一套抢同一个端口 |
+| `proxy_pass` | magpie 页面 `http://127.0.0.1:3530`，console `http://127.0.0.1:7791` | 新端口打开的还是第一套 |
+| `upstream` 名（有的话） | 新名字，里面的 server 也改端口 | `nginx -t` 报 duplicate upstream |
+| `server_name`（用域名时） | 新域名 | 两个 server 块只有一个生效 |
+
+```sh
+grep -nE 'listen|server_name|proxy_pass|upstream|server 127' /etc/nginx/conf.d/magpie-test2.conf
+nginx -t && systemctl reload nginx
+```
+
+页面的端口也接网关的 `/v1/…`，一个 location 就同时服务页面和客户端；它要能转
+WebSocket（`Upgrade`/`Connection` 头）、不缓冲（`proxy_buffering off`），
+`proxy_read_timeout` 放长，第一套的配置有这些就照抄。经 nginx 进来的客户端
+需要第二套页面里启用的网关密钥（见 [reference.md](reference.md) 里反向代理一节），
+不要为省事设 `MAGPIE_TRUST_PROXY=1`。用了防火墙的，按第 5 节只给内网放行新端口。
