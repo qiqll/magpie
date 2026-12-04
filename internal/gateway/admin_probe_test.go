@@ -24,7 +24,7 @@ func TestAdminConflictsAreHeld(t *testing.T) {
 	}
 	add := func(secret, key string) (int, string) {
 		b, _ := json.Marshal(map[string]string{"provider": "plan", "key": key})
-		return do("POST", AdminPath+"/accounts/key", lanPeer, secret, string(b))
+		return do("POST", AreaAdminPath+"/accounts/key", lanPeer, secret, string(b))
 	}
 	for i := 1; i <= conflictMost; i++ {
 		if c, body := add(study, "sk-owners-probe-0001"); c != http.StatusConflict {
@@ -39,7 +39,7 @@ func TestAdminConflictsAreHeld(t *testing.T) {
 	if c, _ := add(study, "sk-not-in-magpie-0002"); c != http.StatusTooManyRequests {
 		t.Fatal("a new key while held:", c)
 	}
-	if c, _ := do("POST", AdminPath+"/signin/claude-token", lanPeer, study, `{"token":"x"}`); c != http.StatusTooManyRequests {
+	if c, _ := do("POST", AreaAdminPath+"/signin/claude-token", lanPeer, study, `{"token":"x"}`); c != http.StatusTooManyRequests {
 		t.Fatal("claude-token while held:", c)
 	}
 	if c, body := add(work, "sk-owners-probe-0001"); c != http.StatusConflict {
@@ -74,11 +74,11 @@ func TestConflictProbesWindow(t *testing.T) {
 
 	var s Server
 	ran := 0
-	h := s.probeHeld(func(w http.ResponseWriter, r *http.Request, c adminCall) {
+	h := s.probeHeld(func(w http.ResponseWriter, r *http.Request, c areaCall) {
 		ran++
 		adminError(w, http.StatusConflict, adminConflict, "in magpie already")
 	})
-	c := adminCall{area: area.Area{ID: "ar_c"}}
+	c := areaCall{area: area.Area{ID: "ar_c"}}
 	for range conflictMost {
 		h(httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), c)
 	}

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -17,8 +16,9 @@ import (
 
 	"github.com/tidwall/jsonc"
 	"github.com/yetone/magpie/internal/agent"
-	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/claudecode"
 	"github.com/yetone/magpie/internal/edit"
+	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/settings"
 )
@@ -37,12 +37,12 @@ import (
 // bili's local proxy, which forwards to the gateway (ANTHROPIC_BASE_URL
 // .../bili/<magpie's address>). Codex's lane is an MCP server only, ZCode's
 // routes only its own provider, Kimi Code's renames the default model in
-// config.toml at each start (bili-kimi), dsh's installs through dsh's
-// package manager, and Hermes' can't be tried without touching its
-// launcher: none of those is offered.
+// config.toml at each start (bili-kimi): none of those is offered.
 //
-// Zed has no plugin of bili's: its magpie provider goes through bili's
-// /bili/ prefix with bili start answering there (biliURLLanes, bili_url.go).
+// Zed has no plugin of bili's, and Hermes' and dsh's ride proxy settings of
+// the agent's process, which magpie's http://127.0.0.1 provider never takes:
+// their magpie provider goes through bili's /bili/ prefix with bili start answering there
+// (biliURLLanes, bili_url.go).
 //
 // bili's remove doesn't put a file back as it was: it leaves "packages": []
 // in Pi's settings.json and "extensions:" in omp's config.yml, and after
@@ -106,32 +106,19 @@ type BiliView struct {
 	ListErr string   `json:"listErr,omitempty"`
 	Restart []string `json:"restart,omitempty"`
 	Backup  string   `json:"backup,omitempty"`
+	// Saved is what bili says it saved (bili_saved.go), nil when no bili
+	// has answered here yet
+	Saved *BiliSaved `json:"saved,omitempty"`
 }
 
 var biliMu sync.Mutex
 
-// biliPath is bili's, "" when it isn't installed: on PATH, or where its
-// documented install (npm -g with ~/.local as the prefix) puts it, which
-// may not be on magpie's PATH yet.
-var biliPath = func() string {
-	name := "bili"
-	if runtime.GOOS == "windows" {
-		name = "bili.cmd"
-	}
-	if p, err := proc.Look(name); err == nil {
-		return p
-	}
-	dirs := []string{filepath.Join(home(), ".local", "bin")}
-	if runtime.GOOS == "windows" {
-		dirs = []string{filepath.Join(appdir.Getenv("APPDATA"), "npm")}
-	}
-	for _, d := range dirs {
-		if p := filepath.Join(d, name); exists(p) {
-			return p
-		}
-	}
-	return ""
-}
+// biliPath is bili's, "" when it isn't installed: on PATH, or in a folder
+// a user's tools are installed in (proc.FindTool: npm -g's, with ~/.local
+// as its prefix where the documented install puts it, bun's including a
+// BUN_INSTALL), which may not be on magpie's PATH yet. On Windows npm's
+// shim is bili.cmd and bun's is bili.exe.
+var biliPath = func() string { return proc.FindTool("bili") }
 
 // biliInstaller is billion-context's documented install: npm's global
 // install with ~/.local as the prefix, so it needs no administrator; on
@@ -147,15 +134,14 @@ var biliInstaller = func() []string {
 	return []string{npm, "install", "-g", biliPackage, "--prefix=" + filepath.Join(home(), ".local")}
 }
 
-// biliRun runs bili with nothing to answer it.
-var biliRun = func(bin string, timeout time.Duration, args ...string) (string, error) {
+// biliRun runs bili with nothing to answer it. tools are the programs it
+// runs by name (biliTool), whose folders go on its PATH.
+var biliRun = func(bin string, tools []string, timeout time.Duration, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := proc.CommandContext(ctx, bin, args...)
 	cmd.Stdin = nil
-	// a bili in ~/.local/bin is a node script: its folder goes first, and
-	// node is found where the user's shell finds it
-	cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.Env = append(os.Environ(), "PATH="+biliPATH(bin, tools, os.Getenv("PATH")))
 	out, err := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(out))
 	if err != nil {
@@ -168,6 +154,47 @@ var biliRun = func(bin string, timeout time.Duration, args ...string) (string, e
 		return text, fmt.Errorf("bili %s: %s", strings.Join(args, " "), lastLines(text, 4))
 	}
 	return text, nil
+}
+
+// biliPATH is the PATH bili runs with: a bili in ~/.local/bin is a node
+// script, so its folder goes first, and node is found where the user's
+// shell finds it; then the folder of each of tools that isn't on path.
+// bili's installer runs an agent's CLI by name (Claude Code's: `claude mcp
+// add bili`; OpenCode's: `opencode --version`, which picks the config key),
+// and magpie may have found that CLI where its own PATH doesn't reach:
+// in a folder only proc.FindTool looks in (an nvm Node other than the
+// default, pnpm's, mise's), or the Claude Code magpie downloaded. bili then failed with "spawnSync claude ENOENT" after it had
+// already written Claude Code's settings.json (fwxkogaia on X, 0.1.4179).
+func biliPATH(bin string, tools []string, path string) string {
+	have := filepath.SplitList(path)
+	dirs := []string{filepath.Dir(bin)}
+	for _, t := range tools {
+		if t == "" {
+			continue
+		}
+		d := filepath.Dir(t)
+		if !slices.Contains(have, d) && !slices.Contains(dirs, d) {
+			dirs = append(dirs, d)
+		}
+	}
+	if path != "" {
+		dirs = append(dirs, path)
+	}
+	return strings.Join(dirs, string(os.PathListSeparator))
+}
+
+// biliTool is the program of a's that bili's install and remove run by
+// name: the agent's own, or for Claude Code with none of the user's, the
+// one magpie runs (claudecode.Find: the one magpie downloaded); "" when
+// there is none.
+func biliTool(a *agent.Agent) string {
+	if p := a.BinPath(); p != "" {
+		return p
+	}
+	if a.ID == "claude" {
+		return claudecode.Find()
+	}
+	return ""
 }
 
 // biliAgents are the agents here bili's plugin can be given to. One in
@@ -188,7 +215,7 @@ func biliAgents(agents []*agent.Agent) []*agent.Agent {
 
 // biliStatusLine is a row of bili plugin list: the agent, then its
 // status, then the version and how it updates, apart by two spaces or more.
-var biliColumns = regexp.MustCompile(`\s{2,}`)
+var biliColumns = lazyre.New(`\s{2,}`)
 
 // parseBiliList is each agent's status as bili plugin list prints it.
 func parseBiliList(out string) map[string]string {
@@ -209,6 +236,22 @@ func biliOn(status string) bool {
 }
 
 // ReadBili says whether bili is installed and which agents have its plugin.
+// biliVersion is the version in `bili --version`'s output. Its output is
+// read with stderr, where bili writes warnings first (a config key it
+// doesn't know: "2026-11-09T23:44:06.211 [warn] [v=0.1.213] ..."), so
+// the version is the first word of the line that starts with one.
+func biliVersion(out string) string {
+	for _, l := range strings.Split(out, "\n") {
+		w, _, _ := strings.Cut(strings.TrimSpace(l), " ")
+		if biliVersionRe.MatchString(w) {
+			return w
+		}
+	}
+	return ""
+}
+
+var biliVersionRe = lazyre.New(`^v?\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]*)?$`)
+
 func ReadBili() *BiliView {
 	return readBili(detected())
 }
@@ -221,10 +264,11 @@ func readBili(agents []*agent.Agent) *BiliView {
 			v.Install = biliShown(c)
 		}
 	} else {
-		if out, err := biliRun(v.Path, 30*time.Second, "--version"); err == nil {
-			v.Version, _, _ = strings.Cut(strings.TrimSpace(out), " ")
+		if out, err := biliRun(v.Path, nil, 30*time.Second, "--version"); err == nil {
+			v.Version = biliVersion(out)
 		}
-		out, err := biliRun(v.Path, 30*time.Second, "plugin", "list")
+		v.Saved = readBiliSaved()
+		out, err := biliRun(v.Path, nil, 30*time.Second, "plugin", "list")
 		if st = parseBiliList(out); err != nil || len(st) == 0 {
 			v.ListErr = lastLines(out, 2)
 			if err != nil {
@@ -345,7 +389,7 @@ func SetBili(id string, on bool) (*BiliView, error) {
 			}
 			snap = append(snap, f)
 		}
-		out, err := biliRun(bin, 2*time.Minute, "plugin", "install", biliLane(id))
+		out, err := biliRun(bin, []string{biliTool(a)}, 2*time.Minute, "plugin", "install", biliLane(id))
 		if err != nil {
 			return nil, err
 		}
@@ -375,7 +419,7 @@ func SetBili(id string, on bool) (*BiliView, error) {
 	for _, p := range paths {
 		cur[p] = biliRead(p)
 	}
-	if _, err := biliRun(bin, 2*time.Minute, "plugin", "remove", biliLane(id)); err != nil {
+	if _, err := biliRun(bin, []string{biliTool(a)}, 2*time.Minute, "plugin", "remove", biliLane(id)); err != nil {
 		return nil, err
 	}
 	snap := state[id]
@@ -604,7 +648,7 @@ func keyPath(p []string) (string, bool) {
 
 // biliURL is the ANTHROPIC_BASE_URL bili's Claude Code plugin writes: its
 // proxy, then the URL it forwards to.
-var biliURL = regexp.MustCompile(`^https?://(?:127\.0\.0\.1|localhost|\[::1\]):\d+/bili/(https?://.+)$`)
+var biliURL = lazyre.New(`^https?://(?:127\.0\.0\.1|localhost|\[::1\]):\d+/bili/(https?://.+)$`)
 
 // biliMergeJSON is now with what the install changed (before → after) and
 // nothing changed since (cur still has it) put back as before, and what

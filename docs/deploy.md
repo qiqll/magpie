@@ -5,7 +5,7 @@
 
 magpie-console 是独立项目，源码在私有仓库
 <https://github.com/qiqll/magpie-console>（`main` 分支），有自己的二进制，
-只通过 HTTP 调用 magpie 的 `/v1/magpie/admin/*`。**magpie 没有启动
+只通过 HTTP 调用 magpie 的 `/v1/magpie/area-admin/*`（11-27 与上游同步前是 `/v1/magpie/admin/*`，那个路径现在是上游的管理 API；console 要随 magpie 一起更新到新路径）。**magpie 没有启动
 console 的参数**：`magpie daemon install --web` 只装 magpie 自己，console 要
 单独装成一个 systemd 用户服务。
 

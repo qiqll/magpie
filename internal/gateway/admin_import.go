@@ -64,7 +64,7 @@ var areaImports struct {
 
 // startImport takes area id's import slot for c, before its body is read,
 // or answers 429 too_many_imports; the func it gives lets it go.
-func startImport(w http.ResponseWriter, c adminCall) (func(), bool) {
+func startImport(w http.ResponseWriter, c areaCall) (func(), bool) {
 	id := c.area.ID
 	areaImports.Lock()
 	defer areaImports.Unlock()
@@ -140,7 +140,7 @@ const (
 	importRanOut        = "the import ran out of time: import the rest again"
 )
 
-func (s *Server) adminImport(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) adminImport(w http.ResponseWriter, r *http.Request, c areaCall) {
 	if s.heldAnswered(w, c, time.Now()) {
 		return
 	}
@@ -252,7 +252,7 @@ func (s *Server) adminImport(w http.ResponseWriter, r *http.Request, c adminCall
 // area has with those being read, so it is never taken past its 500.
 type areaImport struct {
 	s          *Server
-	c          adminCall
+	c          areaCall
 	agent, pid string
 	pick       *proxyPick
 	opened     time.Time

@@ -147,7 +147,7 @@ type pluginAsk func() error
 // holdPluginCalls holds c's area's plugin calls for the route it runs,
 // with the ask that spends each and the end that lets go of them, or
 // false with 429 answered.
-func (s *Server) holdPluginCalls(w http.ResponseWriter, c adminCall) (ask pluginAsk, end func(), ok bool) {
+func (s *Server) holdPluginCalls(w http.ResponseWriter, c areaCall) (ask pluginAsk, end func(), ok bool) {
 	ids := budgets(c)
 	if err := s.pluginCalls.hold(ids, time.Now()); err != nil {
 		callsAnswered(w, err)

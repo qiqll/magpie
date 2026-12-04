@@ -24,13 +24,14 @@ import (
 	"fmt"
 	"log"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/yetone/magpie/internal/lazyre"
 )
 
 // logSignIn logs a step of the sign-in st: result is started, done, failed
@@ -186,7 +187,7 @@ func (e heldErr) Unwrap() error { return e.error }
 
 // plainAddress is an address that can hold no secret: a scheme alone, or
 // one to this computer by its loopback name and port, nothing after it.
-var plainAddress = regexp.MustCompile(`(?i)\b(?:https?|socks5h?)://(?:(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?)?/?(?:[\s,;)]|$)`)
+var plainAddress = lazyre.New(`(?i)\b(?:https?|socks5h?)://(?:(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?)?/?(?:[\s,;)]|$)`)
 
 // SignInFailSaid is err as the page may say it (SignInSaid), secrets and
 // what the sign-in it ended was given left out; key and status as
@@ -221,7 +222,7 @@ func (st SignInState) Said() SignInState {
 // its user and password (socks5://u:p@host). A vendor's words that
 // only name a token ("invalid_grant: Token has been expired or revoked")
 // are kept.
-var logSecret = regexp.MustCompile(claudeSaidSecret.String() +
+var logSecret = lazyre.New(claudeSaidSecret.String() +
 	`|\beyJ[\w-]{8,}\.[\w-]{8,}` +
 	`|(?i:\b(bearer|basic)\s+[\w.~+/=-]{8,})` +
 	`|\b(sk|rk|pk)-[\w-]{8,}|\bgh[pousr]_\w{16,}|\bgithub_pat_\w{16,}` +
@@ -307,8 +308,8 @@ type refreshFailure struct {
 // isn't logged again.
 const refreshFailedQuiet = 5 * time.Minute
 
-// digits are the numbers in a failure's words.
-var digits = regexp.MustCompile(`[0-9]+`)
+// failureDigits are the numbers in a failure's words.
+var failureDigits = lazyre.New(`[0-9]+`)
 
 // rootErr is the error err wraps at its end.
 func rootErr(err error) error {
@@ -339,7 +340,7 @@ func logRefreshFailed(agent, user string, err error) {
 	// failure is the same status, error and logged words but for their
 	// numbers (a dial's port, a count, a time from one try to the next)
 	why, status, now := logReason(err.Error()), httpStatusOf(err), time.Now()
-	same := fmt.Sprintf("%d %T %s", status, rootErr(err), digits.ReplaceAllString(why, "#"))
+	same := fmt.Sprintf("%d %T %s", status, rootErr(err), failureDigits.ReplaceAllString(why, "#"))
 	if was, ok := refreshFailedSaid.Load(k); ok {
 		if f := was.(refreshFailure); f.why == same && now.Sub(f.at) < refreshFailedQuiet {
 			return

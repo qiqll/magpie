@@ -31,7 +31,7 @@ func TestToolLoopNoticeSaysNoMagpie(t *testing.T) {
 	t.Setenv("MAGPIE_ADDR", "")
 	_, secrets := newCaller(t, "Laptop")
 	h := New().Front()
-	body := toolTurns(provider.Anthropic, toolLoopRepeats, codexRead, false)
+	body := toolTurns(provider.Anthropic, toolLoopStops, codexRead, false)
 	for _, c := range brandCallers(secrets[0]) {
 		code, got := brandAsk(h, c, "POST", "/v1/messages", body)
 		if code != 200 || !strings.Contains(got, "times in a row and got the same result") {
@@ -176,7 +176,8 @@ func TestSealedNoteAndToolFailuresSayNoMagpie(t *testing.T) {
 		r := brandedAs(httptest.NewRequest("POST", "/v1/responses", nil), keep)
 		b, ok := withoutSealedMessages(r.Context(), body)
 		got := strings.ReplaceAll(string(b), "/root/magpie", "")
-		if !ok || !strings.Contains(string(b), "this message from /root/magpie was sealed") || saysMagpie(got) != keep {
+		// the note names neither magpie nor a vendor for any caller
+		if !ok || !strings.Contains(string(b), "This message from /root/magpie was sealed") || saysMagpie(got) {
 			t.Errorf("keep %v: %s", keep, b)
 		}
 	}
@@ -280,7 +281,7 @@ func TestMCPServersFailuresSayNoMagpie(t *testing.T) {
 	for _, keep := range []bool{true, false} {
 		r := brandedAs(httptest.NewRequest("POST", ToolsMCPPath, nil), keep)
 		res, _ := s.toolsMCPServe(r, call("x_y", `{}`), "", served)
-		if b, _ := json.Marshal(res); !strings.Contains(string(b), "Plugin tools plugin is off") || saysMagpie(string(b)) != keep {
+		if b, _ := json.Marshal(res); !strings.Contains(string(b), "Plugin tools built-in is off") || saysMagpie(string(b)) != keep {
 			t.Errorf("keep %v: Plugin tools off: %s", keep, b)
 		}
 	}

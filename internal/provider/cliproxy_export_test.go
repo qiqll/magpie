@@ -2,6 +2,7 @@ package provider
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -48,8 +49,6 @@ func TestCLIProxyAuthFile(t *testing.T) {
 			map[string]any{"type": "claude", "access_token": "sk-ant-oat01-a", "refresh_token": "sk-ant-ort01-r", "email": "user@example.com",
 				"account_uuid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "organization_uuid": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
 				"expired": exp.UTC().Format(time.RFC3339)}},
-		{"antigravity", "g@example.com", "antigravity-g@example.com.json",
-			map[string]any{"type": "antigravity", "access_token": "ya29.a", "refresh_token": "1//g", "email": "g@example.com", "project_id": "proj-g"}},
 	} {
 		name, data, err := CLIProxyAuthFile(c.agent, c.user)
 		if err != nil {
@@ -68,17 +67,9 @@ func TestCLIProxyAuthFile(t *testing.T) {
 			}
 		}
 		// read back by magpie's own import as the same sign-in
-		switch c.agent {
-		case "antigravity":
-			es, err := parseGoogleImport(c.agent, string(data))
-			if err != nil || len(es) != 1 || es[0].err != "" || es[0].refreshToken != c.want["refresh_token"] || es[0].project != "proj-g" || es[0].email != c.user {
-				t.Fatalf("%s read back: %+v %v", name, es, err)
-			}
-		default:
-			es, err := parseLoginImport(c.agent, string(data))
-			if err != nil || len(es) != 1 || es[0].err != "" || es[0].refreshToken != c.want["refresh_token"] {
-				t.Fatalf("%s read back: %+v %v", name, es, err)
-			}
+		es, err := parseLoginImport(c.agent, string(data))
+		if err != nil || len(es) != 1 || es[0].err != "" || es[0].refreshToken != c.want["refresh_token"] {
+			t.Fatalf("%s read back: %+v %v", name, es, err)
 		}
 	}
 
@@ -88,6 +79,13 @@ func TestCLIProxyAuthFile(t *testing.T) {
 	}
 	if _, _, err := CLIProxyAuthFile("copilot", "x"); err == nil {
 		t.Fatal("a Copilot account exported")
+	}
+	// Antigravity keeps its built-in here: its saved sign-in exports too
+	if _, _, err := CLIProxyAuthFile("antigravity", "nobody@example.com"); err == nil {
+		t.Fatal("an Antigravity account magpie doesn't have exported")
+	}
+	if !slices.Contains(CLIProxyAgents, "antigravity") {
+		t.Error("CLIProxyAgents left Antigravity out")
 	}
 	// one whose vendor refused its sign-in carries a dead token: refused
 	ls := readLogins()

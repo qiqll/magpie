@@ -19,12 +19,23 @@ import (
 // in readOnlyRoutes fails TestReadOnlyKeyEveryRoute, so a new one is
 // classified before it ships: the guard refuses it until then.
 var readOnlyRefused = []string{
+	// the Library's skills and prompts: a held key is a display, not a client
+	"GET /v1/magpie/library",
+	// the models this computer's agents are on: a client's picks to follow
+	"GET /v1/magpie/agent-models",
 	// model lists and their Ollama spellings: what the key could use
 	"GET /v1/models", "GET /models", "GET /v1/models/{id...}", "GET /muse-code/models",
 	"GET /api/hello", "GET /api/version", "GET /api/tags",
 	"POST /api/show", "POST /api/chat", "POST /api/generate",
 	// writes, another key's routes, the whole trace, debugging
 	"POST /v1/magpie/usage/requests", "POST " + provider.RemoteRefreshPath,
+	// the chat page's models, its chat, files and speech
+	"GET " + ChatPagePath + "/models",
+	"POST " + ChatPagePath + "/anthropic/v1/messages",
+	"POST " + ChatPagePath + "/anthropic/v1/files",
+	"DELETE " + ChatPagePath + "/anthropic/v1/files/{id}",
+	"POST " + ChatPagePath + "/v1/tools/asr",
+	"POST " + ChatPagePath + "/v1/tools/tts",
 	// a Codex reset, which can't be undone (#3850)
 	"POST " + provider.RemoteCodexResetPath,
 	// an update another magpie asks for
@@ -32,11 +43,12 @@ var readOnlyRefused = []string{
 	"GET /v1/magpie/route", "GET /v1/magpie/trace",
 	"GET " + ClaudeRunsPath, "GET " + RestsPath, "GET " + HeapPath, "GET " + CPUPath, "GET " + GoroutinesPath,
 	"POST " + RestartPath,
-	"POST " + KeysPath, "GET " + KeysPath, "DELETE " + KeysPath + "/{id}", "POST " + OIDCKeysPath,
+	AdminPath, "POST " + KeysPath, "GET " + KeysPath, "DELETE " + KeysPath + "/{id}", "POST " + OIDCKeysPath,
 	"GET /v1/magpie/omarchy", "OPTIONS /v1/magpie/omarchy",
 	// models, a WebSocket's upgrade and count_tokens among them
 	"POST /v1/chat/completions", "POST /chat/completions",
 	"POST /v1/responses", "POST /responses", "GET /v1/responses", "GET /responses",
+	"POST /v1/responses/compact", "POST /responses/compact",
 	"POST /v1/messages", "POST /messages", "POST /v1/systemone",
 	"POST /v1" + AlphaSearchPath, "POST " + AlphaSearchPath, "POST /v1/messages/count_tokens",
 	"POST /v1/images/generations", "POST /images/generations", "POST /v1/images/edits", "POST /images/edits",
@@ -45,6 +57,7 @@ var readOnlyRefused = []string{
 	"POST /v1/audio/transcriptions", "POST /audio/transcriptions",
 	"POST /v1/audio/translations", "POST /audio/translations",
 	"POST /v1/audio/speech", "POST /audio/speech",
+	"GET /v1/realtime", "GET /realtime",
 	"POST /v1/videos", "POST /videos", "GET /v1/videos/{id}", "GET /videos/{id}",
 	"GET /v1/videos/{id}/content", "GET /videos/{id}/content",
 	"POST " + NativePath + "{provider}/{path...}", "GET " + NativePath + "{provider}/{path...}", "DELETE " + NativePath + "{provider}/{path...}",
@@ -52,32 +65,34 @@ var readOnlyRefused = []string{
 	// MCP servers, plugins' and Codex's backends, Gemini, everything else
 	"POST " + claudeMCPPath + "{token}", "/mcp/{name}", "/mcp/run/{name}",
 	SearchMCPPath, VisionMCPPath, ImageMCPPath, ImageMCPFiles + "{name}",
-	BrowserMCPPath, MemoryMCPPath, "GET " + BrowserExtensionPath, "GET " + BrowserStatusPath, ToolsMCPPath, ToolsMCPOne + "{plugin}",
+	BrowserMCPPath, MemoryMCPPath, SessionsMCPPath, ArtifactsMCPPath, "GET " + ArtifactPagePath + "{ref}", "GET " + ArtifactPagePath + "{ref}/{path...}",
+	"POST " + ArtifactPagePath + "{ref}/_api/db", "GET " + ArtifactPagePath + "{ref}/_api/events",
+	"POST " + ArtifactPagePath + "{ref}/_api/publish", "POST " + ArtifactPagePath + "{ref}/_api/meta", "POST " + ArtifactPagePath + "{ref}/_api/upload", "POST " + ArtifactPagePath + "{ref}/_api/assets", "POST " + ArtifactPagePath + "{ref}/_api/sample", "GET " + ArtifactPagePath + "{ref}/_api/live", "POST " + ArtifactPagePath + "{ref}/_api/files", "POST " + ArtifactPagePath + "{ref}/_api/mcp", "POST " + ArtifactPagePath + "{ref}/_api/dictation", "POST " + ArtifactPagePath + "{ref}/_api/tts", "GET " + ArtifactPagePath + "{ref}/_api/shell", "POST " + ArtifactPagePath + "{ref}/_api/comments", "GET " + artifactBlobPath + "{id}", "GET " + BrowserExtensionPath, "GET " + BrowserStatusPath, ToolsMCPPath, ToolsMCPOne + "{plugin}",
 	HubMCPPath + "{agent}", HubMCPAll, CodexPath + "/", "GET " + CodexCatalogPath,
 	"GET /v1beta/models", "POST /v1beta/models/{call...}", "/",
 	// an area admin's and the console's (admin.go), which only an admin key reaches
-	"GET " + AdminPath + "/me", "GET " + AdminPath + "/options", "GET " + AdminPath + "/accounts",
-	"POST " + AdminPath + "/accounts/key", "POST " + AdminPath + "/accounts/remove", "GET " + AdminPath + "/usage",
-	"POST " + AdminPath + "/signin", "GET " + AdminPath + "/signin/{id}", "POST " + AdminPath + "/signin/{id}/callback",
-	"POST " + AdminPath + "/signin/{id}/cancel", "POST " + AdminPath + "/signin/claude-token",
-	"POST " + AdminPath + "/signin/plugin", "POST " + AdminPath + "/signin/plugin/prompt",
-	"GET " + AdminPath + "/catalog", "GET " + AdminPath + "/areas", "POST " + AdminPath + "/areas",
-	"GET " + AdminPath + "/areas/{id}", "GET " + AdminPath + "/areas/{id}/accounts", "GET " + AdminPath + "/areas/{id}/usage",
-	"GET " + AdminPath + "/usage/requests", "GET " + AdminPath + "/areas/{id}/usage/requests",
-	"GET " + AdminPath + "/usage/stats", "GET " + AdminPath + "/areas/{id}/usage/stats",
-	"POST " + AdminPath + "/areas/{id}/update", "POST " + AdminPath + "/areas/{id}/rotate-key", "POST " + AdminPath + "/areas/{id}/delete",
-	"GET " + AdminPath + "/ips", "POST " + AdminPath + "/ips", "POST " + AdminPath + "/ips/update", "POST " + AdminPath + "/ips/delete",
-	"POST " + AdminPath + "/ips/check", "POST " + AdminPath + "/accounts/proxy", "GET " + AdminPath + "/areas/{id}/ips",
-	"POST " + AdminPath + "/accounts/keys", "POST " + AdminPath + "/ips/probe", "POST " + AdminPath + "/ips/batch",
-	"POST " + AdminPath + "/ips/reread", "POST " + AdminPath + "/accounts/import",
+	"GET " + AreaAdminPath + "/me", "GET " + AreaAdminPath + "/options", "GET " + AreaAdminPath + "/accounts",
+	"POST " + AreaAdminPath + "/accounts/key", "POST " + AreaAdminPath + "/accounts/remove", "GET " + AreaAdminPath + "/usage",
+	"POST " + AreaAdminPath + "/signin", "GET " + AreaAdminPath + "/signin/{id}", "POST " + AreaAdminPath + "/signin/{id}/callback",
+	"POST " + AreaAdminPath + "/signin/{id}/cancel", "POST " + AreaAdminPath + "/signin/claude-token",
+	"POST " + AreaAdminPath + "/signin/plugin", "POST " + AreaAdminPath + "/signin/plugin/prompt",
+	"GET " + AreaAdminPath + "/catalog", "GET " + AreaAdminPath + "/areas", "POST " + AreaAdminPath + "/areas",
+	"GET " + AreaAdminPath + "/areas/{id}", "GET " + AreaAdminPath + "/areas/{id}/accounts", "GET " + AreaAdminPath + "/areas/{id}/usage",
+	"GET " + AreaAdminPath + "/usage/requests", "GET " + AreaAdminPath + "/areas/{id}/usage/requests",
+	"GET " + AreaAdminPath + "/usage/stats", "GET " + AreaAdminPath + "/areas/{id}/usage/stats",
+	"POST " + AreaAdminPath + "/areas/{id}/update", "POST " + AreaAdminPath + "/areas/{id}/rotate-key", "POST " + AreaAdminPath + "/areas/{id}/delete",
+	"GET " + AreaAdminPath + "/ips", "POST " + AreaAdminPath + "/ips", "POST " + AreaAdminPath + "/ips/update", "POST " + AreaAdminPath + "/ips/delete",
+	"POST " + AreaAdminPath + "/ips/check", "POST " + AreaAdminPath + "/accounts/proxy", "GET " + AreaAdminPath + "/areas/{id}/ips",
+	"POST " + AreaAdminPath + "/accounts/keys", "POST " + AreaAdminPath + "/ips/probe", "POST " + AreaAdminPath + "/ips/batch",
+	"POST " + AreaAdminPath + "/ips/reread", "POST " + AreaAdminPath + "/accounts/import",
 	// the console's for an area (forArea, T-215)
-	"POST " + AdminPath + "/areas/{id}/accounts/key", "POST " + AdminPath + "/areas/{id}/accounts/keys", "POST " + AdminPath + "/areas/{id}/accounts/remove",
-	"POST " + AdminPath + "/areas/{id}/accounts/import", "POST " + AdminPath + "/areas/{id}/accounts/proxy", "POST " + AdminPath + "/areas/{id}/signin",
-	"POST " + AdminPath + "/areas/{id}/signin/plugin", "POST " + AdminPath + "/areas/{id}/signin/plugin/prompt", "POST " + AdminPath + "/areas/{id}/signin/claude-token",
-	"POST " + AdminPath + "/areas/{id}/signin/{sid}/callback", "POST " + AdminPath + "/areas/{id}/signin/{sid}/cancel", "POST " + AdminPath + "/areas/{id}/ips",
-	"POST " + AdminPath + "/areas/{id}/ips/update", "POST " + AdminPath + "/areas/{id}/ips/delete", "POST " + AdminPath + "/areas/{id}/ips/check",
-	"POST " + AdminPath + "/areas/{id}/ips/probe", "POST " + AdminPath + "/areas/{id}/ips/batch", "POST " + AdminPath + "/areas/{id}/ips/reread",
-	"GET " + AdminPath + "/areas/{id}/signin/{sid}", "GET " + AdminPath + "/areas/{id}/options",
+	"POST " + AreaAdminPath + "/areas/{id}/accounts/key", "POST " + AreaAdminPath + "/areas/{id}/accounts/keys", "POST " + AreaAdminPath + "/areas/{id}/accounts/remove",
+	"POST " + AreaAdminPath + "/areas/{id}/accounts/import", "POST " + AreaAdminPath + "/areas/{id}/accounts/proxy", "POST " + AreaAdminPath + "/areas/{id}/signin",
+	"POST " + AreaAdminPath + "/areas/{id}/signin/plugin", "POST " + AreaAdminPath + "/areas/{id}/signin/plugin/prompt", "POST " + AreaAdminPath + "/areas/{id}/signin/claude-token",
+	"POST " + AreaAdminPath + "/areas/{id}/signin/{sid}/callback", "POST " + AreaAdminPath + "/areas/{id}/signin/{sid}/cancel", "POST " + AreaAdminPath + "/areas/{id}/ips",
+	"POST " + AreaAdminPath + "/areas/{id}/ips/update", "POST " + AreaAdminPath + "/areas/{id}/ips/delete", "POST " + AreaAdminPath + "/areas/{id}/ips/check",
+	"POST " + AreaAdminPath + "/areas/{id}/ips/probe", "POST " + AreaAdminPath + "/areas/{id}/ips/batch", "POST " + AreaAdminPath + "/areas/{id}/ips/reread",
+	"GET " + AreaAdminPath + "/areas/{id}/signin/{sid}", "GET " + AreaAdminPath + "/areas/{id}/options",
 }
 
 var wildcard = regexp.MustCompile(`\{[a-z]+(\.\.\.)?\}`)

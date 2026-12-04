@@ -15,7 +15,9 @@ package provider
 // swapVersion, encrypted, accounts: [{email, uuid, organizationUuid,
 // organizationName, credentials: {claudeAiOauth: {…}}, config:
 // {oauthAccount: {…}}, alias, kind}]} (see cswapEntry). A bare refresh token
-// a line is taken too. They all sign in with the agents' own OAuth clients, the ones
+// a line is taken too, and for Claude a setup-token a line (what `claude
+// setup-token` prints, sk-ant-oat…): that one is added as the setup-token
+// path adds it (AddClaudeSetupToken), never taken for a refresh token. They all sign in with the agents' own OAuth clients, the ones
 // magpie uses.
 //
 // A ChatGPT one is checked the way a sign-in is finished: its refresh token
@@ -65,6 +67,28 @@ type loginImport struct {
 	// milliseconds, 0 when it doesn't say: a refresh gives a later one,
 	// so it tells which of two sign-ins of one account is the newer
 	expiresAt int64
+	// setupToken: a Claude setup-token pasted on a line of its own
+	// (claude_setup_token.go), added as one, never as a sign-in
+	setupToken string
+}
+
+// bareImport is one token a line (or a JSON string) holds: a refresh
+// token, or for Claude a setup-token. A setup-token is told by its own
+// prefix, so it is never sent anywhere as a refresh token, nor an API key.
+func bareImport(agent, line string) loginImport {
+	tok := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "export "))
+	tok = strings.Trim(strings.TrimPrefix(tok, "CLAUDE_CODE_OAUTH_TOKEN="), `"'`)
+	switch {
+	case strings.HasPrefix(tok, "sk-ant-oat") && agent != "claude":
+		return loginImport{err: "a Claude setup-token, not a ChatGPT sign-in"}
+	case strings.HasPrefix(tok, "sk-ant-oat"), strings.HasPrefix(tok, "sk-ant-api") && agent == "claude":
+		t, err := checkClaudeSetupToken(tok)
+		if err != nil {
+			return loginImport{err: err.Error()}
+		}
+		return loginImport{setupToken: t}
+	}
+	return loginImport{refreshToken: strings.TrimSpace(line)}
 }
 
 // jsonMillis is the number under key, 0 when there is none.
@@ -133,7 +157,7 @@ func parseLoginImport(agent, data string) ([]loginImport, error) {
 				}
 				out = append(out, loginEntry(agent, x))
 			case string:
-				out = append(out, loginImport{refreshToken: strings.TrimSpace(x)})
+				out = append(out, bareImport(agent, x))
 			default:
 				out = append(out, loginImport{err: "not an account"})
 			}
@@ -143,6 +167,10 @@ func parseLoginImport(agent, data string) ([]loginImport, error) {
 		for _, line := range strings.Split(s, "\n") {
 			line = strings.TrimSpace(line)
 			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			if e := bareImport(agent, line); e.refreshToken == "" {
+				out = append(out, e) // a setup-token, or why it isn't one
 				continue
 			}
 			// an address (a sign-in's callback among them) is never sent to
@@ -178,6 +206,7 @@ func loginEntry(agent string, x map[string]any) loginImport {
 	e.refreshToken = jsonStr(src, "refresh_token", "refreshToken")
 	e.accountID = jsonStr(src, "account_id", "accountId")
 	e.scopes = importScopes(src["scopes"])
+	e.claudeAccount, e.claudeOrg = jsonStr(x, "account_uuid"), jsonStr(x, "org_uuid")
 	if agent == "claude" {
 		e.expiresAt = jsonMillis(src, "expiresAt")
 	}
@@ -425,6 +454,9 @@ func ImportLoginsWith(ctx context.Context, agent string, files []string, accessO
 		if t := loginAccessToken(l); t != "" {
 			haveAccess[t] = l.User
 		}
+		if t := claudeSetupToken(l.Auth); t != "" && agent == "claude" {
+			have["setup:"+t] = l.User
+		}
 	}
 	loginsMu.Unlock()
 
@@ -463,6 +495,15 @@ func ImportLoginsWith(ctx context.Context, agent string, files []string, accessO
 		case accessOnly && seen[key]:
 			r = ImportedAccount{User: name, Status: "failed", Error: "in the files twice"}
 		case accessOnly:
+		case e.setupToken != "" && have["setup:"+e.setupToken] != "":
+			out[i] = ImportedAccount{User: have["setup:"+e.setupToken], Status: "exists"}
+			continue
+		case e.setupToken != "":
+			key = "setup:" + e.setupToken
+			if seen[key] {
+				out[i] = ImportedAccount{User: claudeTokenName(e.setupToken), Status: "failed", Error: "in the files twice"}
+				continue
+			}
 		case e.refreshToken == "":
 			r = ImportedAccount{User: name, Status: "failed", Error: "no refresh_token in it"}
 		case have[e.refreshToken] != "":
@@ -504,6 +545,16 @@ func ImportLoginsWith(ctx context.Context, agent string, files []string, accessO
 			defer cancel()
 			if accessOnly {
 				out[i] = end(importAccessOnly(c, e, name, kept, o))
+				return
+			}
+			if e.setupToken != "" {
+				if o.NewOnly {
+					// a setup-token names no account Anthropic says, so an
+					// area's import can't claim it as new
+					out[i] = end(ImportedAccount{User: claudeTokenName(e.setupToken), Status: "failed", Error: claudeSetupTokenNoArea})
+					return
+				}
+				out[i] = end(importSetupToken(e.setupToken))
 				return
 			}
 			out[i] = end(importLogin(c, agent, e, name, kept, o))
@@ -578,7 +629,7 @@ func codexFileWho(e loginImport) codexFileAccount {
 		email = claimString(at, "https://api.openai.com/profile", "email")
 		ws = claimString(at, "https://api.openai.com/auth", "chatgpt_account_id")
 	}
-	return codexFileAccount{strings.TrimSpace(email), nonEmpty(ws, e.accountID)}
+	return codexFileAccount{strings.TrimSpace(email), nonEmptyOf(ws, e.accountID)}
 }
 
 // codexKeptWho is whose a kept ChatGPT sign-in is, read as codexFileWho
@@ -592,10 +643,10 @@ func codexKeptWho(l savedLogin) codexFileAccount {
 	if email == "" {
 		email, _, _ = strings.Cut(l.User, " · ")
 	}
-	return codexFileAccount{strings.TrimSpace(email), nonEmpty(claimString(id, "https://api.openai.com/auth", "chatgpt_account_id"), a.Tokens.AccountID)}
+	return codexFileAccount{strings.TrimSpace(email), nonEmptyOf(claimString(id, "https://api.openai.com/auth", "chatgpt_account_id"), a.Tokens.AccountID)}
 }
 
-func nonEmpty(xs ...string) []string {
+func nonEmptyOf(xs ...string) []string {
 	var out []string
 	for _, x := range xs {
 		if x != "" {
@@ -688,6 +739,22 @@ func importAccessOnly(ctx context.Context, e loginImport, name string, kept []sa
 	}
 	return ImportedAccount{User: l.User, Status: status, Plan: l.Plan}
 }
+
+// importSetupToken adds a pasted Claude setup-token as the setup-token
+// path does: kept for Claude Code's CLAUDE_CODE_OAUTH_TOKEN, nothing asked
+// of Anthropic. Its name is the token's short hash; the token is never
+// said back.
+func importSetupToken(token string) ImportedAccount {
+	user, err := AddClaudeSetupToken(token)
+	if err != nil {
+		return ImportedAccount{User: claudeTokenName(token), Status: "failed", Error: err.Error()}
+	}
+	return ImportedAccount{User: user, Status: "added"}
+}
+
+// claudeSetupTokenNoArea is why a setup-token in an area's import isn't
+// taken: it is kept by its hash alone, no account Anthropic names.
+const claudeSetupTokenNoArea = "a setup-token can't be imported to an area: sign in to the account instead"
 
 // claudeImportOlder is why a Claude sign-in in a file wasn't taken.
 const claudeImportOlder = "magpie has a newer sign-in for this account (Claude Code's own, when it is signed in to it): kept, not replaced by this file's"

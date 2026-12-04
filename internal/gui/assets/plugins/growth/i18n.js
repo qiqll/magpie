@@ -106,6 +106,9 @@ magpie.strings({
     "Free +1 under this share a day of the week, for {provider}": "{provider} 日均用量低于此比例时 free +1",
     "Free +1 is under 1% to {n}% a day, or empty for off": "free +1 的日均比例为 1% 到 {n}%，留空为关闭",
     "A provider with shares of its own": "单独设置共用人数的供应商",
+    "Ramping up {n}%": "暖号中 {n}%",
+    "Ramping up 5h {five}% · week {week}%": "暖号中 5 小时 {five}% · 每周 {week}%",
+    "Ramping up: {policy} holds this account at {five}% of its 5 hours and {week}% of its week for now, and more as its days go by. A cap set here holds in its place. Click to change": "暖号中：{policy} 目前把这个账号限在 5 小时窗口的 {five}%、每周窗口的 {week}%，随天数推移逐步放开。在这里设的上限会取而代之。点击修改",
   },
   "zh-TW": {
     "{name} is the default: a subscription that picked no policy follows it": "預設策略是「{name}」：沒選策略的訂閱都跟隨它",
@@ -212,6 +215,9 @@ magpie.strings({
     "Free +1 under this share a day of the week, for {provider}": "{provider} 日均用量低於此比例時 free +1",
     "Free +1 is under 1% to {n}% a day, or empty for off": "free +1 的日均比例為 1% 到 {n}%，留空為關閉",
     "A provider with shares of its own": "單獨設定共用人數的供應商",
+    "Ramping up {n}%": "暖號中 {n}%",
+    "Ramping up 5h {five}% · week {week}%": "暖號中 5 小時 {five}% · 每週 {week}%",
+    "Ramping up: {policy} holds this account at {five}% of its 5 hours and {week}% of its week for now, and more as its days go by. A cap set here holds in its place. Click to change": "暖號中：{policy} 目前把這個帳號限在 5 小時時段的 {five}%、每週時段的 {week}%，隨天數推移逐步放開。在這裡設的上限會取而代之。點選修改",
   },
   ja: {
     "{name} is the default: a subscription that picked no policy follows it": "既定は「{name}」：ポリシーを選んでいないサブスクリプションはこれに従います",
@@ -318,6 +324,9 @@ magpie.strings({
     "Free +1 under this share a day of the week, for {provider}": "{provider} の 1 日平均がこの割合未満なら free +1",
     "Free +1 is under 1% to {n}% a day, or empty for off": "free +1 の基準は 1 日 1% から {n}%、空欄でオフ",
     "A provider with shares of its own": "独自の共有人数を持つプロバイダー",
+    "Ramping up {n}%": "慣らし中 {n}%",
+    "Ramping up 5h {five}% · week {week}%": "慣らし中 5時間 {five}% · 週 {week}%",
+    "Ramping up: {policy} holds this account at {five}% of its 5 hours and {week}% of its week for now, and more as its days go by. A cap set here holds in its place. Click to change": "慣らし中：{policy} がこのアカウントを今は 5 時間の {five}%、週の {week}% までに抑えており、日が進むにつれて広げます。ここで設定した上限はその代わりに適用されます。クリックして変更",
   },
   de: {
     "{name} is the default: a subscription that picked no policy follows it": "{name} ist der Standard: ein Abo ohne gewählte Regel folgt ihm",
@@ -424,5 +433,8 @@ magpie.strings({
     "Free +1 under this share a day of the week, for {provider}": "Free +1 unter diesem Tagesanteil der Woche, für {provider}",
     "Free +1 is under 1% to {n}% a day, or empty for off": "Free +1 gilt unter 1 % bis {n} % pro Tag, oder leer für aus",
     "A provider with shares of its own": "Ein Anbieter mit eigenen Anteilen",
+    "Ramping up {n}%": "Einlaufphase {n} %",
+    "Ramping up 5h {five}% · week {week}%": "Einlaufphase 5 Std. {five} % · Woche {week} %",
+    "Ramping up: {policy} holds this account at {five}% of its 5 hours and {week}% of its week for now, and more as its days go by. A cap set here holds in its place. Click to change": "Einlaufphase: {policy} hält dieses Konto vorerst bei {five} % seiner 5 Stunden und {week} % seiner Woche, mit jedem Tag mehr. Ein hier gesetztes Limit gilt stattdessen. Klicken, um es zu ändern",
   },
 });

@@ -23,7 +23,7 @@ import (
 // with, its key then rotated by a way that cancels nothing (the CLI's
 // gateway-key rotate), as an import or a batch of keys under way meets
 // it (T-260); and the new secret.
-func staleAreaCall(t *testing.T, id, key string) (adminCall, string) {
+func staleAreaCall(t *testing.T, id, key string) (areaCall, string) {
 	t.Helper()
 	before, ok := access.Authenticate(key)
 	if !ok {
@@ -33,7 +33,7 @@ func staleAreaCall(t *testing.T, id, key string) (adminCall, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return adminCall{who: before, area: a}, rotateKeyOf(t, id)
+	return areaCall{who: before, area: a}, rotateKeyOf(t, id)
 }
 
 // rotateKeyOf rotates area id's admin key as access.Update does it, and
@@ -61,10 +61,10 @@ func TestAdminKeysAfterKeyChangedAddNothing(t *testing.T) {
 	id, key := makeArea(t, do, console, "A", "plan")
 	c, secret := staleAreaCall(t, id, key)
 	s := New()
-	batch := func(c adminCall, keys ...string) keysOut {
+	batch := func(c areaCall, keys ...string) keysOut {
 		t.Helper()
 		w := httptest.NewRecorder()
-		r := httptest.NewRequest("POST", AdminPath+"/accounts/keys", strings.NewReader(addKeyBody(map[string]any{"provider": "plan", "keys": keys})))
+		r := httptest.NewRequest("POST", AreaAdminPath+"/accounts/keys", strings.NewReader(addKeyBody(map[string]any{"provider": "plan", "keys": keys})))
 		s.adminAddKeys(w, r, c)
 		var out keysOut
 		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusOK {
@@ -99,10 +99,10 @@ func TestAdminKeysAfterKeyChangedAddNothing(t *testing.T) {
 	if _, err := area.Update(id, area.Spec{Off: &off}); err != nil {
 		t.Fatal(err)
 	}
-	if out := batch(adminCall{who: now, area: a}, "sk-off-00000000001"); out.Added != 0 || out.Results[0].Message != errAreaOff.Error() {
+	if out := batch(areaCall{who: now, area: a}, "sk-off-00000000001"); out.Added != 0 || out.Results[0].Message != errAreaOff.Error() {
 		t.Fatalf("with the area off: %+v", out)
 	}
-	if out := batch(adminCall{area: a, console: true}, "sk-console-0000001"); out.Added != 1 {
+	if out := batch(areaCall{area: a, console: true}, "sk-console-0000001"); out.Added != 1 {
 		t.Fatalf("the console's: %+v", out)
 	}
 }
@@ -152,10 +152,10 @@ func TestAdminImportAfterKeyChangedClaimsNothing(t *testing.T) {
 	askedNow := func() int { mu.Lock(); defer mu.Unlock(); return asked }
 	logins := filepath.Join(filepath.Dir(provider.Path()), "logins.json")
 	s := New()
-	imp := func(c adminCall, files ...string) importResult {
+	imp := func(c areaCall, files ...string) importResult {
 		t.Helper()
 		w := httptest.NewRecorder()
-		r := httptest.NewRequest("POST", AdminPath+"/accounts/import", strings.NewReader(`{"agent":"claude","files":[`+strings.Join(jsonEach(files...), ",")+`]}`))
+		r := httptest.NewRequest("POST", AreaAdminPath+"/accounts/import", strings.NewReader(`{"agent":"claude","files":[`+strings.Join(jsonEach(files...), ",")+`]}`))
 		s.adminImport(w, r, c)
 		var out importResult
 		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusOK {
@@ -163,7 +163,7 @@ func TestAdminImportAfterKeyChangedClaimsNothing(t *testing.T) {
 		}
 		return out
 	}
-	callOf := func(id, secret string) adminCall {
+	callOf := func(id, secret string) areaCall {
 		t.Helper()
 		who, ok := access.Authenticate(secret)
 		if !ok {
@@ -173,9 +173,9 @@ func TestAdminImportAfterKeyChangedClaimsNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return adminCall{who: who, area: a}
+		return areaCall{who: who, area: a}
 	}
-	failsLeft := func(c adminCall) int {
+	failsLeft := func(c areaCall) int {
 		left, _ := s.importFailsLeft(c, time.Now())
 		return left
 	}

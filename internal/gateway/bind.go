@@ -261,7 +261,7 @@ func (s *Server) usersOwn(ctx context.Context, p provider.Provider, model string
 func askedUserTier(ctx context.Context, f askedFor) (http.Header, Tier, error) {
 	h := http.Header{}
 	askAsUser(ctx, h)
-	tier, bad, err := tierOf(h)
+	tier, bad, err := userTierOf(h)
 	if bad != "" {
 		return h, tier, errors.New(bad)
 	}
@@ -280,7 +280,7 @@ func askedUserTier(ctx context.Context, f askedFor) (http.Header, Tier, error) {
 // refusal is theirs: a 503 while user-accounts.json can't be read, else
 // a 429 that names no sign-in when none is left.
 func ownOf(keyID, user string, tier Tier, named bool, p provider.Provider, pool []candidate, poolPl planned) ([]candidate, planned, *UserBound, userRefusal) {
-	cands, pl, ub, refused := bindUser(keyID, user, tier, named, p, pool, poolPl)
+	cands, pl, ub, refused := bindUser(keyID, user, tier, named, p, pool, poolPl, "")
 	if refused.status != 0 {
 		return nil, pl, ub, refused
 	}
@@ -351,7 +351,7 @@ func (s *Server) usersOn(r *http.Request, p provider.Provider, cs []candidate, p
 	if user == "" {
 		return nil, pl, nil, &userRefusedError{refused: userRefusal{status: http.StatusBadRequest, msg: noUserSaid()}, pid: p.ID}
 	}
-	tier, bad, err := tierOf(r.Header)
+	tier, bad, err := userTierOf(r.Header)
 	if bad != "" {
 		return nil, pl, nil, &userRefusedError{u: &UserBound{User: user}, refused: userRefusal{status: http.StatusBadRequest, msg: bad}, pid: p.ID}
 	}
@@ -524,7 +524,7 @@ func (s *Server) userMissing(r *http.Request) string {
 	}
 	user, bad := userOf(r.Header)
 	if user != "" {
-		_, bad, _ := tierOf(r.Header)
+		_, bad, _ := userTierOf(r.Header)
 		return bad
 	}
 	if bad == "" {

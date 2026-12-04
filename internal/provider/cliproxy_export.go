@@ -142,30 +142,6 @@ func cliproxyClaude(user string) (string, map[string]any, error) {
 	return name + email + ".json", v, nil
 }
 
-func cliproxyAntigravity(user string) (string, map[string]any, error) {
-	for _, g := range googleLogins("antigravity") {
-		if !strings.EqualFold(g.User, user) {
-			continue
-		}
-		a := g.acct.auth
-		if a.RefreshToken == "" {
-			break
-		}
-		v := map[string]any{"type": "antigravity", "access_token": a.AccessToken, "refresh_token": a.RefreshToken,
-			"email": g.User, "expired": "", "expires_in": 0, "timestamp": time.Now().UnixMilli()}
-		if a.Expiry > 0 {
-			exp := time.UnixMilli(a.Expiry)
-			v["expired"] = exp.UTC().Format(time.RFC3339)
-			v["expires_in"] = max(0, int64(time.Until(exp).Seconds()))
-		}
-		if a.Project != "" {
-			v["project_id"] = a.Project
-		}
-		return "antigravity-" + g.User + ".json", v, nil
-	}
-	return "", nil, fmt.Errorf("no Antigravity account %q with a sign-in to export", user)
-}
-
 // jwtExpiry is when a JWT runs out, as RFC 3339; "" when it doesn't say.
 func jwtExpiry(tok string) string {
 	if exp, _ := jwtClaims(tok)["exp"].(float64); exp > 0 {
@@ -197,4 +173,28 @@ func cliproxyFileName(name string) string {
 		}
 		return r
 	}, name)
+}
+
+func cliproxyAntigravity(user string) (string, map[string]any, error) {
+	for _, g := range googleLogins("antigravity") {
+		if !strings.EqualFold(g.User, user) {
+			continue
+		}
+		a := g.acct.auth
+		if a.RefreshToken == "" {
+			break
+		}
+		v := map[string]any{"type": "antigravity", "access_token": a.AccessToken, "refresh_token": a.RefreshToken,
+			"email": g.User, "expired": "", "expires_in": 0, "timestamp": time.Now().UnixMilli()}
+		if a.Expiry > 0 {
+			exp := time.UnixMilli(a.Expiry)
+			v["expired"] = exp.UTC().Format(time.RFC3339)
+			v["expires_in"] = max(0, int64(time.Until(exp).Seconds()))
+		}
+		if a.Project != "" {
+			v["project_id"] = a.Project
+		}
+		return "antigravity-" + g.User + ".json", v, nil
+	}
+	return "", nil, fmt.Errorf("no Antigravity account %q with a sign-in to export", user)
 }

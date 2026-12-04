@@ -126,7 +126,7 @@ type areaSignIn struct {
 // ownSignIn: c started the sign-in id, its area's key or the console for
 // it, as the other is not: each reads, pastes into and cancels its own
 // alone (magpie-api.md §17).
-func ownSignIn(c adminCall, id string) bool {
+func ownSignIn(c areaCall, id string) bool {
 	areaSignIns.Lock()
 	defer areaSignIns.Unlock()
 	x, ok := areaSignIns.m[id]
@@ -156,7 +156,7 @@ type adminSignInState struct {
 	Instructions string `json:"instructions,omitempty"`
 }
 
-func signInStateOf(c adminCall, st provider.SignInState) adminSignInState {
+func signInStateOf(c areaCall, st provider.SignInState) adminSignInState {
 	st = st.Said()
 	out := adminSignInState{ID: st.ID, Agent: st.Agent, State: st.State, URL: st.URL, Code: st.Code, Message: st.Error}
 	_, ofPlugin := areaPluginFor(st.Agent)
@@ -207,12 +207,12 @@ func signInStateOf(c adminCall, st provider.SignInState) adminSignInState {
 // area, as it is done: one magpie had before it (Again), the owner's or
 // another area's, stays whose it was, and reads as a conflict.
 func claimOnDone(id string) func(provider.SignInState) provider.SignInState {
-	return claimDone(adminCall{area: area.Area{ID: id}})
+	return claimDone(areaCall{area: area.Area{ID: id}})
 }
 
 // claimDone is claimOnDone for the sign-in c started: its lines name the
 // console and its actor when it was the console's (T-215).
-func claimDone(c adminCall) func(provider.SignInState) provider.SignInState {
+func claimDone(c areaCall) func(provider.SignInState) provider.SignInState {
 	// the request has ended by then: its line was written or not already
 	c.logged = nil
 	id := c.area.ID
@@ -304,7 +304,7 @@ func openOnDone(done func(provider.SignInState) provider.SignInState, at time.Ti
 	}
 }
 
-func (s *Server) adminSignIn(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) adminSignIn(w http.ResponseWriter, r *http.Request, c areaCall) {
 	var in struct {
 		Agent, Way, Site, Opened string
 		Proxy                    *proxyPick
@@ -319,14 +319,14 @@ func (s *Server) adminSignIn(w http.ResponseWriter, r *http.Request, c adminCall
 	}
 	way := signInWays()[i]
 	if way.Plugin {
-		adminError(w, http.StatusBadRequest, adminBadRequest, way.Name+" is a plugin's: sign in to it at "+AdminPath+"/signin/plugin")
+		adminError(w, http.StatusBadRequest, adminBadRequest, way.Name+" is a plugin's: sign in to it at "+AreaAdminPath+"/signin/plugin")
 		return
 	}
 	if in.Way == "" {
 		in.Way = way.Ways[0]
 	}
 	if !slices.Contains(way.Ways, in.Way) || in.Way == waySetupToken {
-		adminError(w, http.StatusBadRequest, adminBadRequest, in.Agent+" signs in by "+strings.Join(way.Ways, " or ")+" (a setup-token is sent to "+AdminPath+"/signin/claude-token)")
+		adminError(w, http.StatusBadRequest, adminBadRequest, in.Agent+" signs in by "+strings.Join(way.Ways, " or ")+" (a setup-token is sent to "+AreaAdminPath+"/signin/claude-token)")
 		return
 	}
 	site := ""
@@ -394,7 +394,7 @@ func (s *Server) adminSignIn(w http.ResponseWriter, r *http.Request, c adminCall
 	writeJSON(w, http.StatusOK, signInStateOf(c, st))
 }
 
-func (s *Server) adminSignInState(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) adminSignInState(w http.ResponseWriter, r *http.Request, c areaCall) {
 	id := signInID(r)
 	st, ok := provider.SignInStatus(id)
 	if !ok || !ownSignIn(c, id) {
@@ -404,7 +404,7 @@ func (s *Server) adminSignInState(w http.ResponseWriter, r *http.Request, c admi
 	writeJSON(w, http.StatusOK, signInStateOf(c, st))
 }
 
-func (s *Server) adminSignInCallback(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) adminSignInCallback(w http.ResponseWriter, r *http.Request, c areaCall) {
 	id := signInID(r)
 	var in struct {
 		URL, Code, Key string
@@ -474,7 +474,7 @@ func (s *Server) adminSignInCallback(w http.ResponseWriter, r *http.Request, c a
 // code, Claude Code's own sign-in): magpie-api.md §14.
 const errSignInProxyFixed = "this sign-in's proxy was fixed when it started"
 
-func (s *Server) adminSignInCancel(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) adminSignInCancel(w http.ResponseWriter, r *http.Request, c areaCall) {
 	id := signInID(r)
 	if _, ok := provider.SignInStatus(id); !ok || !ownSignIn(c, id) {
 		adminNotFoundErr(w)
@@ -484,7 +484,7 @@ func (s *Server) adminSignInCancel(w http.ResponseWriter, r *http.Request, c adm
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) adminClaudeToken(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) adminClaudeToken(w http.ResponseWriter, r *http.Request, c areaCall) {
 	var in struct {
 		Token, Opened string
 		Proxy         *proxyPick
@@ -512,7 +512,7 @@ func (s *Server) adminClaudeToken(w http.ResponseWriter, r *http.Request, c admi
 		adminError(w, http.StatusConflict, adminConflict, "an area has at most 500 accounts")
 		return
 	}
-	user, err := provider.ClaudeTokenUser(in.Token)
+	user, err := provider.ClaudeSetupTokenUser(in.Token)
 	if err != nil {
 		adminError(w, http.StatusBadRequest, adminBadRequest, err.Error())
 		return

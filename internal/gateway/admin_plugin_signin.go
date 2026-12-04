@@ -191,7 +191,7 @@ func pluginSignInWays() []adminSignInWay {
 // one not offered to the area, 409 plugin_unavailable for one whose plugin
 // is off or not installed, 409 conflict for a method whose way changed,
 // and 400 for a method not offered.
-func pluginMethodOf(w http.ResponseWriter, c adminCall, agent string, method int, way string) (plugin.Provider, adminPluginMethod, bool) {
+func pluginMethodOf(w http.ResponseWriter, c areaCall, agent string, method int, way string) (plugin.Provider, adminPluginMethod, bool) {
 	pp, listed, on := areaPluginOf(agent)
 	if !listed || !slices.Contains(c.area.SignIns, agent) {
 		adminNotFoundErr(w)
@@ -319,7 +319,7 @@ func hiddenOf(m plugin.Method, inputs map[string]string, hidden ...string) []str
 // pluginFailed is what an area is told of the plugin host failing (T-229),
 // its reason logged with what it was given left out; a call not made, the
 // area's calls spent, is 429 (T-231).
-func pluginFailed(w http.ResponseWriter, c adminCall, agent, what string, err error, said pluginSaid) {
+func pluginFailed(w http.ResponseWriter, c areaCall, agent, what string, err error, said pluginSaid) {
 	if callsAnswered(w, err) {
 		return
 	}
@@ -354,7 +354,7 @@ func pluginAnswerOf(ctx context.Context, ask pluginAsk, pp plugin.Provider, meth
 	return said.held(why), nil
 }
 
-func (s *Server) adminPluginPrompt(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) adminPluginPrompt(w http.ResponseWriter, r *http.Request, c areaCall) {
 	ask, end, ok := s.holdPluginCalls(w, c)
 	if !ok {
 		return
@@ -437,7 +437,7 @@ func (s *Server) adminPluginPrompt(w http.ResponseWriter, r *http.Request, c adm
 // method asks answered, in its order, by an answer it takes; nothing it
 // doesn't ask. Or false with the answer written (400, 429 for the host
 // calls ask spends, or the host's failure).
-func pluginAnswers(ctx context.Context, w http.ResponseWriter, c adminCall, ask pluginAsk, agent string, pp plugin.Provider, method int, inputs map[string]string, said pluginSaid) (map[string]string, bool) {
+func pluginAnswers(ctx context.Context, w http.ResponseWriter, c areaCall, ask pluginAsk, agent string, pp plugin.Provider, method int, inputs map[string]string, said pluginSaid) (map[string]string, bool) {
 	taken := map[string]string{}
 	for range 17 {
 		p, err := nextPrompt(ctx, ask, pp.ID, method, taken)
@@ -450,7 +450,7 @@ func pluginAnswers(ctx context.Context, w http.ResponseWriter, c adminCall, ask 
 		}
 		v, ok := inputs[p.Key]
 		if _, again := taken[p.Key]; !ok || again {
-			adminError(w, http.StatusBadRequest, adminBadRequest, "answer each question the method asks, through "+AdminPath+"/signin/plugin/prompt, before it starts: "+p.Key+" isn't")
+			adminError(w, http.StatusBadRequest, adminBadRequest, "answer each question the method asks, through "+AreaAdminPath+"/signin/plugin/prompt, before it starts: "+p.Key+" isn't")
 			return nil, false
 		}
 		why, err := pluginAnswerOf(ctx, ask, pp, method, p, v, said)
@@ -492,13 +492,13 @@ func pluginSaidOf(id string) pluginSaid {
 
 // countConflict counts a conflict an area was told of, as probeHeld
 // counts a 409: a plugin sign-in's is decided after its reply.
-func (s *Server) countConflict(c adminCall) {
+func (s *Server) countConflict(c areaCall) {
 	s.conflicted(c, time.Now())
 }
 
 // conflictOnDone is done, with a sign-in it says ended in a conflict
 // counted as c's.
-func (s *Server) conflictOnDone(done func(provider.SignInState) provider.SignInState, c adminCall) func(provider.SignInState) provider.SignInState {
+func (s *Server) conflictOnDone(done func(provider.SignInState) provider.SignInState, c areaCall) func(provider.SignInState) provider.SignInState {
 	return func(st provider.SignInState) provider.SignInState {
 		st = done(st)
 		if st.State == "conflict" {
@@ -513,7 +513,7 @@ func (s *Server) conflictOnDone(done func(provider.SignInState) provider.SignInS
 // same agent and a changed way's not among them: a wait on another area
 // is no probe of what magpie has. It holds the area's plugin calls
 // (pluginCalls) to its end, the start a call too.
-func (s *Server) adminPluginSignIn(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) adminPluginSignIn(w http.ResponseWriter, r *http.Request, c areaCall) {
 	if s.heldAnswered(w, c, time.Now()) {
 		return
 	}
@@ -642,7 +642,7 @@ func (s *Server) adminPluginSignIn(w http.ResponseWriter, r *http.Request, c adm
 // started (T-236), this one alone: one the new secret started goes on.
 // The console's own key is read the same way (T-261), so one its
 // rotate, off or removal (CancelConsoleSignIns) came before is let go.
-func keepAreaSignIn(c adminCall, id string, box *pickBox) {
+func keepAreaSignIn(c areaCall, id string, box *pickBox) {
 	recordAreaSignIn(c, id, box)
 	a, err := area.Get(c.area.ID)
 	if errors.Is(err, area.ErrNotFound) || err == nil && a.Off && !c.console {
@@ -669,7 +669,7 @@ func cancelSignIn(id string) {
 	}
 }
 
-func recordAreaSignIn(c adminCall, id string, box *pickBox) {
+func recordAreaSignIn(c areaCall, id string, box *pickBox) {
 	areaSignIns.Lock()
 	defer areaSignIns.Unlock()
 	if areaSignIns.m == nil {
@@ -689,7 +689,7 @@ func recordAreaSignIn(c adminCall, id string, box *pickBox) {
 // adminPluginKey signs c's area in to pp with a key, as its api method
 // does, to a new account only, and claims the account once it is saved
 // (areaPluginKey).
-func (s *Server) adminPluginKey(w http.ResponseWriter, c adminCall, pp plugin.Provider, pm adminPluginMethod, inputs map[string]string, key string, pick *proxyPick, o provider.SignInOptions) {
+func (s *Server) adminPluginKey(w http.ResponseWriter, c areaCall, pp plugin.Provider, pm adminPluginMethod, inputs map[string]string, key string, pick *proxyPick, o provider.SignInOptions) {
 	acc, status, code, msg := s.areaPluginKey(c, pp, pm, inputs, key, pick, o)
 	if status != http.StatusCreated {
 		adminError(w, status, code, msg)
@@ -703,7 +703,7 @@ func (s *Server) adminPluginKey(w http.ResponseWriter, c adminCall, pp plugin.Pr
 // runs to its end whether or not the caller is still there: one saved is
 // claimed or signed out again (unclaimed), never left nobody's. An
 // import's Factory keys go through it too (T-211).
-func (s *Server) areaPluginKey(c adminCall, pp plugin.Provider, pm adminPluginMethod, inputs map[string]string, key string, pick *proxyPick, o provider.SignInOptions) (adminAccount, int, string, string) {
+func (s *Server) areaPluginKey(c areaCall, pp plugin.Provider, pm adminPluginMethod, inputs map[string]string, key string, pick *proxyPick, o provider.SignInOptions) (adminAccount, int, string, string) {
 	agent := provider.PluginID(pp.ID)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -764,7 +764,7 @@ func (s *Server) areaPluginKey(c adminCall, pp plugin.Provider, pm adminPluginMe
 // by its own key in plugin-auth.json: it was made fresh by this call
 // (plugin.APIKeyNew), so no one else's account is ever taken with it, as
 // one by its name could be.
-func unclaimed(c adminCall, agent string, saved plugin.Saved) {
+func unclaimed(c areaCall, agent string, saved plugin.Saved) {
 	if err := provider.SignOutSaved(saved); err != nil {
 		log.Printf("admin: area %s's %s key, not claimed, not signed out either: %v", c.area.ID, agent, err)
 	}

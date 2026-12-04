@@ -28,8 +28,8 @@ take, or keep sensitive work off providers an area can add to.
 | What | Where |
 | --- | --- |
 | Areas, their accounts, what each may add | `areas.json` beside `settings.json` ([`internal/area`](../../internal/area/area.go)) |
-| Admin keys | `caller-keys.json`, `Key.Admin` and `Key.Area` ([`internal/access/admin.go`](../../internal/access/admin.go)) |
-| Admin routes | [`internal/gateway/admin.go`](../../internal/gateway/admin.go), [`admin_signin.go`](../../internal/gateway/admin_signin.go) |
+| Admin keys | `caller-keys.json`, `Key.Role` and `Key.Area` ([`internal/access/admin.go`](../../internal/access/admin.go)) |
+| Admin routes | [`internal/gateway/area_admin.go`](../../internal/gateway/area_admin.go), [`admin_signin.go`](../../internal/gateway/admin_signin.go) |
 | Area sign-ins | [`internal/provider/signin_area.go`](../../internal/provider/signin_area.go) |
 | Admin allow list | `Settings.AdminAllowIPs`, or `MAGPIE_ADMIN_ALLOW_IPS` (`gateway.AdminAllowIPs`) |
 
@@ -55,7 +55,24 @@ agent's (`codex`, `claude`, `copilot`, `gemini`, `antigravity`).
 
 ## Admin keys
 
-- `Admin` is `area` (with `Area`) or `console`. The console has one key at
+- **Not the management API.** Upstream's management API
+  (`/v1/magpie/admin/`, [`internal/gateway/admin.go`](../../internal/gateway/admin.go))
+  is for the owner's own keys and manages all of magpie; its keys carry
+  `Key.Admin` (`local` or `any`). An area's and the console's keys carry
+  `Key.Role` and reach `/v1/magpie/area-admin/*` alone. The two had one
+  field (`admin`) and one path until the sync with upstream on 11-27:
+  `access.load` moves an `"admin": "area"` or `"console"` written before
+  to `"role"` (`movedRoles`, `TestRoleWrittenAsAdminIsMoved`), so a role is
+  never read as a management level. A role key is refused the management
+  API (`readOnlyGuard`, `403 gateway_key_admin_only`), can't be given
+  `Admin` (`access.Update`'s role actions), and isn't changed through it
+  (gui's `adminMayChangeKey`); a key with `Admin` and no `Role` is refused
+  every area-admin route (`401 admin_key_required`).
+  `TestAreaAdminApartFromManagementAPI` holds both ways. **magpie-console
+  calls `/v1/magpie/area-admin`** from then on: a console built for the
+  old path gets the management API's refusals there, and must be updated
+  with magpie.
+- `Role` is `area` (with `Area`) or `console`. The console has one key at
   most. Both are made by magpie (`sk-magpie-key-…`); the area's is made with
   the area, by the console's `POST /areas` or the owner's window, and told
   only then and on a rotation.
@@ -67,7 +84,7 @@ agent's (`codex`, `claude`, `copilot`, `gemini`, `antigravity`).
   has); quotas, usage, route events, statusline, every model route and MCP
   are refused (tried on 373eaeeb8, from this computer and the LAN, T-182).
 - Such a magpie writing `caller-keys.json` (any key added, renamed or
-  rotated) drops `Admin` and `Area`: each admin key is then an ordinary
+  rotated) drops `Role` and `Area`: each admin key is then an ordinary
   read-only key held to `-/-`, here too. Its console is refused every admin
   route (`403 gateway_key_read_only`) and reads nothing else; the area has
   no admin key until the owner rotates it (Gateway → Areas, which makes a
@@ -75,7 +92,7 @@ agent's (`codex`, `claude`, `copilot`, `gemini`, `antigravity`).
   Gateway keys, where the owner removes them.
 - `access.Update` does only `rename`, `rotate` (with no value of the user's
   own), `on`/`off`, `remove`, `move` and `copy` to an admin key.
-- `identityOf` gives an admin key's caller `Admin`, `Area`, `ReadOnly`, the
+- `identityOf` gives an admin key's caller `Role`, `Area`, `ReadOnly`, the
   held account and its models (`-/*`), and nothing else.
 
 ## The guard
@@ -84,7 +101,7 @@ agent's (`codex`, `claude`, `copilot`, `gemini`, `antigravity`).
    (`adminRoutes`, by the pattern the request is routed to), before
    anything is read or sent: `403 gateway_key_admin_only`. It is judged
    before `ReadOnly`, which an admin key is on disk too.
-2. Each admin handler goes through `Server.admin`, which judges again and
+2. Each admin handler goes through `Server.areaAdmin`, which judges again and
    never by where the request came from (`lanGuard` lets this computer's
    requests through with no key, or a wrong one, as the owner's):
    - the connection's address (never a forwarding header) is this
@@ -106,7 +123,7 @@ agent's (`codex`, `claude`, `copilot`, `gemini`, `antigravity`).
 
 ## Routes
 
-`/v1/magpie/admin/*`. Area: `me`, `options`, `accounts`, `accounts/key`,
+`/v1/magpie/area-admin/*`. Area: `me`, `options`, `accounts`, `accounts/key`,
 `accounts/keys`, `accounts/remove`, `usage`, `usage/requests`, `usage/stats`, `signin`, `signin/{id}`, `signin/{id}/callback`,
 `signin/{id}/cancel`, `signin/claude-token`, `ips`, `ips/update`,
 `ips/delete`, `ips/check`, `accounts/proxy`, `accounts/import`. Console: `me`, `catalog`,
@@ -344,10 +361,19 @@ proxies on its own accounts
   owner's value set at the same moment is kept (`409`).
 - **Taken off** when the area lets the account go (`area.Release`,
   `ReleaseProvider`, so `releaseArea`'s removals and the owner's take-back
-  too, via `area.Released`), when the area detaches it, and by
-  `SweepAreaProxies` after the owner removes, takes back or changes the
-  IP, or the area removes a proxy. Each only while the value is still the
-  area's. `ReplaceKey` moves it to the new fingerprint (`area.Rename`).
+  too, via `area.Released`) and when the area detaches it, each only while
+  the value is still the area's.
+- **Sent nowhere** by `SweepAreaProxies` after the owner removes, takes
+  back or changes the IP, or the area removes a proxy: the account's own
+  proxy becomes `netproxy.IPTakenBack`, which `Parse` refuses with
+  `ErrIPTakenBack` (a CLI is given `DeadProxy`, said `taken back`), and
+  the record stays. Taking it off would leave the account on the
+  subscription's proxy, the global one, the system's or direct, none of
+  which the area chose (the sync of 2026-11-27, D3: a choice never turns
+  into a direct connection). The area puts another proxy over it, detaches
+  it or lets the account go (`areaValue` counts it as the area's); once
+  the IP and its proxy are the area's again, the next sweep puts the
+  proxy back (`AttachAreaProxy`). `ReplaceKey` moves it to the new fingerprint (`area.Rename`).
   An IP or proxy still on an area account can't be deleted by the area
   (`409 in_use`, naming the accounts).
 - **Given by the owner** (`givenByOwner`): the area lists it and puts its
@@ -412,8 +438,8 @@ proxies on its own accounts
   made, or a new one of the area's (50 at most). Its accounts' records
   move with it in the same hold of `ipsMu` (`area.MoveProxy`; a failure
   there puts `ips.json` back). `SweepAreaProxies` reads the two files
-  apart, so before it takes a proxy off it reads both again under
-  `attachMu` and `ipsMu` (`sweepDetach`, `renewal.WithIPs`), and a move
+  apart, so before it sends an account nowhere it reads both again under
+  `attachMu` and `ipsMu` (`sweepTakeBack`, `renewal.WithIPs`), and a move
   that came between leaves the account as moved. The address written to
   the account is the proxy's and stays. An exit
   that is magpie's as no IP the area made is `failed`, whose not said,
@@ -486,7 +512,8 @@ way finishes with nothing coming back to this computer's ports: Codex by
 device code or the address pasted, Sign in with ChatGPT (`chatgpt-api`)
 by the address pasted, Copilot by device code, Claude by a setup-token or
 `claude auth login`'s code pasted, Gemini and Antigravity by the address
-pasted. A subscription a plugin serves signs in by the methods read to
+pasted (Antigravity keeps its built-in here, though upstream retired it:
+Google suspends accounts it sees used through Antigravity's own client). A subscription a plugin serves signs in by the methods read to
 be safe for areas ([Plugin sign-ins](#plugin-sign-ins-t-209)). Another
 tool's files come in by [Imports](#imports-t-211-t-220).
 
@@ -804,7 +831,7 @@ be told of lists as `gone`.
 ## The console acting for an area (T-215)
 
 The console's key does for any area what its admin's key does, under
-`/v1/magpie/admin/areas/{id}/…` (magpie-console's `docs/magpie-api.md`
+`/v1/magpie/area-admin/areas/{id}/…` (magpie-console's `docs/magpie-api.md`
 §17): `accounts/key`, `accounts/keys`, `accounts/remove`,
 `accounts/import`, `accounts/proxy`; `signin`, `signin/plugin`,
 `signin/plugin/prompt`, `signin/claude-token`, `signin/{sid}`,
@@ -814,7 +841,7 @@ The console's key does for any area what its admin's key does, under
 console, so `TestAdminKeyEveryRoute` covers it.
 
 - **One handler, never a copy.** Each route is the area's own handler
-  wrapped in `forArea` ([`admin.go`](../../internal/gateway/admin.go)),
+  wrapped in `forArea` ([`area_admin.go`](../../internal/gateway/area_admin.go)),
   which sets the call's area to the one the path names and runs it. So
   the checks are the area's: what it was given (`providers`, `signIns`),
   500 accounts, 50 IPs, a public proxy, `conflictProbes`, `proxyChecks`
@@ -1206,5 +1233,5 @@ check taken out (`kept` false, the hook unset, the guard never off,
 `node --test internal/gui/tests/proxy-ips-batch-lines.test.cjs`;
 `go test ./internal/gui -run TestIPAreaRoute`; `go test ./internal/gui -run
 TestAreasRoutes`; `go test ./internal/gateway -run TestAdminConsole`. `TestAdminKeyEveryRoute` fails
-when a route is under `/v1/magpie/admin` and in no role's list, or when an
+when a route is under `/v1/magpie/area-admin` and in no role's list, or when an
 admin key reaches any other route or an upstream.

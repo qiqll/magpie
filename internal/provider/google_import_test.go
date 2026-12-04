@@ -17,6 +17,7 @@ import (
 )
 
 func TestParseGoogleImportFormats(t *testing.T) {
+	t.Cleanup(AntigravityBuiltinForTest()) // the retired built-in route
 	cases := []struct {
 		name, data string
 		want       []googleImport // n and err not compared unless set
@@ -121,6 +122,7 @@ func (f *fakeGoogleImport) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestImportGoogleAccounts(t *testing.T) {
+	t.Cleanup(AntigravityBuiltinForTest()) // the retired built-in route
 	googleSandbox(t, &fakeGoogle{})
 	f := &fakeGoogleImport{users: map[string]string{"1//a": "a@x.com", "1//b": "b@x.com", "1//c": "c@x.com", "1//n": "nouser"}}
 	srv := httptest.NewServer(f)
@@ -401,5 +403,27 @@ func TestImportGeminiOwnNewOnly(t *testing.T) {
 				t.Errorf("Google asked for Gemini CLI's own account: %v", askedOwn)
 			}
 		})
+	}
+}
+
+// Antigravity keeps its built-in here (flyingfish, 2026-11-27), so an
+// account for it imports as Gemini CLI's does.
+func TestImportAntigravityKeptWithItsBuiltIn(t *testing.T) {
+	googleSandbox(t, &fakeGoogle{})
+	cpa := `{"type":"antigravity","refresh_token":"1//n","email":"n@x.com"}`
+	for _, o := range []ImportOptions{{}, {NewOnly: true}} {
+		res, err := ImportGoogleAccountsWith(context.Background(), "antigravity", []string{cpa}, o)
+		if err != nil || len(res) != 1 {
+			t.Fatalf("NewOnly %v: res %+v, err %v", o.NewOnly, res, err)
+		}
+	}
+	var kept bool
+	for _, l := range readLogins() {
+		if l.Agent == "antigravity" && l.User == "n@x.com" {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Fatal("no antigravity login was kept")
 	}
 }

@@ -23,7 +23,7 @@ import (
 func importOf(t *testing.T, do adminDo, secret string, in map[string]any) (int, importResult, string) {
 	t.Helper()
 	b, _ := json.Marshal(in)
-	c, body := do("POST", AdminPath+"/accounts/import", lanPeer, secret, string(b))
+	c, body := do("POST", AreaAdminPath+"/accounts/import", lanPeer, secret, string(b))
 	var out importResult
 	json.Unmarshal([]byte(body), &out)
 	return c, out, body
@@ -304,11 +304,11 @@ func TestAdminImportCodexLimits(t *testing.T) {
 		}
 	}
 	big := `{"agent":"codex","files":["` + strings.Repeat("r", 8<<20) + `"]}`
-	if c, body := do("POST", AdminPath+"/accounts/import", lanPeer, a, big); c != http.StatusRequestEntityTooLarge || !strings.Contains(body, adminTooLarge) {
+	if c, body := do("POST", AreaAdminPath+"/accounts/import", lanPeer, a, big); c != http.StatusRequestEntityTooLarge || !strings.Contains(body, adminTooLarge) {
 		t.Fatal("over 8 MB:", c, body[:min(len(body), 200)])
 	}
 	// the other routes keep their 64 KB
-	if c, _ := do("POST", AdminPath+"/accounts/key", lanPeer, a, `{"provider":"plan","key":"`+strings.Repeat("k", 70<<10)+`"}`); c != http.StatusBadRequest {
+	if c, _ := do("POST", AreaAdminPath+"/accounts/key", lanPeer, a, `{"provider":"plan","key":"`+strings.Repeat("k", 70<<10)+`"}`); c != http.StatusBadRequest {
 		t.Fatal("accounts/key over 64 KB:", c)
 	}
 	for name, running := range map[string]map[string]bool{
@@ -319,7 +319,7 @@ func TestAdminImportCodexLimits(t *testing.T) {
 		areaImports.Lock()
 		areaImports.m = running
 		areaImports.Unlock()
-		c, body = do("POST", AdminPath+"/accounts/import", lanPeer, a, big)
+		c, body = do("POST", AreaAdminPath+"/accounts/import", lanPeer, a, big)
 		areaImports.Lock()
 		areaImports.m = nil
 		areaImports.Unlock()
@@ -351,7 +351,7 @@ func TestAdminImportConflictLine(t *testing.T) {
 	if last.Status != keyFailed || last.Message != importConflictsHeld {
 		t.Fatal("the last:", body)
 	}
-	if c, body := do("POST", AdminPath+"/accounts/import", lanPeer, a, `{"agent":"claude","files":["x"]}`); c != http.StatusTooManyRequests || !strings.Contains(body, adminTooManyConflicts) {
+	if c, body := do("POST", AreaAdminPath+"/accounts/import", lanPeer, a, `{"agent":"claude","files":["x"]}`); c != http.StatusTooManyRequests || !strings.Contains(body, adminTooManyConflicts) {
 		t.Fatal("at the door:", c, body)
 	}
 }
@@ -470,7 +470,7 @@ func TestAdminImportConsoleFailTotal(t *testing.T) {
 	byConsole := func(id string, files []string) (int, importResult, string) {
 		t.Helper()
 		b, _ := json.Marshal(map[string]any{"agent": "claude", "files": files})
-		c, body := do("POST", AdminPath+"/areas/"+id+"/accounts/import", lanPeer, console, string(b))
+		c, body := do("POST", AreaAdminPath+"/areas/"+id+"/accounts/import", lanPeer, console, string(b))
 		var out importResult
 		json.Unmarshal([]byte(body), &out)
 		return c, out, body
@@ -564,7 +564,7 @@ func TestAdminImportConsoleShare(t *testing.T) {
 		openSignIns(t, do, console, ids[n], "codex")
 	}
 	byConsole := func(id, body string) (int, string) {
-		return do("POST", AdminPath+"/areas/"+id+"/accounts/import", lanPeer, console, body)
+		return do("POST", AreaAdminPath+"/areas/"+id+"/accounts/import", lanPeer, console, body)
 	}
 	codes := make(chan string, 2)
 	pending := 2
@@ -600,7 +600,7 @@ func TestAdminImportConsoleShare(t *testing.T) {
 	if c != http.StatusTooManyRequests || !strings.Contains(body, adminTooManyImports) || !strings.Contains(body, "the console") {
 		t.Fatal("the console's third (its body not read):", c, body[:min(len(body), 200)])
 	}
-	if c, body := do("POST", AdminPath+"/accounts/import", lanPeer, keys["c"], big); c != http.StatusRequestEntityTooLarge {
+	if c, body := do("POST", AreaAdminPath+"/accounts/import", lanPeer, keys["c"], big); c != http.StatusRequestEntityTooLarge {
 		t.Fatal("C's own import, the console's two running:", c, body[:min(len(body), 200)])
 	}
 	let()
@@ -636,9 +636,9 @@ func TestAdminImportConsoleShare(t *testing.T) {
 		areaImports.Lock()
 		areaImports.m = x.running
 		areaImports.Unlock()
-		path := AdminPath + "/accounts/import"
+		path := AreaAdminPath + "/accounts/import"
 		if x.secret == console {
-			path = AdminPath + "/areas/" + ids["c"] + "/accounts/import"
+			path = AreaAdminPath + "/areas/" + ids["c"] + "/accounts/import"
 		}
 		c, body := do("POST", path, lanPeer, x.secret, big)
 		areaImports.Lock()

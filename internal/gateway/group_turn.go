@@ -171,10 +171,14 @@ func (g *groupTurn) pinned(pin string, cs []candidate, pl planned) (_ []candidat
 			return userSeat{}, false
 		}
 		b, _ := sharedOf(key, pid, user)
-		for _, s := range b.seats() {
+		seats := b.seats()
+		for _, s := range seats {
 			if pinsSeat(pin, s) {
 				return s, true
 			}
+		}
+		if i := seatByID(pin, seats); i >= 0 {
+			return seats[i], true // by its stable id, as pinTo takes it
 		}
 		return userSeat{}, false
 	}
@@ -219,7 +223,7 @@ func (g *groupTurn) pinned(pin string, cs []candidate, pl planned) (_ []candidat
 	b, _ := sharedOf(key, pid, user)
 	g.done[pid], g.own[pid] = true, map[string]bool{strings.ToLower(seat.Who): true}
 	g.ub = &UserBound{User: user, Tier: b.Tier, Why: "kept"}
-	if tier, _, err := tierOf(g.r.Header); err == nil && tierNamed(g.r.Header) {
+	if tier, _, err := userTierOf(g.r.Header); err == nil && tierNamed(g.r.Header) {
 		g.ub.Tier = tier.Name
 	}
 	g.ub.shown(b.seats())

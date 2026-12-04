@@ -97,11 +97,11 @@ func TestUnboundLapsedToldAsALimit(t *testing.T) {
 func TestPinToSaysLapsed(t *testing.T) {
 	pl := planned{left: []Weighed{{Who: "spare@example.com", Model: "gpt-5.5", Lapsed: "spare@example.com's sign-in has expired"}}}
 	pl.left[0].ID, pl.left[0].Provider = "codex@spare@example.com", "codex"
-	if _, _, status, msg, lapsed := pinTo("spare@example.com", nil, pl); status != http.StatusTooManyRequests || lapsed.Lapsed != pl.left[0].Lapsed || lapsed.ID != "codex@spare@example.com" || !strings.Contains(msg, "has expired") {
+	if _, _, status, msg, lapsed := pinTo("spare@example.com", nil, pl, "", true); status != http.StatusTooManyRequests || lapsed.Lapsed != pl.left[0].Lapsed || lapsed.ID != "codex@spare@example.com" || !strings.Contains(msg, "has expired") {
 		t.Fatalf("%d %q %+v", status, msg, lapsed)
 	}
 	pl.left[0].Lapsed = ""
-	if _, _, _, _, lapsed := pinTo("spare@example.com", nil, pl); lapsed.Lapsed != "" {
+	if _, _, _, _, lapsed := pinTo("spare@example.com", nil, pl, "", true); lapsed.Lapsed != "" {
 		t.Fatalf("not lapsed, said %+v", lapsed)
 	}
 }

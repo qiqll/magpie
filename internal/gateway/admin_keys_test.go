@@ -30,7 +30,7 @@ type keysOut struct {
 
 func addKeys(t *testing.T, do adminDo, secret string, fields map[string]any) (int, keysOut, string) {
 	t.Helper()
-	c, body := do("POST", AdminPath+"/accounts/keys", lanPeer, secret, addKeyBody(fields))
+	c, body := do("POST", AreaAdminPath+"/accounts/keys", lanPeer, secret, addKeyBody(fields))
 	var out keysOut
 	json.Unmarshal([]byte(body), &out)
 	return c, out, body
@@ -49,7 +49,7 @@ func TestAdminKeyProtocolPlanOpened(t *testing.T) {
 	_, key := makeArea(t, do, console, "A", "plan", "zai-k")
 
 	for _, tt := range []struct{ path, secret string }{{"/options", key}, {"/catalog", console}} {
-		c, body := do("GET", AdminPath+tt.path, lanPeer, tt.secret, "")
+		c, body := do("GET", AreaAdminPath+tt.path, lanPeer, tt.secret, "")
 		var out struct{ Providers []adminProvider }
 		json.Unmarshal([]byte(body), &out)
 		i := slices.IndexFunc(out.Providers, func(p adminProvider) bool { return p.ID == "plan" })
@@ -69,7 +69,7 @@ func TestAdminKeyProtocolPlanOpened(t *testing.T) {
 	}
 
 	add := func(fields map[string]any) (int, string) {
-		return do("POST", AdminPath+"/accounts/key", lanPeer, key, addKeyBody(fields))
+		return do("POST", AreaAdminPath+"/accounts/key", lanPeer, key, addKeyBody(fields))
 	}
 	if c, body := add(map[string]any{"provider": "zai-k", "name": "c", "key": "sk-zai-coding-000001", "protocol": "anthropic", "plan": "coding"}); c != http.StatusCreated {
 		t.Fatal("protocol and plan:", c, body)
@@ -115,7 +115,7 @@ func TestAdminKeyProtocolPlanOpened(t *testing.T) {
 			}
 		}
 	}
-	c, body := do("GET", AdminPath+"/accounts", lanPeer, key, "")
+	c, body := do("GET", AreaAdminPath+"/accounts", lanPeer, key, "")
 	if c != 200 || strings.Contains(body, `"opened"`) {
 		t.Fatal("a key told with an opened date:", c, body)
 	}
@@ -234,7 +234,7 @@ func TestAdminManyKeysConflictLine(t *testing.T) {
 	if c, _, body := addKeys(t, do, key, map[string]any{"provider": "plan", "keys": []string{"sk-line-new-0000002"}}); c != http.StatusTooManyRequests {
 		t.Fatal("the next request:", c, body)
 	}
-	if c, body := do("POST", AdminPath+"/accounts/key", lanPeer, key, addKeyBody(map[string]any{"provider": "plan", "key": "sk-line-new-0000003"})); c != http.StatusTooManyRequests {
+	if c, body := do("POST", AreaAdminPath+"/accounts/key", lanPeer, key, addKeyBody(map[string]any{"provider": "plan", "key": "sk-line-new-0000003"})); c != http.StatusTooManyRequests {
 		t.Fatal("one key after:", c, body)
 	}
 	p, _ := provider.Find("plan")
@@ -251,7 +251,7 @@ func TestAdminAccountDirect(t *testing.T) {
 	do, console, _ := adminWorld(t)
 	_, key := makeArea(t, do, console, "A", "plan")
 	added := func(k string) string {
-		c, body := do("POST", AdminPath+"/accounts/key", lanPeer, key, addKeyBody(map[string]any{"provider": "plan", "key": k}))
+		c, body := do("POST", AreaAdminPath+"/accounts/key", lanPeer, key, addKeyBody(map[string]any{"provider": "plan", "key": k}))
 		if c != http.StatusCreated {
 			t.Fatal(c, body)
 		}
@@ -263,7 +263,7 @@ func TestAdminAccountDirect(t *testing.T) {
 		return p.AccountProxies[fp]
 	}
 	setProxy := func(fields map[string]any) (int, adminAccount, string) {
-		c, body := do("POST", AdminPath+"/accounts/proxy", lanPeer, key, addKeyBody(fields))
+		c, body := do("POST", AreaAdminPath+"/accounts/proxy", lanPeer, key, addKeyBody(fields))
 		var acc adminAccount
 		json.Unmarshal([]byte(body), &acc)
 		return c, acc, body
@@ -287,7 +287,7 @@ func TestAdminAccountDirect(t *testing.T) {
 	setProxy(map[string]any{"id": ref, "direct": true})
 	_, fp, _ := strings.Cut(ref, "/")
 	setOwn(t, "plan", fp, "http://owner.example:8080")
-	c, body = do("GET", AdminPath+"/accounts", lanPeer, key, "")
+	c, body = do("GET", AreaAdminPath+"/accounts", lanPeer, key, "")
 	if c != 200 || !strings.Contains(body, `"proxy":{"direct":true,"overridden":true}`) {
 		t.Fatal("overridden:", c, body)
 	}
@@ -348,14 +348,14 @@ func TestAdminSignInOpened(t *testing.T) {
 
 	day := time.Now().AddDate(0, 0, -3).Format(time.DateOnly)
 	for _, bad := range []string{"2026/11/01", "11-01", "1999-12-31", time.Now().AddDate(0, 0, 40).Format(time.DateOnly), "2026-11-01T00:00:00Z"} {
-		if c, body := do("POST", AdminPath+"/signin", lanPeer, key, addKeyBody(map[string]any{"agent": "codex", "way": wayPasteURL, "opened": bad})); c != http.StatusBadRequest {
+		if c, body := do("POST", AreaAdminPath+"/signin", lanPeer, key, addKeyBody(map[string]any{"agent": "codex", "way": wayPasteURL, "opened": bad})); c != http.StatusBadRequest {
 			t.Errorf("opened %q: %d %s", bad, c, body)
 		}
 	}
 	if len(started) != 0 {
 		t.Fatal("a refused date started a sign-in")
 	}
-	if c, body := do("POST", AdminPath+"/signin", lanPeer, key, addKeyBody(map[string]any{"agent": "codex", "way": wayPasteURL, "opened": day})); c != http.StatusOK || len(started) != 1 {
+	if c, body := do("POST", AreaAdminPath+"/signin", lanPeer, key, addKeyBody(map[string]any{"agent": "codex", "way": wayPasteURL, "opened": day})); c != http.StatusOK || len(started) != 1 {
 		t.Fatal(c, body)
 	}
 	st := started[0].Done(provider.SignInState{Agent: "codex", User: "paid@example.com", State: "done"})
@@ -366,14 +366,14 @@ func TestAdminSignInOpened(t *testing.T) {
 	if at.IsZero() || at.In(time.Local).Format(time.DateOnly) != day {
 		t.Fatalf("kept %v, sent %s", at, day)
 	}
-	c, body := do("GET", AdminPath+"/accounts", lanPeer, key, "")
+	c, body := do("GET", AreaAdminPath+"/accounts", lanPeer, key, "")
 	if c != 200 || !strings.Contains(body, `"opened":"`+day+`"`) {
 		t.Fatal("listed:", c, body)
 	}
 
 	// none sent: none kept, as before
 	codexLogin(t, "paid@example.com", "plain@example.com")
-	if c, body := do("POST", AdminPath+"/signin", lanPeer, key, `{"agent":"codex","way":"paste-url"}`); c != http.StatusOK {
+	if c, body := do("POST", AreaAdminPath+"/signin", lanPeer, key, `{"agent":"codex","way":"paste-url"}`); c != http.StatusOK {
 		t.Fatal(c, body)
 	}
 	started[1].Done(provider.SignInState{Agent: "codex", User: "plain@example.com", State: "done"})

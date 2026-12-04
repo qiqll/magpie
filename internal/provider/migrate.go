@@ -35,16 +35,17 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/lastgood"
+	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/update"
@@ -65,7 +66,7 @@ const (
 // retiring are the built-ins magpie moves onto their plugins by itself:
 // every one with a mover, since each built-in is being retired (the owner,
 // 10-16: 陆续把内置Provider下线掉). A tests' list stands in for it.
-var retiring = MovableIDs
+var retiring = DeprecatedIDs
 
 // moveRetry is how long a failed move waits before it is tried again,
 // while the built-in carries on. One whose built-in is retired waits
@@ -146,7 +147,7 @@ func WhyOf(err error) *MoveWhy {
 
 // unreachable is an install that never got through to npm (or to Bun's
 // download): Bun's words for it, and Go's.
-var unreachable = regexp.MustCompile(`(?i)ConnectionRefused|ConnectionClosed|FailedToOpenSocket|ENOTFOUND|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|Unable to connect|network|no such host|dial tcp|i/o timeout|TLS handshake`)
+var unreachable = lazyre.New(`(?i)ConnectionRefused|ConnectionClosed|FailedToOpenSocket|ENOTFOUND|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|Unable to connect|network|no such host|dial tcp|i/o timeout|TLS handshake`)
 
 // installFailed says why the plugin couldn't be installed.
 func installFailed(pkg string, err error) error {
@@ -286,13 +287,49 @@ var errStays = errors.New("stays with the plugin")
 // Movable is whether the built-in id has a plugin it can move to.
 func Movable(id string) bool { return movers[id] != nil }
 
+// keptBuiltins are the built-ins that have a plugin to move to but keep
+// their own code here: antigravity (flyingfish, the owner's call of
+// 2026-11-27, over upstream's retirement of 11-15). Nothing moves them by
+// itself (retiring, HandOver, MoveCandidates) and the window says nothing
+// of them being deprecated; a user may still move one by hand (`magpie
+// plugin move`), and one moved stays on its plugin (Moved).
+var keptBuiltins = map[string]bool{"antigravity": true}
+
+// Deprecated is whether the built-in id is being retired onto its plugin:
+// one with a plugin to move to (Movable) that isn't kept (keptBuiltins).
+func Deprecated(id string) bool { return Movable(id) && !keptBuiltins[id] }
+
+// DeprecatedIDs are MovableIDs without the kept built-ins.
+func DeprecatedIDs() []string {
+	return slices.DeleteFunc(MovableIDs(), func(id string) bool { return keptBuiltins[id] })
+}
+
 // BuiltinRetired is whether magpie's built-in id is retired: its plugin serves
 // it, and the built-in serves nothing, moved or not. One whose accounts
 // haven't moved yet (a failed install, an account the plugin turned away)
 // is listed by MoveCandidates with why, until it moves. The built-ins are
 // retired one by one, each with its code (the owner, 10-16: 陆续把内置
 // Provider下线掉), so this is the set retired so far.
-func BuiltinRetired(id string) bool { return Movable(id) && retiredBuiltins[id] }
+func BuiltinRetired(id string) bool {
+	if id == "antigravity" && antigravityBuiltinForTest.Load() > 0 {
+		return false
+	}
+	return Movable(id) && retiredBuiltins[id]
+}
+
+// antigravityBuiltinForTest counts the tests that serve the built-in
+// Antigravity again (AntigravityBuiltinForTest).
+var antigravityBuiltinForTest atomic.Int32
+
+// AntigravityBuiltinForTest serves the built-in Antigravity again until the
+// returned func runs. Its route has served nothing since it was retired on
+// 11-15, and its code is still shared with Gemini CLI's: the tests of that
+// route use this until the code is taken out (#6723).
+func AntigravityBuiltinForTest() func() {
+	antigravityBuiltinForTest.Add(1)
+	var once sync.Once
+	return func() { once.Do(func() { antigravityBuiltinForTest.Add(-1) }) }
+}
 
 // retiredBuiltins are the built-in subscriptions whose code is gone.
 var retiredBuiltins = map[string]bool{
@@ -309,6 +346,10 @@ var retiredBuiltins = map[string]bool{
 	"grok":            true,
 	"devin":           true,
 	CommandCodePlanID: true,
+	// antigravity is not retired here (flyingfish, 2026-11-27): Google
+	// still bans accounts it sees on Code Assist through Antigravity's own
+	// client, as upstream said when it withdrew it on 11-15, and the owner
+	// chose to keep the built-in rather than move accounts to the plugin.
 }
 
 // PluginServes is whether the built-in id's subscription is its plugin's to
@@ -353,7 +394,7 @@ func MoveCandidates() []MoveCandidate {
 	}
 	out := []MoveCandidate{}
 	for id, mv := range movers {
-		if Moved(id) {
+		if Moved(id) || keptBuiltins[id] {
 			continue
 		}
 		if m, ok := MigrationOf(id); ok && m.State == MoveRemoved {
@@ -487,6 +528,16 @@ func setMigration(id string, f func(m *Migration)) error {
 	return writePrivate(migrationsPath(), append(b, '\n'))
 }
 
+// movesHost is the machine's (or pod's) name, which a moves lock names
+// beside its pid.
+var movesHost = func() string {
+	h, _ := os.Hostname()
+	if h == "" || strings.ContainsAny(h, " \t\n") {
+		return "-"
+	}
+	return h
+}()
+
 // lockMoves keeps two magpies (the app and a CLI, a dev build beside a
 // release) from moving at once.
 func lockMoves() (func(), error) {
@@ -497,14 +548,18 @@ func lockMoves() (func(), error) {
 	for range 2 {
 		f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
-			fmt.Fprint(f, os.Getpid())
+			fmt.Fprint(f, os.Getpid(), " ", movesHost)
 			f.Close()
 			return func() { os.Remove(p) }, nil
 		}
 		// one left by a magpie that died moving (killed, or stopped
-		// mid-move) holds nothing
+		// mid-move) holds nothing. Its pid is asked after only where it
+		// is one: another pod's magpie on the same volume has pids of
+		// its own namespace, so its lock is judged by its age alone.
 		if b, rerr := os.ReadFile(p); rerr == nil {
-			if pid, perr := strconv.Atoi(strings.TrimSpace(string(b))); perr == nil && pid != os.Getpid() && !update.Alive(pid) {
+			f := strings.Fields(string(b))
+			here := len(f) == 1 || len(f) == 2 && f[1] == movesHost
+			if pid, perr := strconv.Atoi(strings.Join(f[:min(len(f), 1)], "")); perr == nil && here && pid != os.Getpid() && !update.Alive(pid) {
 				os.Remove(p)
 				continue
 			}
@@ -673,7 +728,9 @@ func move(ctx context.Context, id string, mv *mover) (err error) {
 		return fmt.Errorf("no %s account to move", id)
 	}
 	had := pluginListed(mv.pkg)
-	if err := installPlugin(ctx, mv.pkg, mv.min); err != nil {
+	// the user's own accounts: a package withdrawn for anyone new is
+	// still theirs (plugin.KeepWithdrawn)
+	if err := installPlugin(plugin.KeepWithdrawn(ctx), mv.pkg, mv.min); err != nil {
 		return installFailed(mv.pkg, err)
 	}
 	installed := !had
@@ -1054,7 +1111,7 @@ func HandOver(ctx context.Context, accounts bool) map[string]error {
 	out := map[string]error{}
 	var pps []plugin.Provider
 	asked := false
-	for _, id := range MovableIDs() {
+	for _, id := range DeprecatedIDs() {
 		mv := movers[id]
 		m, ok := MigrationOf(id)
 		if ok && m.State == MoveRemoved {
@@ -1115,7 +1172,7 @@ func keepMovedCurrent(ctx context.Context) {
 		if mv.min == "" {
 			continue
 		}
-		if err := installPlugin(ctx, mv.pkg, mv.min); err != nil {
+		if err := installPlugin(plugin.KeepWithdrawn(ctx), mv.pkg, mv.min); err != nil {
 			log.Printf("updating %s's plugin: %s", id, err)
 		}
 	}

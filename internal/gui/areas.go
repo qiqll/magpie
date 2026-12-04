@@ -38,7 +38,7 @@ func readAreas() (areasState, error) {
 	if err != nil {
 		return areasState{}, err
 	}
-	if i := slices.IndexFunc(keys, func(k access.Key) bool { return k.Admin == access.AdminConsole }); i >= 0 {
+	if i := slices.IndexFunc(keys, func(k access.Key) bool { return k.Role == access.RoleConsole }); i >= 0 {
 		st.ConsoleKey = &keys[i]
 	}
 	var env bool
@@ -105,7 +105,7 @@ func areaAction(r *http.Request, action, id, note, ref string, off *bool, provid
 		if err != nil {
 			return access.Key{}, err
 		}
-		if i := slices.IndexFunc(keys, func(k access.Key) bool { return k.Admin == access.AdminConsole }); i >= 0 {
+		if i := slices.IndexFunc(keys, func(k access.Key) bool { return k.Role == access.RoleConsole }); i >= 0 {
 			return keys[i], nil
 		}
 		return access.Key{}, errors.New("there is no console key")
@@ -123,7 +123,7 @@ func areaAction(r *http.Request, action, id, note, ref string, off *bool, provid
 		if err != nil {
 			return "", err
 		}
-		_, secret, err := access.AddAdmin(access.AdminArea, a.ID, a.Note+" admin")
+		_, secret, err := access.AddAdmin(access.RoleArea, a.ID, a.Note+" admin")
 		if err != nil {
 			areas.Delete(a.ID)
 			return "", err
@@ -162,7 +162,7 @@ func areaAction(r *http.Request, action, id, note, ref string, off *bool, provid
 	case "release":
 		return "", areas.Release(ref)
 	case "console-add":
-		_, secret, err := access.AddAdmin(access.AdminConsole, "", "Console")
+		_, secret, err := access.AddAdmin(access.RoleConsole, "", "Console")
 		return secret, err
 	case "console-rotate", "console-copy", "console-remove", "console-on", "console-off":
 		k, err := consoleKey()

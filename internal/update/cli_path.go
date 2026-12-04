@@ -5,12 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
 
+	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/proc"
 )
 
@@ -198,6 +199,10 @@ func cliProgram() (string, error) {
 	if a := os.Getenv("APPIMAGE"); a != "" && runtime.GOOS == "linux" {
 		return a, nil
 	}
+	// a Nix or Guix package: its wrapper, by the profile's link
+	if p := appdir.Launcher(); p != "" {
+		return p, nil
+	}
 	exe, err := Executable()
 	if err != nil {
 		return "", err
@@ -254,8 +259,8 @@ func sameFile(a, b string) bool {
 }
 
 var (
-	plistVersion = regexp.MustCompile(`<key>CFBundleShortVersionString</key>\s*<string>([^<]+)</string>`)
-	cellarVer    = regexp.MustCompile(`/Cellar/magpie/([^/]+)/`)
+	plistVersion = lazyre.New(`<key>CFBundleShortVersionString</key>\s*<string>([^<]+)</string>`)
+	cellarVer    = lazyre.New(`/Cellar/magpie/([^/]+)/`)
 )
 
 // otherVersion is the version of the magpie at cmd, read from its .app's

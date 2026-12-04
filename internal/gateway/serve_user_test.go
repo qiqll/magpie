@@ -103,7 +103,7 @@ func TestOwnAsksWithoutAUserAskNobody(t *testing.T) {
 		ask  func(ctx context.Context) error
 	}{
 		{"classifier", func(ctx context.Context) error {
-			_, err := s.askChat(ctx, classifyTimeout(), "codex/gpt-5.5", classifyBody("codex/gpt-5.5", "", []string{"feature", "bug"}, before{}, "fix this"))
+			_, err := s.askChat(ctx, classifyTimeout(), false, access.Identity{}, "codex/gpt-5.5", classifyBody("codex/gpt-5.5", "", []string{"feature", "bug"}, before{}, "fix this"))
 			return err
 		}},
 		{"search", func(ctx context.Context) error {
@@ -157,6 +157,7 @@ var serveCallers = map[string]string{
 	"askChat":         "a classifier's ask, its turn's user (askFor, askAsUser)",
 	"searchWith":      "a web search, its request's user (forUser, askAsUser), a Claude run's its turn's (runSearch)",
 	"askVisionWith":   "an image description or question, its request's user (forUser, askAsUser)",
+	"advise":          "an advisor call, its turn's user (searchReply's forUser, askAsUser)",
 	// its own responsesSocket.serve, not Server.serve: each turn is the
 	// upgrade's request again as a POST (responsesSocket.request), its
 	// headers and X-Magpie-User kept, through the whole handler

@@ -32,7 +32,7 @@ type proxyPick struct {
 // added it (held to public addresses); or false with the answer
 // written: 400 for a pick that names neither or both, 404 for an IP or
 // proxy that isn't c's area's (another area's alike).
-func pickedProxy(w http.ResponseWriter, c adminCall, p *proxyPick) (url string, public, ok bool) {
+func pickedProxy(w http.ResponseWriter, c areaCall, p *proxyPick) (url string, public, ok bool) {
 	if p.Direct {
 		if p.IP != "" || p.ID != "" {
 			adminError(w, http.StatusBadRequest, adminBadRequest, "send proxy as direct, or as an ip and its proxy's id, not both")

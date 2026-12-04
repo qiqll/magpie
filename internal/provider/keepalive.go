@@ -126,6 +126,10 @@ func renewLogins(ctx context.Context, every time.Duration, atOnce int) []Renewal
 	}
 	ls := readLogins()
 	loginsMu.Unlock()
+	if _, ok := active["claude"]; !ok && claudeSignInUnsure() {
+		// Claude Code's own still, its sign-in read mid-write
+		active["claude"] = claudeHeldUser(ls)
+	}
 	// the lapsed after the due: one whose refresh is refused takes no due
 	// one's turn of atOnce (#4532), however it comes in logins.json
 	lapsedLast := func(l savedLogin) int {

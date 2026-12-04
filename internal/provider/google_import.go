@@ -192,6 +192,11 @@ func ImportGoogleAccountsWith(ctx context.Context, agent string, files []string,
 	if settings.AccountDiscoveryOff() {
 		return nil, errAccountDiscoveryOff
 	}
+	// antigravity keeps its built-in here (flyingfish, 2026-11-27): it
+	// imports as it did, an account moved onto its plugin aside
+	if PluginServes(agent) {
+		return nil, fmt.Errorf("%s accounts are its plugin's; magpie imports none of its own", agent)
+	}
 	app, ok := googleAppOf(agent)
 	if !ok {
 		return nil, fmt.Errorf("accounts can't be imported for %s", agent)

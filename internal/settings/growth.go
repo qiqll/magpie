@@ -14,11 +14,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/yetone/magpie/internal/lazyre"
 )
 
 // The windows a growth stage holds: the 5 hours, and the week (each of a
@@ -418,7 +419,7 @@ func growthTaken(own []GrowthPolicy, id, name string) bool {
 }
 
 // growthIDChars are the characters a policy's id is made of.
-var growthIDChars = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+var growthIDChars = lazyre.New(`^[A-Za-z0-9_-]+$`)
 
 // CheckGrowthPolicies says what is wrong with the user's own policies and
 // the default named (a *GrowthError), nil when nothing is: each has an id of letters,

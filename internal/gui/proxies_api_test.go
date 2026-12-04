@@ -20,46 +20,6 @@ import (
 	"github.com/yetone/magpie/internal/testenv"
 )
 
-// T-110: Settings › Network's saved proxies are set as one list, checked
-// as settings.Save checks a proxy, and come back in /api/settings; a
-// refused list keeps what was there.
-func TestSavedProxiesAPI(t *testing.T) {
-	dir := t.TempDir()
-	testenv.SetHome(t, dir)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
-	h := Handler(&openCounter{}, nil)
-	serve := func(body any) *httptest.ResponseRecorder {
-		t.Helper()
-		b, _ := json.Marshal(body)
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest("POST", "/api/settings/proxies", bytes.NewReader(b)))
-		return rec
-	}
-	rec := serve(map[string]any{"proxies": []map[string]string{{"name": "Home", "url": "http://me:s3cret@127.0.0.1:7890"}}})
-	var st struct {
-		Proxies []settings.SavedProxy `json:"proxies"`
-	}
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &st) != nil || len(st.Proxies) != 1 || st.Proxies[0].Name != "Home" {
-		t.Fatalf("set: %d %s", rec.Code, rec.Body)
-	}
-	if rec = serve(map[string]any{"proxies": []map[string]string{{"name": "Bad", "url": "ftp://me:s3cret@x:1"}}}); rec.Code < 400 || strings.Contains(rec.Body.String(), "s3cret") {
-		t.Fatalf("a bad proxy: %d %s", rec.Code, rec.Body)
-	}
-	if got := settings.Load().Proxies; len(got) != 1 || got[0].URL != "http://me:s3cret@127.0.0.1:7890" {
-		t.Fatalf("kept %+v", got)
-	}
-	// a whole Settings save from the page leaves them as they are
-	b, _ := json.Marshal(map[string]any{"theme": "dark"})
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("POST", "/api/settings", bytes.NewReader(b)))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("settings: %d %s", rec.Code, rec.Body)
-	}
-	if got := settings.Load().Proxies; len(got) != 1 {
-		t.Fatalf("a Settings save changed the saved proxies: %+v", got)
-	}
-}
-
 // A saved proxy's Test asks the trace page through that proxy, whatever
 // the proxy in force, and says it back without its login.
 func TestProxyCheckOfASavedProxy(t *testing.T) {

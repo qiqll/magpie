@@ -75,3 +75,11 @@ function growthListLoad(again) {
 }
 
 const growthAccountSave = (p, user, v) => accountAction("provider/accountgrowthpolicy", { id: p.id, account: user, growthPolicy: v }, t("Saved"));
+
+// growthCapWords: an account's cap pill (accountCapPill) while growth
+// policy g holds it, its label and its title
+function growthCapWords(g) {
+  const n = { n: g.week, five: g.fiveHours, week: g.week, policy: g.name };
+  return [t(g.fiveHours === g.week ? "Ramping up {n}%" : "Ramping up 5h {five}% · week {week}%", n),
+    t("Ramping up: {policy} holds this account at {five}% of its 5 hours and {week}% of its week for now, and more as its days go by. A cap set here holds in its place. Click to change", n)];
+}

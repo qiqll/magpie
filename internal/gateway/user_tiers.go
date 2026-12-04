@@ -496,11 +496,11 @@ func CheckUserTiers() error {
 	return nil
 }
 
-// tierOf is the tier of a request's user: UserTierHeader's, the default
+// userTierOf is the tier of a request's user: UserTierHeader's, the default
 // without it. bad is why the header's value can't be taken (a 400); err
 // that the tiers aren't known (user-tiers.json doesn't read, and never
 // did).
-func tierOf(h http.Header) (tier Tier, bad string, err error) {
+func userTierOf(h http.Header) (tier Tier, bad string, err error) {
 	t, err := loadTiers()
 	if err != nil {
 		return Tier{}, "", err

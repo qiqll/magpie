@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/proc"
 )
 
@@ -74,8 +74,29 @@ var desktopApps = map[string]desktopApp{
 	// on Discord: ~/.dsh shown as "CLI not found" and wired as the web
 	// profile with that app in use); deepseek-harness-desktop-bin unpacks a
 	// .deb of it into /opt/DeepSeek Harness, electron-builder's folder.
+	//
+	// The community's DSH NEXT and DSH Desktop (github.com/anywhere-labs/
+	// dsh-desktop, dshdesktop.cn; not DeepSeek's) are Electron shells
+	// around the same dsh runtime, on the same home and profile: ~/.dsh,
+	// profiles/desktop (dsh-desktop-next/src/data-directory.ts and
+	// desktop-contract.ts's DEFAULT_PROFILE; dsh-plugin-desktop's
+	// product-identity.ts), so they are dsh's app too (tresgrosplan on X:
+	// DSH NEXT not detected). DSH NEXT 2.0.24-next's arm64 dmg holds DSH
+	// NEXT.app, ai.deepseek.dsh.desktop.next, with the dsh it runs in
+	// Contents/Resources/app/package.json (dshAppVersion). Their package.json
+	// build: per-user NSIS installers under %LOCALAPPDATA%\Programs, the
+	// folder changeable, registered under the UUID v5 of the appId; a deb
+	// into /opt/<productName> with executableName dsh-desktop-next and
+	// dsh-desktop, and no scheme of their own. DSH Desktop Beta
+	// (ai.deepseek.dsh.desktop.beta) is left out: it keeps ~/.dsh-beta.
 	"dsh": {id: "com.deepseek.dsh", names: []string{"DeepSeek Harness.app"}, win: filepath.Join("DeepSeek Harness", "DeepSeek Harness.exe"), guid: "1bf39983-50d0-5fe0-9ef4-cece76f67c5e",
-		onLinux: &linuxApp{dirs: []string{"/usr/lib/deepseek-harness-desktop", "/opt/DeepSeek Harness"}, exe: "deepseek-harness", name: "DeepSeek Harness", scheme: "dsh"}},
+		onLinux: &linuxApp{dirs: []string{"/usr/lib/deepseek-harness-desktop", "/opt/DeepSeek Harness"}, exe: "deepseek-harness", name: "DeepSeek Harness", scheme: "dsh"},
+		more: []desktopApp{
+			{id: "ai.deepseek.dsh.desktop.next", names: []string{"DSH NEXT.app"}, win: filepath.Join("DSH NEXT", "DSH NEXT.exe"), guid: "4a513c97-f710-5eb4-97f6-b8e556e2c341",
+				onLinux: &linuxApp{dirs: []string{"/opt/DSH NEXT"}, exe: "dsh-desktop-next", name: "DSH NEXT"}},
+			{id: "ai.deepseek.dsh.desktop", names: []string{"DSH Desktop.app"}, win: filepath.Join("DSH Desktop", "DSH Desktop.exe"), guid: "85820364-4c28-594e-b046-8896b3669248",
+				onLinux: &linuxApp{dirs: []string{"/opt/DSH Desktop"}, exe: "dsh-desktop", name: "DSH Desktop"}},
+		}},
 	// DS Bot's desktop app (app/electron-builder.yml, 0.3.0: appId
 	// io.github.fei2411.dsbot, productName DS Bot, DS Bot.app; DeepSeek
 	// Bot, its name before) runs a DSH of its own on its data folder
@@ -96,6 +117,38 @@ var desktopApps = map[string]desktopApp{
 	// electron-builder registers it under, the UUID v5 of the appId in its
 	// namespace, as dsh's above is of com.deepseek.dsh. Linux's deb links
 	// /usr/bin/penguin, so Bin finds it there.
+	// mu's desktop app (desktop/packages/desktop/electron-builder.yml,
+	// qybaihe/mu b71cd18: appId io.github.qybaihe.mu, productName and
+	// executable mu) carries mu-agent itself (resources/harness) and runs
+	// it on the CLI's agent folder (MU_AGENT_DIR, kyrn/naming.ts), so it
+	// needs no CLI. Windows' assisted NSIS installer and its guid as
+	// penguin's below; Linux's deb puts it in /opt/mu (v0.3.9's
+	// mu-0.3.9-linux-amd64.deb), whose /usr/bin/mu link is no mu-agent
+	// (notMuAgent).
+	"mu": {id: "io.github.qybaihe.mu", names: []string{"mu.app"}, win: filepath.Join("mu", "mu.exe"), guid: "8be59721-9051-5f2b-8372-96932fdbf5da",
+		onLinux: &linuxApp{dirs: []string{"/opt/mu"}, exe: "mu", name: "mu", scheme: "mu"}},
+	// Craft Agents (apps/electron/electron-builder.yml, 0.15.8: appId
+	// com.lukilabs.craft-agent, productName Craft Agents) reads its config
+	// folder on its own (craftagents.go). Its NSIS installer is one-click
+	// and per user, so electron-builder names the folder under
+	// %LOCALAPPDATA%\Programs after the package, @craft-agent/electron
+	// with its "/" taken out (getWindowsInstallationDirName; the README's
+	// own path); guid is the UUID v5 of the appId, as dsh's above.
+	"craft-agents": {id: "com.lukilabs.craft-agent", names: []string{"Craft Agents.app"}, win: filepath.Join("@craft-agentelectron", "Craft Agents.exe"), guid: "61dc82ee-e3b9-557b-98c4-20b9178a0f78"},
+	// Tuanjie Cowork (2.1.6-stable: Tuanjie Cowork.app,
+	// dev.codelycowork.desktop, a Tauri app) reads ~/.codely on its own
+	// (tuanjiecowork.go). Its Windows build is a Tauri NSIS installer, whose
+	// per-user folder isn't under %LOCALAPPDATA%\Programs, so on Windows
+	// it is found by its ~/.codely folder alone.
+	"tuanjie-cowork": {id: "dev.codelycowork.desktop", names: []string{"Tuanjie Cowork.app"}},
+	// Kun (electron-builder.config.cjs, 0.4.5: appId
+	// com.xingyuzhong.deepseekgui from its DeepSeek GUI days, productName
+	// Kun, package kun-gui). Its Windows installer is a per-user assisted
+	// NSIS one, so it goes to %LOCALAPPDATA%\Programs\Kun unless the user
+	// picks another folder; guid is the UUID v5 of the appId, as dsh's
+	// above. Its deb installs /opt/Kun, with the kun:// scheme.
+	"kun": {id: "com.xingyuzhong.deepseekgui", names: []string{"Kun.app"}, win: filepath.Join("Kun", "Kun.exe"), guid: "af3c880c-15f8-5a1f-a7e8-6e299ab90803",
+		onLinux: &linuxApp{dirs: []string{"/opt/Kun"}, exe: "kun-gui", name: "Kun", scheme: "kun"}},
 	"penguin": {id: "com.prismshadow.penguinharness", names: []string{"PenguinHarness.app"}, win: filepath.Join("PenguinHarness", "PenguinHarness.exe"), guid: "8bb9acb7-2bdc-596b-9669-7b014ab1c47f"},
 	// The CodeBuddy IDE (Tencent's VS Code fork, 4.12.2: CodeBuddy.app,
 	// com.tencent.codebuddy, from codebuddy.ai; CodeBuddy CN.app,
@@ -104,9 +157,18 @@ var desktopApps = map[string]desktopApp{
 	// and needs no CLI. Its Windows install folder isn't known here, so on
 	// Windows only the rule that a desktop app's folder is never gone holds.
 	// Antigravity's app (antigravity.go), not Antigravity IDE
-	// (com.google.antigravity-ide). Its Windows and Linux installs aren't
-	// known here: there the file its backend writes finds it.
-	"antigravity": {id: "com.google.antigravity", names: []string{"Antigravity.app"}},
+	// (com.google.antigravity-ide). On Windows Google's
+	// Antigravity-x64.exe (2.32.1 from antigravity.google/download) is
+	// electron-builder's per-user NSIS installer, package antigravity: a
+	// real 2.30.0 install on the Windows box is
+	// %LOCALAPPDATA%\Programs\antigravity\Antigravity.exe, registered
+	// under HKCU's Uninstall\121a0be4-… (the UUID v5 of
+	// com.google.antigravity, as dsh's) with its DisplayVersion. A fresh
+	// install writes no ~/.gemini/antigravity, so with only the file its
+	// backend writes the app went unfound there (JJasonsun on Discord).
+	// Linux has only a tarball to unpack anywhere, which writes no desktop
+	// entry: there the file its backend writes finds it.
+	"antigravity": {id: "com.google.antigravity", names: []string{"Antigravity.app"}, win: filepath.Join("antigravity", "Antigravity.exe"), guid: "121a0be4-63bd-531e-acf8-fc3924c7e984"},
 	// MiniMax Code Desktop (3.1.10: MiniMax Code.app, com.minimax.agent.cn
 	// from filecdn.minimax.chat, com.minimax.agent from file.cdn.minimax.io;
 	// app-identity.js) runs the mcode runtime on ~/.minimax/config.yaml, as
@@ -116,8 +178,47 @@ var desktopApps = map[string]desktopApp{
 	// folder is the default's, not read from an install.
 	"minimax-code": {id: "com.minimax.agent.cn", names: []string{"MiniMax Code.app"}, win: filepath.Join("MiniMax Code", "MiniMax Code.exe"),
 		more: []desktopApp{{id: "com.minimax.agent", names: []string{"MiniMax Code.app"}}}},
+	// Vibe Desktop, Mistral Vibe's desktop app (vibe.go), from Mistral's
+	// own builds (storage.googleapis.com/mistralai-ci-desktop-app, the
+	// Homebrew cask mistral-vibe-app's source): 1.3.0's Vibe.app,
+	// ai.mistral.lechat.desktop, team 8FQF64XL6Y, package le-chat-desktop.
+	// Its Windows installer, vibe-1.3.0-setup.exe, is electron-builder's
+	// one-click per-user NSIS: its script installs to
+	// %LOCALAPPDATA%\Programs\le-chat-desktop\Vibe.exe and registers
+	// HKCU\Software\102a3a1f-… (the UUID v5 of the appId, as dsh's).
+	// There is no Linux build.
+	"vibe": {id: "ai.mistral.lechat.desktop", names: []string{"Vibe.app"}, win: filepath.Join("le-chat-desktop", "Vibe.exe"), guid: "102a3a1f-fbe2-52e4-bb21-8e6b977cc08e"},
+	// Nowledge Mem (0.10.121: Nowledge Mem.app, co.nowledge.mem.desktop, a
+	// Tauri app) keeps its config folder only once it has been opened.
+	"nowledge-mem": {id: "co.nowledge.mem.desktop", names: []string{"Nowledge Mem.app"}},
 	"codebuddy": {id: "com.tencent.codebuddy", names: []string{"CodeBuddy.app"},
 		more: []desktopApp{{id: "com.tencent.codebuddycn", names: []string{"CodeBuddy CN.app"}}}},
+	// The apps magpie is added to by an import link, each found by its
+	// data folder, which an uninstall leaves behind (macAppRemoved).
+	// Cindy 0.1.94's brand identity: com.xd.cindycn for its cn build (data
+	// in Cindy), com.xd.cindy for its global one (CindyGlobal), both
+	// Cindy.app. AionUi's and Cherry Studio's from their electron-builder.yml.
+	"cindy": {id: "com.xd.cindycn", names: []string{"Cindy.app"},
+		more: []desktopApp{{id: "com.xd.cindy", names: []string{"Cindy.app"}}}},
+	"aionui":       {id: "com.aionui.app", names: []string{"AionUi.app"}},
+	"cherrystudio": {id: "com.kangfenmao.CherryStudio", names: []string{"Cherry Studio.app"}},
+}
+
+// removedOS is the system macAppRemoved judges for; a var so a test on
+// another one can ask for a Mac's answer.
+var removedOS = runtime.GOOS
+
+// macAppRemoved says the desktop app of agent id is gone from this Mac: no
+// bundle of any of its builds in the app folders, or where Spotlight has
+// one. An app found by its data folder alone (Cindy, AionUi, Cherry
+// Studio) leaves the folder, and its database with magpie in it, behind
+// when it is uninstalled, and its row stayed on the Agents page, added,
+// with nothing to take it off (Alex on Discord, 11-25: Cindy). Never said
+// elsewhere: where these apps install on Windows and Linux is a path
+// magpie hasn't checked, and the folder is taken as it was.
+func macAppRemoved(id string) bool {
+	app, ok := desktopApps[id]
+	return ok && removedOS == "darwin" && !slices.ContainsFunc(app.builds(), macBundle)
 }
 
 // appFolders are where apps are installed; a var so tests can point it
@@ -226,8 +327,8 @@ func registeredExeDir(v string) string {
 }
 
 var (
-	plistIDRe      = regexp.MustCompile(`<key>CFBundleIdentifier</key>\s*<string>([^<]+)</string>`)
-	plistVersionRe = regexp.MustCompile(`<key>CFBundleShortVersionString</key>\s*<string>([^<]+)</string>`)
+	plistIDRe      = lazyre.New(`<key>CFBundleIdentifier</key>\s*<string>([^<]+)</string>`)
+	plistVersionRe = lazyre.New(`<key>CFBundleShortVersionString</key>\s*<string>([^<]+)</string>`)
 )
 
 // macBundle reports whether app's bundle is in one of appFolders, under one
@@ -388,17 +489,17 @@ type keptSubs struct {
 // none elsewhere. A var so tests never ask this machine's Spotlight.
 var spotlightApps = spotlightBundles
 
-// spotlight keeps each bundle id's answer for spotlightFresh: the Agents
-// page asks whether an app is installed on every read, and an app that
-// isn't anywhere would ask mdfind each time.
+// spotlight keeps Spotlight's answer for every bundle id desktopApps
+// names, asked in one mdfind (13 one by one took ~0.7s, each request that
+// came after spotlightFresh waiting on them under the lock). An answer
+// older than spotlightFresh is still given while one goroutine asks
+// again, so only the first ask after start waits.
 var spotlight struct {
 	sync.Mutex
-	m map[string]spotlightAnswer
-}
-
-type spotlightAnswer struct {
-	paths []string
-	at    time.Time
+	m       map[string][]string
+	at      time.Time
+	asking  bool
+	settled chan struct{}
 }
 
 const spotlightFresh = 5 * time.Minute
@@ -408,31 +509,119 @@ const spotlightFresh = 5 * time.Minute
 // developer's own apps (#1823) from every package that asks for one.
 const spotlightSandbox = "MAGPIE_TEST_SANDBOX"
 
+// spotlightIDs are the bundle ids of every desktop app magpie knows.
+func spotlightIDs() []string {
+	var ids []string
+	for _, app := range desktopApps {
+		for _, b := range app.builds() {
+			if b.id != "" && !slices.Contains(ids, b.id) {
+				ids = append(ids, b.id)
+			}
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// spotlightAttr separates a path from its bundle id in mdfind -attr's
+// lines: "/Applications/ChatGPT.app   kMDItemCFBundleIdentifier = com.openai.codex".
+const spotlightAttr = "   kMDItemCFBundleIdentifier = "
+
+// spotlightAsk asks Spotlight once for the bundles of ids, by id; nil
+// when mdfind failed, so the answer before it stays.
+var spotlightAsk = func(ids []string) map[string][]string {
+	q := make([]string, len(ids))
+	for i, id := range ids {
+		q[i] = "kMDItemCFBundleIdentifier == '" + id + "'"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := proc.CommandContext(ctx, "mdfind", "-attr", "kMDItemCFBundleIdentifier", strings.Join(q, " || ")).Output()
+	if err != nil {
+		return nil
+	}
+	return spotlightParse(string(out), ids)
+}
+
+// spotlightParse reads mdfind -attr kMDItemCFBundleIdentifier's lines
+// into the paths of each of ids.
+func spotlightParse(out string, ids []string) map[string][]string {
+	m := make(map[string][]string, len(ids))
+	for _, id := range ids {
+		m[id] = nil
+	}
+	for _, line := range strings.Split(out, "\n") {
+		i := strings.LastIndex(line, spotlightAttr)
+		if i < 0 {
+			continue
+		}
+		p, id := strings.TrimSpace(line[:i]), strings.TrimSpace(line[i+len(spotlightAttr):])
+		// an app dragged to the Trash, as a Mac app is uninstalled,
+		// is still in Spotlight: it isn't installed
+		if _, ok := m[id]; ok && p != "" && !inTrash(p) {
+			m[id] = append(m[id], p)
+		}
+	}
+	return m
+}
+
 func spotlightBundles(id string) []string {
 	if runtime.GOOS != "darwin" || os.Getenv(spotlightSandbox) != "" {
 		return nil
 	}
+	return spotlightKept(id)
+}
+
+// spotlightKept is id's bundles from the kept answer, asking Spotlight
+// (spotlightAsk) for the first or when it is older than spotlightFresh.
+func spotlightKept(id string) []string {
+	spotlight.Lock()
+	if spotlight.m != nil {
+		if time.Since(spotlight.at) >= spotlightFresh && !spotlight.asking {
+			spotlight.asking = true
+			go spotlightRefresh()
+		}
+		paths := spotlight.m[id]
+		spotlight.Unlock()
+		return paths
+	}
+	// the first ask: wait for it, once for every caller
+	if !spotlight.asking {
+		spotlight.asking = true
+		spotlight.settled = make(chan struct{})
+		go spotlightRefresh()
+	}
+	settled := spotlight.settled
+	spotlight.Unlock()
+	<-settled
 	spotlight.Lock()
 	defer spotlight.Unlock()
-	if a, ok := spotlight.m[id]; ok && time.Since(a.at) < spotlightFresh {
-		return a.paths
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	var paths []string
-	out, err := proc.CommandContext(ctx, "mdfind", "kMDItemCFBundleIdentifier == '"+id+"'").Output()
-	if err == nil {
-		for _, p := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-			if p = strings.TrimSpace(p); p != "" {
-				paths = append(paths, p)
-			}
+	return spotlight.m[id]
+}
+
+// spotlightRefresh asks Spotlight for every known id and keeps the answer.
+func spotlightRefresh() {
+	m := spotlightAsk(spotlightIDs())
+	spotlight.Lock()
+	defer spotlight.Unlock()
+	if m != nil || spotlight.m == nil {
+		if m == nil {
+			m = map[string][]string{}
 		}
+		spotlight.m = m
 	}
-	if spotlight.m == nil {
-		spotlight.m = map[string]spotlightAnswer{}
+	spotlight.at = time.Now()
+	spotlight.asking = false
+	if spotlight.settled != nil {
+		close(spotlight.settled)
+		spotlight.settled = nil
 	}
-	spotlight.m[id] = spotlightAnswer{paths: paths, at: time.Now()}
-	return paths
+}
+
+// inTrash reports whether p is in a Mac's Trash: the user's ~/.Trash, or
+// a volume's .Trashes.
+func inTrash(p string) bool {
+	return strings.Contains(p, "/.Trash/") || strings.Contains(p, "/.Trashes/")
 }
 
 // AppVersion is the version of the agent's desktop app installed here, ""
@@ -491,7 +680,7 @@ func (app desktopApp) linuxDir() string {
 	return dir
 }
 
-var linuxPackageVersionRe = regexp.MustCompile(`"version"\s*:\s*"([^"]+)"`)
+var linuxPackageVersionRe = lazyre.New(`"version"\s*:\s*"([^"]+)"`)
 
 // linuxVersion is the version of the app's Linux package, from its
 // resources/linux-package-metadata.json ({"codexAppBrand":"chatgpt",

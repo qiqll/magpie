@@ -44,9 +44,9 @@ func holdHours(t *testing.T, h *int) {
 	}
 }
 
-// claudeAsk is a Messages request of the claude subscription, its caller
+// claudeHeldAsk is a Messages request of the claude subscription, its caller
 // named by headers h.
-func claudeAsk(s *Server, h map[string]string) *httptest.ResponseRecorder {
+func claudeHeldAsk(s *Server, h map[string]string) *httptest.ResponseRecorder {
 	return postAt(s, "/v1/messages", `{"model":"claude/claude-sonnet-5","max_tokens":50,"messages":[{"role":"user","content":"ping"}]}`, h)
 }
 
@@ -87,7 +87,7 @@ func TestAuthFailedHoldsTheUser(t *testing.T) {
 	s := New()
 	bob := map[string]string{UserHeader: "bob"}
 
-	heldAnswer(t, claudeAsk(s, bob), until, now)
+	heldAnswer(t, claudeHeldAsk(s, bob), until, now)
 	if runs := runsOf(t, log); runs != "own" {
 		t.Fatalf("Claude runs %q: the spare was asked", runs)
 	}
@@ -105,7 +105,7 @@ func TestAuthFailedHoldsTheUser(t *testing.T) {
 
 	// held: told the same reset, nothing run
 	move(time.Hour)
-	heldAnswer(t, claudeAsk(s, bob), until, now.Add(time.Hour))
+	heldAnswer(t, claudeHeldAsk(s, bob), until, now.Add(time.Hour))
 	if runs := runsOf(t, log); runs != "own" {
 		t.Fatalf("a held request ran Claude Code: %q", runs)
 	}
@@ -113,7 +113,7 @@ func TestAuthFailedHoldsTheUser(t *testing.T) {
 		t.Fatalf("the held request's row: %+v", r)
 	}
 	// another user isn't held, and is served by the spare
-	if rec := claudeAsk(s, map[string]string{UserHeader: "alice"}); rec.Code != 200 {
+	if rec := claudeHeldAsk(s, map[string]string{UserHeader: "alice"}); rec.Code != 200 {
 		t.Fatalf("another user: %d %s", rec.Code, rec.Body.String())
 	}
 	if runs := runsOf(t, log); runs != "own,tok-spare" {
@@ -121,7 +121,7 @@ func TestAuthFailedHoldsTheUser(t *testing.T) {
 	}
 	// the hold ends with its time
 	move(time.Duration(settings.DefaultAuthHoldHours) * time.Hour)
-	if rec := claudeAsk(s, bob); rec.Code != 200 {
+	if rec := claudeHeldAsk(s, bob); rec.Code != 200 {
 		t.Fatalf("after the hold: %d %s", rec.Code, rec.Body.String())
 	}
 }
@@ -133,12 +133,12 @@ func TestAuthHoldSurvivesARestartAndReleases(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	holdClockAt(t, now)
 	bob := map[string]string{UserHeader: "bob"}
-	claudeAsk(New(), bob)
+	claudeHeldAsk(New(), bob)
 	authHolds.Lock()
 	authHolds.stamp, authHolds.holds = "", nil // as a new process
 	authHolds.Unlock()
 	until := now.Add(time.Duration(settings.DefaultAuthHoldHours) * time.Hour)
-	heldAnswer(t, claudeAsk(New(), bob), until, now)
+	heldAnswer(t, claudeHeldAsk(New(), bob), until, now)
 	hs, err := AuthHolds()
 	if err != nil || len(hs) != 1 || hs[0].Kind != "user" || hs[0].Who != "bob" || hs[0].Account != "me@example.com" {
 		t.Fatalf("holds %+v %v", hs, err)
@@ -146,7 +146,7 @@ func TestAuthHoldSurvivesARestartAndReleases(t *testing.T) {
 	if err := ReleaseAuthHold("user:bob"); err != nil {
 		t.Fatal(err)
 	}
-	if rec := claudeAsk(New(), bob); rec.Code != 200 {
+	if rec := claudeHeldAsk(New(), bob); rec.Code != 200 {
 		t.Fatalf("released, still held: %d %s", rec.Code, rec.Body.String())
 	}
 	if err := ReleaseAuthHold("user:bob"); err == nil {
@@ -167,7 +167,7 @@ func TestAuthHoldHolders(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			claudeSubscriptionFirstSays(t, authRefused)
 			holdClockAt(t, time.Now())
-			rec := claudeAsk(New(), c.h)
+			rec := claudeHeldAsk(New(), c.h)
 			hs, _ := AuthHolds()
 			if c.kind == "" {
 				if len(hs) != 0 || rec.Code == http.StatusTooManyRequests && rec.Header().Get(UserLimitHeader) == "held" {
@@ -193,7 +193,7 @@ func TestAuthHoldsUnreadable(t *testing.T) {
 	if err := os.WriteFile(authHoldsPath(), []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rec := claudeAsk(New(), map[string]string{UserHeader: "carol"})
+	rec := claudeHeldAsk(New(), map[string]string{UserHeader: "carol"})
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "auth-holds.json") {
 		t.Fatalf("unreadable holds: %d %s", rec.Code, rec.Body.String())
 	}
@@ -202,7 +202,7 @@ func TestAuthHoldsUnreadable(t *testing.T) {
 	authHolds.Lock()
 	authHolds.stamp = ""
 	authHolds.Unlock()
-	heldAnswer(t, claudeAsk(New(), map[string]string{UserHeader: "carol"}), now.Add(time.Hour), now)
+	heldAnswer(t, claudeHeldAsk(New(), map[string]string{UserHeader: "carol"}), now.Add(time.Hour), now)
 }
 
 // With the hold at 0, nobody is held: the request is told as it was
@@ -215,14 +215,14 @@ func TestAuthHoldOff(t *testing.T) {
 	holdHours(t, &zero)
 	s := New()
 	bob := map[string]string{UserHeader: "bob"}
-	rec := claudeAsk(s, bob)
+	rec := claudeHeldAsk(s, bob)
 	if rec.Header().Get(UserLimitHeader) == "held" || runsOf(t, log) != "own" {
 		t.Fatalf("held with the hold off: %d %v (runs %q)", rec.Code, rec.Header(), runsOf(t, log))
 	}
 	if hs, _ := AuthHolds(); len(hs) != 0 {
 		t.Fatalf("holds %+v", hs)
 	}
-	if rec := claudeAsk(s, bob); rec.Code != 200 {
+	if rec := claudeHeldAsk(s, bob); rec.Code != 200 {
 		t.Fatalf("the next request: %d %s", rec.Code, rec.Body.String())
 	}
 }

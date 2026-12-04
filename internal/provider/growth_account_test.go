@@ -31,9 +31,9 @@ func freshReadings(t *testing.T) {
 	t.Cleanup(forget)
 }
 
-// heldAt is the share the gateway holds the account's window at, 100 for
+// growthHeldAt is the share the gateway holds the account's window at, 100 for
 // none, as AccountGrowth says it.
-func heldAt(t *testing.T, w string) int {
+func growthHeldAt(t *testing.T, w string) int {
 	t.Helper()
 	if s, _ := AccountCapsOf("codex", "new@example.com").Of(w); s > 0 {
 		return s
@@ -58,7 +58,7 @@ func TestAccountGrowthIsTheGatewaysHold(t *testing.T) {
 		for d := 0; d <= 12; d++ {
 			addedAgo(t, "codex", "new@example.com", time.Duration(d)*24*time.Hour+time.Hour)
 			g := AccountGrowthOf("codex", "new@example.com", time.Now())
-			f, w, o := heldAt(t, "5 hours"), heldAt(t, "Weekly"), heldAt(t, "7 days · Opus")
+			f, w, o := growthHeldAt(t, "5 hours"), growthHeldAt(t, "Weekly"), growthHeldAt(t, "7 days · Opus")
 			if f == 100 && w == 100 {
 				if g != nil {
 					t.Errorf("%s day %d: the gateway holds nothing, the row says %+v", p.ID, d, g)
@@ -147,7 +147,7 @@ func TestSkipGrowth(t *testing.T) {
 	if err := SetWindowCap("codex", "new@example.com", "7 days", 70); err != nil {
 		t.Fatal(err)
 	}
-	if s := heldAt(t, "7 days"); s != 70 {
+	if s := growthHeldAt(t, "7 days"); s != 70 {
 		t.Fatalf("the user's own week: %d%%", s)
 	}
 	if g := AccountGrowthOf("codex", "new@example.com", time.Now()); g == nil || g.FiveHours != 50 || g.Week != 100 {
@@ -180,7 +180,7 @@ func TestSkipGrowth(t *testing.T) {
 	if err := SetWindowCap("codex", "new@example.com", "5 hours", 60); err != nil {
 		t.Fatal(err)
 	}
-	if s := heldAt(t, "5 hours"); s != 60 {
+	if s := growthHeldAt(t, "5 hours"); s != 60 {
 		t.Errorf("a share set after the skip: %d%%", s)
 	}
 	if err := SetWindowCap("codex", "new@example.com", "5 hours", 0); err != nil {
@@ -188,7 +188,7 @@ func TestSkipGrowth(t *testing.T) {
 	}
 	// the skip is the account's, not the window's (T-140): set back to
 	// follow the account, the window is still let go
-	if s := heldAt(t, "5 hours"); s != 100 {
+	if s := growthHeldAt(t, "5 hours"); s != 100 {
 		t.Errorf("set back to follow the account, skipped still: %d%%", s)
 	}
 	if g := AccountGrowthOf("codex", "new@example.com", time.Now()); g != nil {
@@ -238,7 +238,7 @@ func TestSkipGrowthNeverRead(t *testing.T) {
 	}
 	for _, ws := range growthWindows {
 		for _, w := range ws {
-			if h := heldAt(t, w); h != 100 {
+			if h := growthHeldAt(t, w); h != 100 {
 				t.Errorf("never read, %s held at %d%%", w, h)
 			}
 		}

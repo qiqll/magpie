@@ -40,6 +40,8 @@ window.lapsedDraw = function (box) {
 const signInProxyFrom = {
   picked: "picked for this sign-in", account: "this account's own", subscription: "this subscription's own",
   settings: "magpie's global proxy", environment: "magpie's own environment", system: "the system's proxy",
+  shell: "the login shell's proxy", gone: "a saved proxy that isn't there any more, so nothing was sent",
+  "taken back": "its area's proxy IP was taken back, so nothing was sent",
   direct: "magpie's global proxy is set to none", none: "no proxy is set anywhere",
   invalid: "the proxy set can't be read, so magpie's own environment was kept",
 };

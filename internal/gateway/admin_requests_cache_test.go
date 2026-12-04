@@ -56,7 +56,7 @@ func TestAdminRequestsPagesFromIndex(t *testing.T) {
 	}
 	oldest := w.now.Add(-15 * time.Minute)
 	whole, _ := countVisits(t, func(since time.Time) bool { return !since.After(oldest) })
-	path := AdminPath + "/usage/requests?period=7d&limit=2"
+	path := AreaAdminPath + "/usage/requests?period=7d&limit=2"
 	p, _ := w.page(t, w.aKey, path)
 	if whole() != 1 || p.Total != 6 || len(p.Rows) != 2 {
 		t.Fatalf("first page: %d whole reads, %+v", whole(), p)
@@ -104,7 +104,7 @@ func rowsOf(t *testing.T, id, query string, now time.Time, after *rowKey) reques
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()
-	sc, ok := scopeOf(rec, []area.Area{a})
+	sc, ok := areaScopeOf(rec, []area.Area{a})
 	if !ok {
 		t.Fatal(rec.Body)
 	}
@@ -153,13 +153,13 @@ func TestAdminRequestsIndexFollowsAccounts(t *testing.T) {
 		usage.Append(usage.Record{Time: w.now.Add(-time.Duration(i+1) * time.Minute), Provider: "plan", ProviderKeyID: w.aFP, Model: "m1", Status: 200})
 	}
 	usage.Append(usage.Record{Time: w.now.Add(-30 * time.Second), Provider: "plan", ProviderKeyID: fp, Model: "m1", Status: 200})
-	path := AdminPath + "/usage/requests?period=7d&limit=1"
+	path := AreaAdminPath + "/usage/requests?period=7d&limit=1"
 	p, _ := w.page(t, w.aKey, path)
 	if p.Total != 3 {
 		t.Fatalf("before the claim: %+v", p)
 	}
 	b, _ := json.Marshal(map[string]string{"provider": "plan", "name": "second", "key": secret})
-	if c, body := w.do("POST", AdminPath+"/accounts/key", lanPeer, w.aKey, string(b)); c != http.StatusCreated {
+	if c, body := w.do("POST", AreaAdminPath+"/accounts/key", lanPeer, w.aKey, string(b)); c != http.StatusCreated {
 		t.Fatal(c, body)
 	}
 	p, _ = w.page(t, w.aKey, path+"&cursor="+p.Next)
@@ -227,7 +227,7 @@ func TestAdminRequestsPageStopsAtItsRows(t *testing.T) {
 		was(since, func(r usage.Record) bool { mu.Lock(); read++; mu.Unlock(); return fn(r) })
 	}
 	t.Cleanup(func() { visitLedger = was })
-	path := AdminPath + "/usage/requests?period=7d&limit=2"
+	path := AreaAdminPath + "/usage/requests?period=7d&limit=2"
 	p, _ := w.page(t, w.aKey, path)
 	c, _ := cursorOf(p.Next)
 	c.After = rowKey{T: w.now.Add(-37*time.Minute - time.Second).UnixNano()} // the far end: req-c and req-b after it

@@ -41,7 +41,9 @@ type GatewayKeyLimit struct {
 	// Limited is false for a key the remote holds to no limit.
 	Limited bool `json:"limited"`
 	// Period is "day", "week", "month", "days" (a cycle of Days days) or
-	// "hours" (of Hours hours).
+	// "hours" (of Hours hours), "total" (until reset by hand) or "account"
+	// (one subscription account's window there; Reset zero while the
+	// remote can't read it).
 	Period string    `json:"period,omitempty"`
 	Days   int       `json:"days,omitempty"`
 	Hours  int       `json:"hours,omitempty"`
@@ -65,6 +67,9 @@ type remoteKeyAnswer struct {
 	Key     string           `json:"key"`
 	Limit   *remoteKeyLimit  `json:"limit"`
 	Limits  []remoteKeyLimit `json:"limits"`
+	// Full: the key may use all of that magpie, as its owner does (the
+	// gateway's fullCaller); false from a magpie too old to say.
+	Full bool `json:"full"`
 }
 
 type remoteKeyLimit struct {
@@ -201,13 +206,18 @@ func keyLimitCard(a *remoteKeyAnswer) (*GatewayKeyLimit, []QuotaWindow) {
 			// key's
 			continue
 		}
-		reset := x.Reset
+		resets := &x.Reset
+		if x.Period == "total" || x.Reset.IsZero() {
+			// it never ends by itself, or follows an account's window
+			// whose reset the remote can't read now
+			resets = nil
+		}
 		if x.TokenLimit > 0 {
-			ws = append(ws, QuotaWindow{Name: keyWindowName("Tokens", x.Period), Used: share(float64(x.Tokens), float64(x.TokenLimit)), ResetsAt: &reset,
+			ws = append(ws, QuotaWindow{Name: keyWindowName("Tokens", x.Period), Used: share(float64(x.Tokens), float64(x.TokenLimit)), ResetsAt: resets,
 				Amount: float64(x.Tokens), Limit: float64(x.TokenLimit), Unit: "tokens"})
 		}
 		if x.CostLimit > 0 {
-			ws = append(ws, QuotaWindow{Name: keyWindowName("Spend", x.Period), Used: share(x.Cost, x.CostLimit), ResetsAt: &reset,
+			ws = append(ws, QuotaWindow{Name: keyWindowName("Spend", x.Period), Used: share(x.Cost, x.CostLimit), ResetsAt: resets,
 				Amount: math.Round(x.Cost*100) / 100, Limit: x.CostLimit, Unit: "USD"})
 		}
 	}
@@ -235,13 +245,15 @@ func keyWindowName(what, period string) string {
 		return what + " this week"
 	case "month":
 		return what + " this month"
+	case "total":
+		return what + " in total"
 	}
 	return what + " this cycle"
 }
 
 // askRemoteKeyLimit asks p's gateway, with key, for that key's limit.
 func askRemoteKeyLimit(ctx context.Context, p Provider, key string) (*remoteKeyAnswer, error) {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	ctx, cancel := context.WithTimeout(p.Via(ctx), 8*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.Anthropic+RemoteKeyLimitPath, nil)
 	if err != nil {
@@ -259,7 +271,7 @@ func askRemoteKeyLimit(ctx context.Context, p Provider, key string) (*remoteKeyA
 	case res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusMethodNotAllowed:
 		return nil, errors.New(errRemoteNoKeyLimit)
 	case res.StatusCode == http.StatusForbidden:
-		return nil, errors.New(errRemoteNotShared)
+		return nil, remoteRefused(p, res, b)
 	case res.StatusCode == http.StatusUnauthorized:
 		return nil, errors.New(errRemoteKey)
 	case res.StatusCode < 200 || res.StatusCode >= 300:
@@ -280,4 +292,27 @@ func askRemoteKeyLimit(ctx context.Context, p Provider, key string) (*remoteKeyA
 		return nil, fmt.Errorf("%s answered its key's limit in a form magpie doesn't read", remoteName(p))
 	}
 	return &a, nil
+}
+
+// RemoteKeyFull is whether every key p uses may use all of the magpie it
+// reaches, as that magpie's owner does (the gateway's fullCaller): no
+// budget, models, accounts or MCP servers it is held to, not read-only,
+// issued or expiring. A Remote magpie added with such keys is the user's
+// own hub, and takes its MCP servers, skills and prompts at once
+// (library.AddedRemote; starballl on X). A magpie that can't say, or
+// can't be reached, is not: unknown is not full.
+func RemoteKeyFull(ctx context.Context, p Provider) bool {
+	if !p.IsRemoteMagpie() || p.Account != nil || p.Anthropic == "" {
+		return false
+	}
+	_, keys := remoteKeys(p)
+	if len(keys) == 0 {
+		return false
+	}
+	for _, k := range keys {
+		if a, err := askRemoteKeyLimit(ctx, p, k); err != nil || !a.Full {
+			return false
+		}
+	}
+	return true
 }

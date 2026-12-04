@@ -20,7 +20,7 @@ import (
 func openSignIns(t *testing.T, do adminDo, console, id string, agents ...string) {
 	t.Helper()
 	b, _ := json.Marshal(map[string]any{"signIns": agents})
-	if c, body := do("POST", AdminPath+"/areas/"+id+"/update", lanPeer, console, string(b)); c != http.StatusOK {
+	if c, body := do("POST", AreaAdminPath+"/areas/"+id+"/update", lanPeer, console, string(b)); c != http.StatusOK {
 		t.Fatalf("opening %v: %d %s", agents, c, body)
 	}
 }
@@ -57,7 +57,7 @@ func TestAdminSignInChatGPTAPIPasted(t *testing.T) {
 	t.Cleanup(oai.Close)
 	t.Cleanup(provider.SIWCForTest(oai.URL, oai.URL+"/v1"))
 
-	c, body := do("POST", AdminPath+"/signin", lanPeer, key, `{"agent":"chatgpt-api","way":"paste-url"}`)
+	c, body := do("POST", AreaAdminPath+"/signin", lanPeer, key, `{"agent":"chatgpt-api","way":"paste-url"}`)
 	if c != http.StatusOK {
 		t.Fatal("start:", c, body)
 	}
@@ -79,7 +79,7 @@ func TestAdminSignInChatGPTAPIPasted(t *testing.T) {
 	back := url.Values{"code": {"the-code"}, "state": {q.Get("state")}, "client_id": {"oaiapp_1"}}
 	paste := func(addr string) (int, string) {
 		b, _ := json.Marshal(map[string]string{"url": addr})
-		return do("POST", AdminPath+"/signin/"+st.ID+"/callback", lanPeer, key, string(b))
+		return do("POST", AreaAdminPath+"/signin/"+st.ID+"/callback", lanPeer, key, string(b))
 	}
 	other := *redirect
 	other.Host = "127.0.0.1:1"
@@ -95,7 +95,7 @@ func TestAdminSignInChatGPTAPIPasted(t *testing.T) {
 	deadline := time.Now().Add(10 * time.Second)
 	for st.State == "waiting" && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
-		_, body = do("GET", AdminPath+"/signin/"+st.ID, lanPeer, key, "")
+		_, body = do("GET", AreaAdminPath+"/signin/"+st.ID, lanPeer, key, "")
 		json.Unmarshal([]byte(body), &st)
 	}
 	ref := provider.ChatGPTAPIID + "/" + provider.LoginID(provider.ChatGPTAPIID, "area@example.com")
@@ -132,7 +132,7 @@ func TestAdminSignInCopilotSite(t *testing.T) {
 		`{"agent":"copilot","site":"https://a.ghe.com"}`:           "a.ghe.com",
 	} {
 		started = nil
-		c, out := do("POST", AdminPath+"/signin", lanPeer, key, body)
+		c, out := do("POST", AreaAdminPath+"/signin", lanPeer, key, body)
 		if c != http.StatusOK || len(started) != 1 || started[0].Site != want || !started[0].Area {
 			t.Fatalf("%s: %d %s, started %+v", body, c, out, started)
 		}
@@ -149,16 +149,16 @@ func TestAdminSignInCopilotSite(t *testing.T) {
 		strings.Repeat("a", 64) + ".ghe.com"} {
 		started = nil
 		b, _ := json.Marshal(map[string]string{"agent": "copilot", "way": "device", "site": site})
-		if c, out := do("POST", AdminPath+"/signin", lanPeer, key, string(b)); c != http.StatusBadRequest || !strings.Contains(out, adminBadRequest) || len(started) != 0 {
+		if c, out := do("POST", AreaAdminPath+"/signin", lanPeer, key, string(b)); c != http.StatusBadRequest || !strings.Contains(out, adminBadRequest) || len(started) != 0 {
 			t.Fatalf("site %q: %d %s, started %+v", site, c, out, started)
 		}
 	}
 	// a site sent to one that signs in on one place alone
-	if c, out := do("POST", AdminPath+"/signin", lanPeer, key, `{"agent":"codex","site":"acme.ghe.com"}`); c != http.StatusBadRequest || len(started) != 0 {
+	if c, out := do("POST", AreaAdminPath+"/signin", lanPeer, key, `{"agent":"codex","site":"acme.ghe.com"}`); c != http.StatusBadRequest || len(started) != 0 {
 		t.Fatalf("codex with a site: %d %s", c, out)
 	}
 	// codex's device way still picks its own site
-	if c, out := do("POST", AdminPath+"/signin", lanPeer, key, `{"agent":"codex","way":"device"}`); c != http.StatusOK || len(started) != 1 || started[0].Site != provider.CodexDeviceSite {
+	if c, out := do("POST", AreaAdminPath+"/signin", lanPeer, key, `{"agent":"codex","way":"device"}`); c != http.StatusOK || len(started) != 1 || started[0].Site != provider.CodexDeviceSite {
 		t.Fatalf("codex device: %d %s, started %+v", c, out, started)
 	}
 }
@@ -171,7 +171,7 @@ func TestAdminSignInOptionsSites(t *testing.T) {
 	openSignIns(t, do, console, id, "copilot", provider.ChatGPTAPIID)
 
 	read := func(path, secret string) []adminSignInWay {
-		c, body := do("GET", AdminPath+path, lanPeer, secret, "")
+		c, body := do("GET", AreaAdminPath+path, lanPeer, secret, "")
 		if c != http.StatusOK {
 			t.Fatal(path, c, body)
 		}

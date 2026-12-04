@@ -3,14 +3,16 @@
 // through a proxy picked as its callback address is pasted, and proxies
 // the user named in Settings › Network are offered there.
 // - The sign-in's Callback URL field has "Through: …" beside it: its menu
-//   offers the global proxy, Direct, a saved proxy (its password left
-//   out) and Custom…; picking one starts nothing again, and Finish sign-in
-//   sends the address with the proxy picked. Custom… asks for the address
-//   in place, and that one is sent.
+//   offers the global proxy, Direct, a saved proxy by its name and
+//   Custom…; picking one starts nothing again, and Finish sign-in sends
+//   the address with the proxy picked, a saved one as itself ("@id"; its
+//   password never comes to the page). Custom… asks for the address in
+//   place, and that one is sent.
 // - A sign-in that keeps the proxy it started through (proxyFixed, Claude
 //   Code's own) has no such pick, and says to pick it from Proxy above.
-// - Settings › Network lists the saved proxies (no password shown) with a
-//   Test that checks that one proxy, and adds and removes them as a list.
+// - A typed proxy's row has Saved…, which fills it with a proxy a Proxy
+//   IPs one goes out through, in the sign-in and in Settings › Network.
+//   (Settings' saved proxies themselves: saved-proxies.test.cjs.)
 // Every language, Chromium and WebKit, at a wide and a phone's width;
 // no backend, the API is faked here.
 const assert = require("node:assert/strict");
@@ -34,6 +36,10 @@ const { I18N } = strings();
 const LANGS = ["en", "zh", "zh-TW", "ja", "de"];
 const tr = (lang, s, args = {}) => Object.entries(args).reduce((a, [k, v]) => a.replaceAll(`{${k}}`, v), lang === "en" ? s : I18N[lang]?.[s] ?? s);
 const HOME = "http://me:s3cret@10.0.0.9:3128", HOME_SHOWN = "http://10.0.0.9:3128";
+// Settings' saved one as /api/settings sends it (no password), and a Proxy
+// IPs one as /api/ips does (the owner's list, login and all)
+const SAVED = [{ id: "pxhome", name: "Home", url: HOME_SHOWN, user: "me", hasPass: true }];
+const IPS = [{ ip: "203.0.113.5", name: "Home", proxies: [HOME] }];
 const codex = {
   id: "codex", name: "Codex", icon: "codex-color", chat: "", responses: "", anthropic: "", catalog: "",
   models: [{ id: "gpt-6", name: "GPT-6", on: true }], agents: [], fallback: [], headers: {}, keyList: [],
@@ -62,11 +68,7 @@ function serve(lang, seen) {
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     if (url.pathname === "/api/state") return json({ agents: [], profiles: [], settings: settings(), fx: settings().fx });
     if (url.pathname === "/api/settings") return json(settings());
-    if (url.pathname === "/api/settings/proxies") {
-      seen.saves.push(req.postDataJSON());
-      seen.proxies = req.postDataJSON().proxies;
-      return json(settings());
-    }
+    if (url.pathname === "/api/ips") return json({ ips: seen.ips || [] });
     if (url.pathname === "/api/proxy/check") {
       seen.checks.push(req.postDataJSON());
       return json({ proxy: HOME_SHOWN, source: "saved", through: { ip: "203.0.113.9", loc: "US", ms: 312, proxied: true }, direct: { ip: "198.51.100.7", loc: "CN", ms: 41 } });
@@ -119,7 +121,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     const w = (s, a) => tr(lang, s, a);
     for (const size of sizes) {
       test(`${engine} ${lang} ${size.width}: a proxy picked beside the pasted address goes with it`, async (t) => {
-        const seen = { starts: [], pastes: [], saves: [], checks: [], proxies: [{ name: "Home", url: HOME }] };
+        const seen = { starts: [], pastes: [], checks: [], proxies: SAVED, ips: IPS };
         const { page, errors } = await open(engine, size, lang, seen, "?view=providers", t);
         await page.locator(".row.provider", { hasText: "Codex" }).first().click();
         await page.locator(".editor .accts .acc.add").first().click();
@@ -128,21 +130,22 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const pp = box.locator("button.paste-via");
         await pp.waitFor();
         assert.equal((await pp.textContent()).trim(), w("Through: {proxy}", { proxy: w("Global proxy") }));
+        await page.waitForFunction(() => window.ipProxies?.().length === 1);
         await settle(pp);
         await pp.click();
         const menu = page.locator(".proto-menu");
         await menu.waitFor();
-        assert.deepEqual(await menu.locator(".pm-item .pm-name").allTextContents(), [w("Global proxy"), w("Direct"), HOME_SHOWN, w("Custom…")]);
-        assert.match(await menu.locator(".pm-item", { hasText: HOME_SHOWN }).textContent(), /Home/);
-        assert.doesNotMatch(await menu.textContent(), /s3cret/, "the saved proxy's password isn't shown");
-        await menu.locator(".pm-item", { hasText: HOME_SHOWN }).click();
-        await page.waitForFunction((s) => document.querySelector(".editor .signing button.paste-via")?.textContent.includes(s), HOME_SHOWN);
+        // the saved one by its name, then the Proxy IPs one by its address
+        assert.deepEqual(await menu.locator(".pm-item .pm-name").allTextContents(), [w("Global proxy"), w("Direct"), "Home", HOME_SHOWN, w("Custom…")]);
+        assert.doesNotMatch(await menu.textContent(), /s3cret/, "no password is shown");
+        await menu.locator(".pm-item .pm-name", { hasText: /^Home$/ }).click();
+        await page.waitForFunction(() => /Home/.test(document.querySelector(".editor .signing button.paste-via")?.textContent || ""));
         assert.equal(seen.starts.length, 1, "picking it beside the address starts nothing again");
         const url = box.locator("form.callback-form input").first();
         await url.fill("http://localhost:1455/auth/callback?code=c&state=s1");
         await box.locator("form.callback-form button.primary").click();
         for (let i = 0; i < 40 && !seen.pastes.length; i++) await page.waitForTimeout(50);
-        assert.deepEqual(seen.pastes, [{ url: "http://localhost:1455/auth/callback?code=c&state=s1", proxy: HOME }]);
+        assert.deepEqual(seen.pastes, [{ url: "http://localhost:1455/auth/callback?code=c&state=s1", proxy: "@pxhome" }]);
         assert.equal(await wide(page), false, "nothing wider than the window");
         const fit = await pp.evaluate((v) => { const r = v.getBoundingClientRect(), b = v.closest(".signing").getBoundingClientRect(); return r.left >= b.left - 0.5 && r.right <= b.right + 0.5; });
         assert(fit, "the pick stays inside the sheet");
@@ -150,7 +153,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       });
 
       test(`${engine} ${lang} ${size.width}: a proxy typed beside the pasted address, and a sign-in that keeps its own`, async (t) => {
-        const seen = { starts: [], pastes: [], saves: [], checks: [], proxies: [] };
+        const seen = { starts: [], pastes: [], checks: [], proxies: [] };
         const { page, errors } = await open(engine, size, lang, seen, "?view=providers", t);
         await page.locator(".row.provider", { hasText: "Codex" }).first().click();
         await page.locator(".editor .accts .acc.add").first().click();
@@ -190,7 +193,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       });
 
       test(`${engine} ${lang} ${size.width}: a proxy typed in the sign-in has a Test of that proxy`, async (t) => {
-        const seen = { starts: [], pastes: [], saves: [], checks: [], proxies: [{ name: "Home", url: HOME }] };
+        const seen = { starts: [], pastes: [], checks: [], proxies: SAVED, ips: IPS };
         const { page, errors } = await open(engine, size, lang, seen, "?view=providers", t);
         await page.locator(".row.provider", { hasText: "Codex" }).first().click();
         await page.locator(".editor .accts .acc.add").first().click();
@@ -229,7 +232,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await said.isHidden(), true, "another address hides the result");
         await form.locator("input").first().fill("http://10.2.2.2:8080");
         assert.equal(await said.isHidden(), false);
-        // a saved proxy picked into the row tests that one instead
+        // a Proxy IPs one picked into the row tests that one instead
         await settle(form.locator(".saved-proxy"));
         await form.locator(".saved-proxy").click();
         await page.locator(".proto-menu .pm-item", { hasText: HOME_SHOWN }).click();
@@ -270,53 +273,32 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         if (!(await adv.evaluate((d) => d.open))) await adv.locator(":scope > summary").click();
         const pick = page.locator(".editor .proxy-pick");
         await pick.locator(".typed-proxy-test").waitFor({ state: "attached" });
-        const shown = () => pick.locator(".proxy-login").evaluate((e) => getComputedStyle(e).visibility);
+        // shown or not, as upstream takes an off row out (display) where this
+        // branch hid it in place (visibility)
+        const shown = () => pick.locator(".proxy-login").evaluate((e) => { const c = getComputedStyle(e); return c.display === "none" || c.visibility === "hidden" ? "hidden" : "visible"; });
         assert.equal(await shown(), "hidden", "no login or Test while the provider follows the global proxy");
         await pick.locator(".proxy-mode .opt", { hasText: w("Custom") }).click();
         assert.equal(await shown(), "visible");
         assert.deepEqual(errors, []);
       });
 
-      test(`${engine} ${lang} ${size.width}: Settings › Network keeps named proxies, each with a Test`, async (t) => {
-        const seen = { starts: [], pastes: [], saves: [], checks: [], proxies: [{ name: "Home", url: HOME }] };
+      test(`${engine} ${lang} ${size.width}: Settings › Network's Custom proxy takes a Proxy IPs one, and no saved password is shown`, async (t) => {
+        const seen = { starts: [], pastes: [], checks: [], proxies: SAVED, ips: IPS };
         const { page, errors } = await open(engine, size, lang, seen, "?view=settings&tab=network", t);
         await settingsDrawn(page);
-        const row = page.locator("#savedProxies");
-        await row.locator(".sp-line").first().waitFor();
-        assert.equal(await row.locator(".name").first().textContent(), w("Saved proxies"));
-        assert.equal(await row.locator(".sp-addr").first().textContent(), HOME_SHOWN);
-        assert.doesNotMatch(await row.textContent(), /s3cret/, "no password shown");
-
-        await row.locator(".sp-test").click();
-        const said = row.locator(".sp-check");
-        await said.waitFor();
-        assert.deepEqual(seen.checks, [{ proxy: HOME }]);
-        assert.equal(await said.textContent(), w("Works: through the proxy requests leave from {where}, {ms} ms; direct ones from {direct}", { where: "203.0.113.9 (US)", ms: 312, direct: "198.51.100.7 (CN)" }));
-
-        await row.locator(".sp-add").click();
-        const form = row.locator("form.sp-form");
-        await form.waitFor();
-        await form.locator("input.sp-name-in").fill("Office");
-        await form.locator("input.sp-url-in").fill("http://10.1.1.1:8080");
-        await form.locator(".sp-save").click();
-        await page.waitForFunction(() => document.querySelectorAll("#savedProxies .sp-line").length === 2);
-        assert.deepEqual(seen.saves.at(-1), { proxies: [{ name: "Home", url: HOME }, { name: "Office", url: "http://10.1.1.1:8080" }] });
-        assert.equal(await wide(page), false, "nothing wider than the window");
-
-        // the editor of one keeps its login out of the address field
-        await row.locator(".sp-line", { hasText: "Home" }).locator(".sp-edit").click();
-        assert.equal(await row.locator("form.sp-form input.sp-url-in").inputValue(), "http://10.0.0.9:3128");
-        await row.locator("form.sp-form .sp-cancel").click();
-
-        await row.locator(".sp-line", { hasText: "Home" }).locator(".sp-remove").click();
-        await page.waitForFunction(() => document.querySelectorAll("#savedProxies .sp-line").length === 1);
-        assert.deepEqual(seen.saves.at(-1), { proxies: [{ name: "Office", url: "http://10.1.1.1:8080" }] });
-
-        // a saved one fills the global proxy's Custom address
+        await page.locator("#proxiesList .saved-proxy").first().waitFor();
+        assert.match(await page.locator("#proxiesList").textContent(), /Home/);
+        assert.doesNotMatch(await page.locator("#proxiesList").textContent(), /s3cret/, "no password shown");
         await page.locator("#proxySegs .segs button", { hasText: w("Custom") }).click();
         const pick = page.locator("#proxySegs .saved-proxy");
         await pick.waitFor();
         assert.equal((await pick.textContent()).trim(), w("Saved…"));
+        await settle(pick);
+        await pick.click();
+        const menu = page.locator(".proto-menu");
+        await menu.waitFor();
+        assert.deepEqual(await menu.locator(".pm-item .pm-name").allTextContents(), ["203.0.113.5 · Home"]);
+        assert.equal(await wide(page), false, "nothing wider than the window");
         assert.deepEqual(errors, []);
       });
     }

@@ -120,7 +120,7 @@ func TestCancelledPluginSignInLeavesNoAreaAccount(t *testing.T) {
 	// the owner's, its code traded at once
 	put("key", "tok-owner")
 	put("go", "")
-	st, err := StartPluginSignIn("signinend", 8, nil)
+	st, err := StartPluginSignIn("signinend", 10, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestCancelledPluginSignInLeavesNoAreaAccount(t *testing.T) {
 			_ = os.Remove(filepath.Join(home, name))
 		}
 		put("key", key)
-		st, err := StartPluginSignInWith("signinend", 8, nil, SignInOptions{Area: true})
+		st, err := StartPluginSignInWith("signinend", 10, nil, SignInOptions{Area: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -191,7 +191,7 @@ func TestCancelledPluginSignInLeavesNoAreaAccount(t *testing.T) {
 	put("key", "tok-late-area")
 	put("go", "")
 	pluginSavedForTest = func(s *signInFlow) { CancelSignIn(s.status().ID) }
-	st, err = StartPluginSignInWith("signinend", 8, nil, SignInOptions{Area: true})
+	st, err = StartPluginSignInWith("signinend", 10, nil, SignInOptions{Area: true})
 	if err != nil {
 		t.Fatal(err)
 	}

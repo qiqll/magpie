@@ -42,7 +42,7 @@ func TestRemoteMagpieMadeIDsSayNoMagpie(t *testing.T) {
 		{"/v1/chat/completions", provider.Chat, true},
 		{"/v1/messages", provider.Anthropic, true},
 	} {
-		r := httptest.NewRequest("POST", c.path, strings.NewReader(toolTurns(c.proto, toolLoopRepeats, codexRead, !c.whole)))
+		r := httptest.NewRequest("POST", c.path, strings.NewReader(toolTurns(c.proto, toolLoopStops, codexRead, !c.whole)))
 		r.RemoteAddr = "127.0.0.1:5000"
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("User-Agent", "magpie/0.1.2000")

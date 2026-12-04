@@ -105,11 +105,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const menu = page.locator(".row-menu");
         await menu.waitFor();
         const items = (await menu.getByRole("menuitem").allTextContents()).map((s) => s.trim());
-        // Share users with other keys is T-089's (bound by user); it met
-        // Keep accounts out in a merge, and the count here kept main's six
-        assert.equal(items.length, 7);
-        if (w.rotate) assert.deepEqual(items.filter((s) => !/MCP/.test(s)), [w.off, w.readOnly, w.shareUsers, w.keepOut, w.rotate, w.remove]);
-        assert.deepEqual(items, await page.evaluate(() => [t("Disable key"), t("Make read-only"), t("Share users with other keys"), t("MCP servers"), t("Keep accounts out"), t("Rotate key"), t("Remove")]));
+        // Share users with other keys is T-089's (bound by user), beside
+        // main's Model names and Advanced
+        assert.equal(items.length, 9);
+        if (w.rotate) assert.deepEqual(items.filter((s) => [w.off, w.readOnly, w.shareUsers, w.rotate, w.remove].includes(s)), [w.off, w.readOnly, w.shareUsers, w.rotate, w.remove]);
+        assert.deepEqual(items, await page.evaluate(() => [t("Disable key"), t("Make read-only"), t("Share users with other keys"), t("MCP servers"), t("Model names"), t("Keep accounts out"), t("Rotate key"), t("Advanced"), t("Remove")]));
         // off from the menu, then on again: the key stays, only its switch moves
         await menu.getByRole("menuitem").first().click();
         await menu.waitFor({ state: "detached" });

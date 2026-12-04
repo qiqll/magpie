@@ -156,7 +156,7 @@ func TestAdminReplacedKeyKeepsItsUsage(t *testing.T) {
 	studyID, study := makeArea(t, do, console, "学习", "plan")
 	_, work := makeArea(t, do, console, "工作", "plan")
 	b, _ := json.Marshal(map[string]string{"provider": "plan", "name": "mine", "key": "sk-replace-old-0001"})
-	if c, body := do("POST", AdminPath+"/accounts/key", lanPeer, study, string(b)); c != 201 {
+	if c, body := do("POST", AreaAdminPath+"/accounts/key", lanPeer, study, string(b)); c != 201 {
 		t.Fatal(c, body)
 	}
 	was := provider.KeyID("sk-replace-old-0001")
@@ -169,13 +169,13 @@ func TestAdminReplacedKeyKeepsItsUsage(t *testing.T) {
 
 	read := func() (AreaUsage, adminTotals) {
 		t.Helper()
-		c, body := do("GET", AdminPath+"/usage?period=today", lanPeer, study, "")
+		c, body := do("GET", AreaAdminPath+"/usage?period=today", lanPeer, study, "")
 		if c != 200 {
 			t.Fatal(c, body)
 		}
 		var u AreaUsage
 		json.Unmarshal([]byte(body), &u)
-		c, body = do("GET", AdminPath+"/areas", lanPeer, console, "")
+		c, body = do("GET", AreaAdminPath+"/areas", lanPeer, console, "")
 		if c != 200 {
 			t.Fatal(c, body)
 		}
@@ -199,7 +199,7 @@ func TestAdminReplacedKeyKeepsItsUsage(t *testing.T) {
 
 	// the old value added again, by another area: its calls are that area's
 	b, _ = json.Marshal(map[string]string{"provider": "plan", "name": "again", "key": "sk-replace-old-0001"})
-	if c, body := do("POST", AdminPath+"/accounts/key", lanPeer, work, string(b)); c != 201 {
+	if c, body := do("POST", AreaAdminPath+"/accounts/key", lanPeer, work, string(b)); c != 201 {
 		t.Fatal(c, body)
 	}
 	usage.Append(usage.Record{Time: time.Now(), Provider: "plan", ProviderKeyID: was, Model: "m1", Status: 200, Input: 1000})

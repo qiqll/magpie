@@ -33,16 +33,16 @@ import (
 // should hide); the console's every area, or the one the path or
 // ?area= names (404 when there is none). Never the owner's own
 // accounts: they are in no area.
-func adminScope(w http.ResponseWriter, r *http.Request, c adminCall) ([]area.Area, bool) {
+func adminScope(w http.ResponseWriter, r *http.Request, c areaCall) ([]area.Area, bool) {
 	q := r.URL.Query()
-	if c.who.Admin == access.AdminArea {
+	if c.who.Role == access.RoleArea {
 		if q.Has("area") {
 			adminError(w, http.StatusBadRequest, adminBadRequest, "an area admin's key reads its own area alone: leave ?area= out")
 			return nil, false
 		}
 		return []area.Area{c.area}, true
 	}
-	if c.who.Admin != access.AdminConsole {
+	if c.who.Role != access.RoleConsole {
 		adminError(w, http.StatusUnauthorized, adminKeyRequired, "send an enabled magpie admin key as Authorization: Bearer <key>")
 		return nil, false
 	}
@@ -233,6 +233,8 @@ var adminRowAllowed = map[string]string{
 }
 
 var adminRowDenied = map[string]string{
+	"wire":                   "the owner's model mapping (the id sent to the vendor)",
+	"up_parts":               "the caller's conversation (what its request was made of)",
 	"client_ip":              "the caller's address: never",
 	"host":                   "where the call went, as whom, maybe the owner's relay",
 	"req":                    "the owner's alias or routing group",
@@ -554,9 +556,9 @@ type scopedAreas struct {
 	names map[string]string // account id: name
 }
 
-// scopeOf reads scope's accounts and salts, answering 503 when an
+// areaScopeOf reads scope's accounts and salts, answering 503 when an
 // area's salt can't be made.
-func scopeOf(w http.ResponseWriter, scope []area.Area) (scopedAreas, bool) {
+func areaScopeOf(w http.ResponseWriter, scope []area.Area) (scopedAreas, bool) {
 	s := scopedAreas{areas: scope, accs: make([][]adminAccount, len(scope)), salts: make([][]byte, len(scope)), names: map[string]string{}}
 	for i, a := range scope {
 		s.accs[i] = areaAccounts(a)
@@ -583,12 +585,12 @@ func scopeOf(w http.ResponseWriter, scope []area.Area) (scopedAreas, bool) {
 	return s, true
 }
 
-func (s *Server) adminUsageRequests(w http.ResponseWriter, r *http.Request, c adminCall) {
+func (s *Server) adminUsageRequests(w http.ResponseWriter, r *http.Request, c areaCall) {
 	scope, ok := adminScope(w, r, c)
 	if !ok {
 		return
 	}
-	sc, ok := scopeOf(w, scope)
+	sc, ok := areaScopeOf(w, scope)
 	if !ok {
 		return
 	}
@@ -600,7 +602,7 @@ func (s *Server) adminUsageRequests(w http.ResponseWriter, r *http.Request, c ad
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, requestRows(sc, q, c.who.Admin == access.AdminConsole))
+	writeJSON(w, http.StatusOK, requestRows(sc, q, c.who.Role == access.RoleConsole))
 }
 
 // requestRows is the page q asks of sc's areas: from the query's index

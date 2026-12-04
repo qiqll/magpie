@@ -527,7 +527,7 @@ func unbrandReply(b []byte) []byte {
 			var s string
 			if json.Unmarshal(tok, &s) == nil {
 				out = append(out, b[last:i]...)
-				out = append(out, jsonString(unbrand(s))...)
+				out = append(out, jsonStringBytes(unbrand(s))...)
 				last = j + 1
 			}
 		}
@@ -539,8 +539,8 @@ func unbrandReply(b []byte) []byte {
 	return append(out, b[last:]...)
 }
 
-// jsonString is s as a JSON string, its <, > and & as they are (#260).
-func jsonString(s string) []byte {
+// jsonStringBytes is s as a JSON string, its <, > and & as they are (#260).
+func jsonStringBytes(s string) []byte {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)

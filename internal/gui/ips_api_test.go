@@ -8,6 +8,7 @@ import (
 	"time"
 
 	areas "github.com/yetone/magpie/internal/area"
+	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/renewal"
 )
@@ -121,7 +122,7 @@ func TestIPAreaRoute(t *testing.T) {
 	if c, body := serve("/api/ips/area", `{"ip":"198.51.100.1","area":""}`); c != 200 {
 		t.Fatal(c, body)
 	}
-	if p, _ := provider.Find("relay"); len(p.AccountProxies) != 0 {
+	if p, _ := provider.Find("relay"); !sendsNothing(p.AccountProxies) {
 		t.Fatalf("taken back, the area's account still goes through it: %v", p.AccountProxies)
 	}
 	// given again, put on, then the owner removes the IP
@@ -133,7 +134,21 @@ func TestIPAreaRoute(t *testing.T) {
 	if c, body := serve("/api/ips", `{"rev":"`+rev+`","ips":[{"ip":"198.51.100.2"}]}`); c != 200 {
 		t.Fatal(c, body)
 	}
-	if p, _ := provider.Find("relay"); len(p.AccountProxies) != 0 {
+	if p, _ := provider.Find("relay"); !sendsNothing(p.AccountProxies) {
 		t.Fatalf("removed, the area's account still goes through it: %v", p.AccountProxies)
 	}
+}
+
+// sendsNothing: the area's one account proxy is netproxy.IPTakenBack, the
+// proxy that fails every request, so the account never falls back to the
+// subscription's, the global one or a direct connection once its IP is no
+// longer the area's
+func sendsNothing(proxies map[string]string) bool {
+	if len(proxies) != 1 {
+		return false
+	}
+	for _, v := range proxies {
+		return v == netproxy.IPTakenBack
+	}
+	return false
 }

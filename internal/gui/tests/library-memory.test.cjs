@@ -7,7 +7,9 @@
 // a <select>), kept and deleted. Conversations read into memory: switched
 // on, a model picked through the app's menu, read now, and a run that
 // stopped says why. The nightly tidy: switched on, with the model picked
-// on its row while conversations aren't read, tidied now and undone. Every language, wide and narrow, Chromium
+// on its row while conversations aren't read, tidied now and undone.
+// Search by meaning: switched on, the download and the read shown, and a
+// search ranked by the backend; off, by words alone. Every language, wide and narrow, Chromium
 // and WebKit; no backend, the API is faked here.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
@@ -40,11 +42,18 @@ function memories() {
 function distill() {
   return {
     on: false, model: "", auto: "dt/small", running: false, gets: 0,
+    efforts: ["low", "medium", "high"], effort: "", effortNow: "", days: 0, ranges: [7, 30, 90, 365, -1],
     models: [{ id: "dt/small", name: "Small", providerName: "DT" }, { id: "dt/m1", name: "Model One", providerName: "DT" }],
   };
 }
 
-function server(lang, state, sent, dist) {
+// search by meaning, off: switched on, the model downloads, then the
+// memories are read, one poll a step
+function semantic() {
+  return { on: false, installed: false, size: 135137323, downloading: false, done: 0, read: 0, of: 0, reading: false, gets: 0 };
+}
+
+function server(lang, state, sent, dist, sem) {
   return async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:true};` });
@@ -65,6 +74,22 @@ function server(lang, state, sent, dist) {
       else if (url.pathname === "/api/memory/dream/undo") { dist.undone = true; if (m9) m9.status = "candidate"; }
       return route.fulfill({ json: dist });
     }
+    if (url.pathname === "/api/memory/semantic") {
+      if (route.request().method() === "POST") {
+        const body = route.request().postDataJSON();
+        sent.push({ path: url.pathname, body });
+        Object.assign(sem, body.on ? { on: true, downloading: true, done: 0, gets: 0 } : semantic());
+      } else if (sem.on && ++sem.gets === 1) Object.assign(sem, { downloading: false, done: sem.size, installed: true, reading: true, read: 1, of: 3 });
+      else if (sem.on) Object.assign(sem, { reading: false, read: 3 });
+      return route.fulfill({ json: sem });
+    }
+    if (url.pathname === "/api/memory/rank") {
+      const body = route.request().postDataJSON();
+      sent.push({ path: url.pathname, body });
+      // "package manager" means the pnpm rule more than the pinned one
+      const ids = !sem.on ? null : body.q === "package manager" && body.status === "active" ? ["m1", "m2"] : [];
+      return route.fulfill({ json: { ids } });
+    }
     if (url.pathname.startsWith("/api/memory/distill")) {
       if (route.request().method() === "GET" && dist.dreaming && ++dist.dgets > 1) {
         // the tidy ends: it set aside the one read in, unreviewed
@@ -74,9 +99,13 @@ function server(lang, state, sent, dist) {
       if (route.request().method() === "POST") {
         const body = route.request().postDataJSON();
         sent.push({ path: url.pathname, body });
-        if (url.pathname === "/api/memory/distill/run") Object.assign(dist, { running: false, error: "429: too many requests", last: new Date().toISOString() });
-        else Object.assign(dist, { on: body.on, model: body.model, running: body.on, gets: 0, error: "" });
-      } else if (dist.running && ++dist.gets > 1) {
+        if (url.pathname === "/api/memory/distill/run") Object.assign(dist, { running: false, error: "429: too many requests", last: new Date().toISOString(), left: 0 });
+        else if (url.pathname === "/api/memory/distill/stop") Object.assign(dist, { running: false, last: new Date().toISOString(), added: 0, left: 397, doing: 0, of: 0 });
+        else if ("effort" in body) Object.assign(dist, { effort: body.effort, effortNow: body.effort });
+        else if ("days" in body) Object.assign(dist, { days: body.days === 7 ? 0 : body.days, running: body.days === -1 || body.days > (dist.days || 7), gets: 0, doing: 3, of: 400 });
+        else Object.assign(dist, { on: body.on, model: body.model, running: body.on, gets: 0, error: "", doing: 12, of: 40 });
+      } else if (dist.running && dist.of !== 400 && ++dist.gets > 1) {
+        // (All's 400 go on until stopped)
         // the run ends: it read three and proposed one
         Object.assign(dist, { running: false, last: new Date().toISOString(), read: 3, added: 1 });
         if (!state.memories.some((m) => m.id === "m9")) state.memories.push({ id: "m9", text: "Ships on Tuesdays", kind: "fact", scope: "global", origin: "inferred", status: "candidate", created: at(7), updated: at(7) });
@@ -87,7 +116,10 @@ function server(lang, state, sent, dist) {
       if (route.request().method() === "POST") {
         const body = route.request().postDataJSON();
         sent.push({ path: url.pathname, body });
-        if (url.pathname === "/api/memory/digest") state.digest = body.on;
+        if (url.pathname === "/api/memory/digest") {
+          if ("on" in body) state.digest = body.on;
+          if ("omitWhy" in body) state.digestOmitWhy = body.omitWhy;
+        }
         else if (url.pathname === "/api/memory/remove") state.memories = state.memories.filter((m) => !body.ids.includes(m.id));
         else if (body.id) Object.assign(state.memories.find((m) => m.id === body.id), body, { id: body.id });
         else state.memories.push({ id: "m" + (state.memories.length + 1), kind: "preference", scope: "global", origin: "user", status: "active", created: at(6), updated: at(6), ...body });
@@ -106,11 +138,11 @@ function server(lang, state, sent, dist) {
 
 const view = "#view-library";
 const words = {
-  en: { tab: "Memory", review: "To review", rule: "Rule", fact: "Fact", learn: "Learn from conversations", now: "Read now", tidy: "Tidy up every night" },
-  zh: { tab: "记忆", review: "待确认", rule: "规则", fact: "事实", learn: "从对话中学习", now: "立即读取", tidy: "每晚整理" },
-  "zh-TW": { tab: "記憶", review: "待確認", rule: "規則", fact: "事實", learn: "從對話中學習", now: "立即讀取", tidy: "每晚整理" },
-  ja: { tab: "メモリ", review: "確認待ち", rule: "ルール", fact: "事実", learn: "会話から学ぶ", now: "今すぐ読む", tidy: "毎晩整理する" },
-  de: { tab: "Memory", review: "Zu prüfen", rule: "Regel", fact: "Fakt", learn: "Aus Unterhaltungen lernen", now: "Jetzt lesen", tidy: "Jede Nacht aufräumen" },
+  en: { tab: "Memory", review: "To review", rule: "Rule", fact: "Fact", learn: "Learn from conversations", now: "Read now", tidy: "Tidy up every night", sem: "Search by meaning" },
+  zh: { tab: "记忆", review: "待确认", rule: "规则", fact: "事实", learn: "从对话中学习", now: "立即读取", tidy: "每晚整理", sem: "按意思搜索" },
+  "zh-TW": { tab: "記憶", review: "待確認", rule: "規則", fact: "事實", learn: "從對話中學習", now: "立即讀取", tidy: "每晚整理", sem: "依意思搜尋" },
+  ja: { tab: "メモリ", review: "確認待ち", rule: "ルール", fact: "事実", learn: "会話から学ぶ", now: "今すぐ読む", tidy: "毎晩整理する", sem: "意味で検索" },
+  de: { tab: "Memory", review: "Zu prüfen", rule: "Regel", fact: "Fakt", learn: "Aus Unterhaltungen lernen", now: "Jetzt lesen", tidy: "Jede Nacht aufräumen", sem: "Nach Bedeutung suchen" },
 };
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
@@ -134,7 +166,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const sent = [];
         const state = memories();
         const dist = distill();
-        await page.route("**/*", server(lang, state, sent, dist));
+        const sem = semantic();
+        await page.route("**/*", server(lang, state, sent, dist, sem));
         await page.goto("http://magpie.test/");
         await page.locator('button[data-view="library"]').click();
         const rows = page.locator(`${view} .lib-mems .lib-mem`);
@@ -191,6 +224,45 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.locator(`${view} input.lib-memq`).fill("");
         await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-mems .lib-mem").length === 2);
 
+        // search by meaning: off, it says what it downloads, and a search
+        // is by words alone
+        const srow = page.locator(`${view} .lib-memsem`);
+        assert.match(await srow.locator(".name").textContent(), new RegExp(w.sem));
+        assert.equal(await srow.locator("button.lib-switch").getAttribute("aria-checked"), "false");
+        assert.match(await srow.locator(".sub").textContent(), /135 MB/);
+        await page.locator(`${view} input.lib-memq`).fill("package manager");
+        await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-mems .lib-mem").length === 0);
+        await page.locator(`${view} input.lib-memq`).fill("");
+        await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-mems .lib-mem").length === 2);
+        assert.equal(sent.filter((x) => x.path === "/api/memory/rank").length, 0, "ranked while off");
+        // on: the download's progress, then the memories read
+        await srow.locator("button.lib-switch").click();
+        await srow.locator(".sub", { hasText: /0\s?%/ }).waitFor();
+        assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/semantic").body, { on: true });
+        await srow.locator(".sub", { hasText: /1\D+3/ }).waitFor({ timeout: 8000 });
+        await page.waitForFunction(() => !/\d/.test(document.querySelector("#view-library .lib-memsem .sub")?.textContent || "9"), null, { timeout: 8000 });
+        {
+          const card = await page.locator(`${view} .lib-memcard`).boundingBox();
+          for (const b of await srow.locator(".lib-acts > *").all()) {
+            const r = await b.boundingBox();
+            assert.ok(r.x + r.width <= card.x + card.width + 1, "a control of the meaning row is cut off");
+          }
+        }
+        // a search finds what holds none of its words, best first, the
+        // pinned one too
+        await page.locator(`${view} input.lib-memq`).fill("package manager");
+        await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-mems .lib-mem").length === 2);
+        assert.match(await rows.nth(0).textContent(), /Use pnpm/);
+        assert.match(await rows.nth(1).textContent(), /Answers in Chinese/);
+        assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/rank").body, { q: "package manager", status: "active" });
+        await page.locator(`${view} input.lib-memq`).fill("");
+        await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-mems .lib-mem").length === 2);
+        assert.match(await rows.nth(0).textContent(), /Answers in Chinese/);
+        // off again: the model is deleted, and the row says what it would download
+        await srow.locator("button.lib-switch").click();
+        await srow.locator(".sub", { hasText: /135 MB/ }).waitFor();
+        assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/semantic").body, { on: false });
+
         if (width === 980) {
           // edited: the kind through the app's menu
           await rows.nth(1).click();
@@ -239,10 +311,27 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await page.waitForFunction(() => document.querySelectorAll("#view-library .lib-mems .lib-mem").length === 3);
           assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/remove").body, { ids: ["m4"] });
 
-          // the summary switched off
+          // the summary's reasons, under Advanced, folded while they are
+          // given (#7780); left out, the fold stays open
+          const more = page.locator(`${view} details.lib-memmore`);
+          assert.equal(await more.getAttribute("open"), null, "Advanced open by default");
+          assert.equal(await page.locator(`${view} .lib-memcard .lib-memwhy`).count(), 0, "reasons switch in the card");
+          await more.locator("summary").click();
+          const why = more.locator(".lib-memwhy button.lib-switch");
+          assert.equal(await why.getAttribute("aria-checked"), "true");
+          await why.click();
+          await page.waitForFunction(() => document.querySelector("#view-library .lib-memwhy button.lib-switch")?.getAttribute("aria-checked") === "false");
+          assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/digest").body, { omitWhy: true });
+          assert.notEqual(await page.locator(`${view} details.lib-memmore`).getAttribute("open"), null, "Advanced closed with the reasons left out");
+          await page.locator(`${view} .lib-memwhy button.lib-switch`).click();
+          await page.waitForFunction(() => document.querySelector("#view-library .lib-memwhy button.lib-switch")?.getAttribute("aria-checked") === "true");
+          assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/digest").body, { omitWhy: false });
+
+          // the summary switched off, and the fold with it
           await page.locator(`${view} .lib-memdigest button.lib-switch`).click();
           await page.waitForFunction(() => document.querySelector("#view-library .lib-memdigest button.lib-switch")?.getAttribute("aria-checked") === "false");
           assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/digest").body, { on: false });
+          assert.equal(await page.locator(`${view} details.lib-memmore`).count(), 0, "Advanced kept with the summary off");
         }
 
         // conversations read: switched on, it reads at once with the automatic model
@@ -252,6 +341,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.match(await drow.locator(".lib-distmodel").textContent(), /Small/);
         assert.equal(await trow.locator(".lib-distmodel").count(), 0, "a model picked on both rows");
         assert.equal(await drow.locator(".lib-distnow").count(), 0, "Read now while reading");
+        // how far it has gone, and a way to stop it (RealZeroP27 on X)
+        assert.match(await drow.locator(".sub").textContent(), /12\D+40/);
+        assert.equal(await drow.locator(".lib-diststop").count(), 1, "no Stop while reading");
+        assert.equal(await drow.locator(".lib-disteffort").count(), 1, "no reasoning level");
+        const rangeShown = await drow.locator(".lib-distrange").textContent();
+        assert.match(rangeShown, /7/);
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), "the row scrolls sideways");
         const card = await page.locator(`${view} .lib-memcard`).boundingBox();
         for (const b of await drow.locator(".lib-acts > *").all()) {
@@ -261,6 +356,22 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // the run ends: Read now is back, and what it proposed waits under To review
         await drow.locator(".lib-distnow").waitFor({ timeout: 8000 });
         assert.match(await drow.locator(".lib-distnow").textContent(), new RegExp(w.now));
+        // every control of a row shares one centre line, the switch too
+        for (const row of [drow, trow]) {
+          const mids = [];
+          for (const c of await row.locator(".lib-acts > *").all()) {
+            const r = await c.boundingBox();
+            mids.push(r.y + r.height / 2);
+          }
+          // a narrow row wraps: a gap over half a control's height starts a line
+          mids.sort((a, b) => a - b);
+          assert.ok(mids.length > 1, "a row with one control");
+          let first = mids[0];
+          for (let i = 1; i < mids.length; i++) {
+            if (mids[i] - mids[i - 1] > 12) { first = mids[i]; continue; }
+            assert.ok(mids[i] - first <= 1, "controls off one centre line: " + mids.join(", "));
+          }
+        }
         assert.match(await drow.locator(".sub").textContent(), /1/);
         await page.locator(`${view} .lib-memstatus .opt`, { hasText: w.review }).click();
         await page.locator(`${view} .lib-mems .lib-mem`, { hasText: "Ships on Tuesdays" }).waitFor();
@@ -273,6 +384,31 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/distill").body, { on: true, model: "dt/m1" });
           assert.equal(await page.locator(`${view} select`).count(), 0, "a native select");
           await drow.locator(".lib-distnow").waitFor({ timeout: 8000 });
+          // a reasoning level picked: the model's own levels, Default first
+          assert.equal(await drow.locator(".lib-disteffort .effort-ic").count(), 1);
+          await drow.locator(".lib-disteffort").click();
+          assert.equal(await page.locator(".proto-menu .pm-item").count(), 4);
+          // opened, only the chevron turns; the bars stay upright (xMopf7RF on X)
+          await page.waitForTimeout(300);
+          assert.ok(await drow.locator(".lib-disteffort.open").count(), "the picker is not marked open");
+          assert.equal(await drow.locator(".lib-disteffort .effort-ic svg").evaluate((e) => getComputedStyle(e).transform), "none", "the effort bars turn with the chevron");
+          assert.notEqual(await drow.locator(".lib-disteffort > svg").evaluate((e) => getComputedStyle(e).transform), "none", "the chevron stays put");
+          await page.locator(".proto-menu .pm-item").nth(3).click();
+          await page.waitForFunction(() => document.querySelector("#view-library .lib-disteffort")?.textContent.trim() !== "" && !document.querySelector(".proto-menu"));
+          assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/distill").body, { on: true, model: "dt/m1", effort: "high" });
+          // how far back: 7 days unless picked; All reads at once
+          await drow.locator(".lib-distrange").click();
+          assert.equal(await page.locator(".proto-menu .pm-item").count(), 5);
+          await page.locator(".proto-menu .pm-item").nth(4).click();
+          assert.deepEqual(sent.findLast((x) => x.path === "/api/memory/distill").body, { on: true, model: "dt/m1", days: -1 });
+          await page.waitForFunction((was) => document.querySelector("#view-library .lib-distrange")?.textContent !== was, rangeShown);
+          // stopped: what it left is said, and Read now reads the rest
+          assert.match(await drow.locator(".sub").textContent(), /3\D+400/);
+          await drow.locator(".lib-diststop").click();
+          await drow.locator(".lib-distnow").waitFor({ timeout: 8000 });
+          assert.ok(sent.some((x) => x.path === "/api/memory/distill/stop"));
+          assert.match(await drow.locator(".sub").textContent(), /397/);
+          assert.equal(await drow.locator(".lib-diststop").count(), 0);
           // a run that stopped says why
           await drow.locator(".lib-distnow").click();
           await drow.locator(".sub.err").waitFor();

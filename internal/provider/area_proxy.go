@@ -146,7 +146,9 @@ func areaValue(rec area.AccountProxy, cur string) bool {
 	if rec.Direct {
 		return cur == "direct"
 	}
-	return cur != "" && renewal.ProxyID(cur) == rec.ID
+	// the sweep's, its IP taken back (SweepAreaProxies): still the area's
+	// to put another proxy over, take off or let go of
+	return cur == netproxy.IPTakenBack || cur != "" && renewal.ProxyID(cur) == rec.ID
 }
 
 // overWrites is the check setAreaProxy makes before an area's attach
@@ -317,20 +319,20 @@ func clearAreaProxy(pid string, rec area.AccountProxy) error {
 	}
 	return setAreaProxy(pid, rec.Key, "", func(cur string, marked bool) error {
 		if !areaHas(rec, cur, marked) {
-			return errLeftAlone
+			return errAreaLeftAlone
 		}
 		return nil
 	})
 }
 
-// errLeftAlone: the value is no longer the area's, and is left as it is.
-var errLeftAlone = errors.New("left alone")
+// errAreaLeftAlone: the value is no longer the area's, and is left as it is.
+var errAreaLeftAlone = errors.New("left alone")
 
 // setAreaProxy writes url ("" for none) as the own proxy of the account
 // key of provider pid, in providers.json's lock, when allow (nil: always)
 // takes the value there now and whether an area's mark is on it, read in
 // the same lock: a value the owner set a moment before is never written
-// over. errLeftAlone from allow is no error. url is marked as the area's
+// over. errAreaLeftAlone from allow is no error. url is marked as the area's
 // (AreaProxies), or the mark goes with the value ("").
 func setAreaProxy(pid, key, url string, allow func(cur string, marked bool) error) error {
 	return writeOwnProxy(pid, key, url, true, allow)
@@ -356,7 +358,7 @@ func writeOwnProxy(pid, key, url string, byArea bool, allow func(cur string, mar
 		cur, marked = accountOwnProxy(f.Providers[i], key)
 	}
 	if allow != nil {
-		if err := allow(cur, marked); errors.Is(err, errLeftAlone) {
+		if err := allow(cur, marked); errors.Is(err, errAreaLeftAlone) {
 			return nil
 		} else if err != nil {
 			return err
@@ -395,11 +397,17 @@ func writeOwnProxy(pid, key, url string, byArea bool, allow func(cur string, mar
 	return store(f)
 }
 
-// SweepAreaProxies takes every area's proxy off its accounts where the
-// IP is no longer the area's, or no longer has that proxy: the owner
-// removed it, took the IP back or took the proxy out of it. A direct
-// goes through no IP, and stays. ips.json that can't be read is
-// unknown, and nothing is taken off.
+// SweepAreaProxies has every area's account whose IP is no longer the
+// area's, or no longer has that proxy (the owner removed it, took the IP
+// back or took the proxy out of it), go through netproxy.IPTakenBack,
+// which sends nothing: taking the proxy off would leave the account on
+// the subscription's proxy, the global one, the system's or direct, none
+// of which its area chose (a choice never turns into a direct
+// connection). The record stays, so the area sees which IP it was and can
+// put another proxy over it, take it off or let the account go, and an
+// account whose IP and proxy are the area's again goes back through it.
+// A direct goes through no IP, and stays. ips.json that can't be read is
+// unknown, and nothing is changed.
 func SweepAreaProxies() error {
 	ips, _, err := renewal.IPs()
 	if err != nil {
@@ -417,9 +425,18 @@ func SweepAreaProxies() error {
 			if c.Proxy == nil || c.Proxy.Direct {
 				continue
 			}
-			if !areaIPKept(ips, a.ID, *c.Proxy) {
-				if err := sweepDetach(a.ID, c.Ref, c.Proxy); err != nil {
+			pid, _, _ := strings.Cut(c.Ref, "/")
+			cur, marked := ownProxyOf(pid, c.Proxy.Key)
+			back := marked && cur == netproxy.IPTakenBack
+			switch kept := areaIPKept(ips, a.ID, *c.Proxy); {
+			case !kept && !back:
+				if err := sweepTakeBack(a.ID, c.Ref, c.Proxy); err != nil {
 					return err
+				}
+			case kept && back:
+				// given back: its own proxy again, checked as an attach is
+				if err := AttachAreaProxy(a.ID, c.Ref, c.Proxy.IP, c.Proxy.ID); err != nil {
+					log.Printf("areas: %s's IP %s is area %s's again, its proxy not put back: %v", pid, c.Proxy.IP, a.ID, err)
 				}
 			}
 		}
@@ -439,14 +456,15 @@ func areaIPKept(ips []renewal.IP, areaID string, rec area.AccountProxy) bool {
 // of ips.json and its read of areas.json, where a reread's move can come.
 var sweepBetween func()
 
-// sweepDetach is detachIf for a sweep that read was gone from ips.json:
-// the record and ips.json are read again together, under attachMu and
-// then ipsMu (renewal.WithIPs, the lock order an attach takes), and the
-// proxy is taken off only while both still say it is gone. A reread's
-// move (renewal.MoveAreaProxy) writes both files in one hold of ipsMu, so
-// a sweep that read ips.json before it never takes the moved proxy off
+// sweepTakeBack puts netproxy.IPTakenBack on the account ref for a sweep
+// that read was gone from ips.json: the record and ips.json are read
+// again together, under attachMu and then ipsMu (renewal.WithIPs, the
+// lock order an attach takes), and it is written only while both still
+// say it is gone and the value there is still the area's. A reread's move
+// (renewal.MoveAreaProxy) writes both files in one hold of ipsMu, so a
+// sweep that read ips.json before it never takes the moved proxy away
 // (code review M1).
-func sweepDetach(areaID, ref string, was *area.AccountProxy) error {
+func sweepTakeBack(areaID, ref string, was *area.AccountProxy) error {
 	attachMu.Lock()
 	defer attachMu.Unlock()
 	return renewal.WithIPs(func(ips []renewal.IP) error {
@@ -455,10 +473,16 @@ func sweepDetach(areaID, ref string, was *area.AccountProxy) error {
 			return nil
 		}
 		pid, _, _ := strings.Cut(ref, "/")
-		if err := clearAreaProxy(pid, *rec); err != nil {
+		if err := setAreaProxy(pid, rec.Key, netproxy.IPTakenBack, func(cur string, marked bool) error {
+			if !areaHas(*rec, cur, marked) {
+				return errAreaLeftAlone
+			}
+			return nil
+		}); err != nil {
 			return err
 		}
-		return area.SetProxy(areaID, ref, nil)
+		log.Printf("areas: area %s's IP %s is gone, %s sends nothing until another proxy is put on it", areaID, rec.IP, pid)
+		return nil
 	})
 }
 

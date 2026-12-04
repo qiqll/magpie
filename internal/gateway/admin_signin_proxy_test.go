@@ -111,7 +111,7 @@ func (w *ipsWorld) addVendorIP(t *testing.T, secret, ip string, v *vendorBehind)
 // address its page would end on with code.
 func (w *ipsWorld) startSIWC(t *testing.T, secret, body string, v *vendorBehind, code string) (adminSignInState, string) {
 	t.Helper()
-	c, out := w.do("POST", AdminPath+"/signin", lanPeer, secret, body)
+	c, out := w.do("POST", AreaAdminPath+"/signin", lanPeer, secret, body)
 	if c != http.StatusOK {
 		t.Fatal("start:", c, out)
 	}
@@ -133,7 +133,7 @@ func (w *ipsWorld) ended(t *testing.T, secret, id string) adminSignInState {
 	var st adminSignInState
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		_, body := w.do("GET", AdminPath+"/signin/"+id, lanPeer, secret, "")
+		_, body := w.do("GET", AreaAdminPath+"/signin/"+id, lanPeer, secret, "")
 		json.Unmarshal([]byte(body), &st)
 		if st.State != "waiting" || time.Now().After(deadline) {
 			return st
@@ -225,7 +225,7 @@ func TestAdminSignInThroughAreaProxy(t *testing.T) {
 	if owner, _, _ := area.Owner(ref); owner != w.aID {
 		t.Fatal("owner:", owner)
 	}
-	_, body := w.do("GET", AdminPath+"/accounts", lanPeer, w.a, "")
+	_, body := w.do("GET", AreaAdminPath+"/accounts", lanPeer, w.a, "")
 	var accs []adminAccount
 	json.Unmarshal([]byte(body), &accs)
 	for _, acc := range accs {

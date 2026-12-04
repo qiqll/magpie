@@ -30,8 +30,11 @@ type AccountOn struct {
 // disabled is never among them (banned.go): AlsoOn leaves the others
 // out, and the one signed in to, so marked, is left out with no other
 // left either, unlike a lapsed one (the gateway's leaveLapsed).
-func (p Provider) AccountsOn() []AccountOn {
-	also := p.AlsoOn()
+func (p Provider) AccountsOn() []AccountOn { return p.accountsOrdered(p.AlsoOn()) }
+
+// accountsOrdered is AccountsOn with p's other accounts on, also, read
+// already.
+func (p Provider) accountsOrdered(also []Provider) []AccountOn {
 	var all []AccountOn
 	if (len(also) == 0 || !p.OwnPaused()) && !AccountUnusable(p.Account) {
 		all = append(all, AccountOn{Provider: p, Own: true})

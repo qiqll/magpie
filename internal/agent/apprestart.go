@@ -17,10 +17,11 @@ import (
 	"github.com/yetone/magpie/internal/provider"
 )
 
-// Claude Desktop, WorkBuddy and OpenMausBot read what magpie writes for
-// them as they start (微雨南山 and stones on Discord, 10-24: a provider
+// Claude Desktop, WorkBuddy, OpenMausBot and ZCode read what magpie writes
+// for them as they start (微雨南山 and stones on Discord, 10-24: a provider
 // added showed up there only after a restart; maxleebeta, 11-08: a model
-// picked for OpenMausBot wasn't in its search). Claude Desktop asks the
+// picked for OpenMausBot wasn't in its search; yetone/magpie#5662: ZCode's
+// picker kept the models it read at start). Claude Desktop asks the
 // gateway for its models once, at start. WorkBuddy 5.6's app.asar watches models.json only
 // when the file was there at start, and the watch is on the file itself,
 // so a rewrite by rename leaves it watching the old one. While such an app
@@ -49,15 +50,16 @@ var claudeDesktopApp = desktopApp{id: "com.anthropic.claudefordesktop", names: [
 
 // restartApps are the agents whose desktop app the Agents row restarts.
 // macOS: Claude.app, WorkBuddy.app and WorkBuddy AI.app (both run an
-// executable named Electron) and OpenMausBot.app. Windows: Claude
-// Desktop is claude.exe, from Squirrel's %LOCALAPPDATA%\AnthropicClaude
+// executable named Electron) and OpenMausBot.app. Windows:
+// Claude Desktop is claude.exe, from Squirrel's %LOCALAPPDATA%\AnthropicClaude
 // (a claude.exe stub beside app-<version>\claude.exe) or its MSIX
 // (desktopdir's Claude_… and AnthropicPBC.Claude_…), never Claude
 // Code's claude.exe elsewhere;
 // WorkBuddy is C:\Program Files\WorkBuddy\WorkBuddy.exe (5.6.2, seen on
-// the Windows box). WorkBuddy AI's Windows build wasn't to hand, so it has
-// no Restart there. Only OpenMausBot ships a Linux app; magpie doesn't
-// restart it there.
+// the Windows box). WorkBuddy AI's Windows build
+// wasn't to hand, so it has no Restart there. Only OpenMausBot ships a
+// Linux app; magpie doesn't restart it there. ZCode isn't here: it reads
+// magpie's provider again while it runs (zcode.go).
 var restartApps = map[string]restartable{
 	"claude-desktop": {mac: claudeDesktopApp, macCmd: desktopInstance, winExe: "claude.exe", win: func(image string) bool {
 		return winBase(image, "claude.exe") && (winHas(image, `\AnthropicClaude\`) || winHas(image, `\WindowsApps\Claude_`) || winHas(image, `\WindowsApps\AnthropicPBC.Claude_`))
@@ -326,6 +328,8 @@ func (a *Agent) AppBehind() *AppRun {
 // applied and magpie's profile (or the user's for magpie's gateway), with the models the gateway lists it.
 // WorkBuddy: magpie's models in its models.json (workbuddyPart).
 // OpenMausBot: magpie's engine in its config.json (ombPart).
+// ZCode has none: it reads provider_config.json again while it runs
+// (zcode.go).
 func (a *Agent) appReads() (files []string, reads func() string) {
 	switch a.ID {
 	case "claude-desktop":
@@ -451,6 +455,7 @@ func (a *Agent) restartWin(ctx context.Context, r restartable, c appRunning) err
 			return restartErr(noticeRestartStillThere, a)
 		}
 	}
+	appQuitDone(a.ID)
 	if err := winLaunch(c.main); err != nil {
 		return restartErr(noticeRestartNoOpen, a)
 	}
@@ -544,8 +549,19 @@ func reopenBundle(ctx context.Context, a *Agent, bundle, exe string) error {
 		case <-time.After(appPoll):
 		}
 	}
+	appQuitDone(a.ID)
 	if err := appOpen(ctx, bundle); err != nil {
 		return restartErr(noticeRestartNoOpen, a)
 	}
 	return nil
+}
+
+// appQuitDone runs once agent id's app has quit and before it opens
+// again: the Codex app's projects are carried to its other accounts then,
+// while it can't write over them (provider.CodexAppClosed). A var so
+// tests don't touch the state file.
+var appQuitDone = func(id string) {
+	if id == "codex" {
+		provider.CodexAppClosed()
+	}
 }

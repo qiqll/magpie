@@ -254,6 +254,9 @@ func TestKeyLimitWindowResets(t *testing.T) {
 // reservation. A late check or release of it cannot spend the new window.
 func TestKeyLimitReservationsStayInTheirWindow(t *testing.T) {
 	for _, period := range access.Periods {
+		if period == "total" {
+			continue // one window that never ends: no boundary to cross (internal/budget's total_test.go holds it)
+		}
 		for _, cap := range []struct {
 			name   string
 			tokens int64
@@ -274,6 +277,21 @@ func TestKeyLimitReservationsStayInTheirWindow(t *testing.T) {
 				at := time.Date(2026, 10, 4, 12, 0, 0, 0, time.FixedZone("UTC+8", 8*3600))
 				if period == "days" {
 					lim.Days, lim.Since = 3, at.Add(-50*time.Hour)
+				}
+				if period == "account" {
+					// the account's 5 hours, read: each begins where the last ended
+					// (a window not read holds its reservations, internal/budget's
+					// account_test.go)
+					lim.Account, lim.AccountWindow = "codex/me@example.com", "5h"
+					origin := at.Add(-2 * time.Hour)
+					t.Cleanup(provider.AccountWindowVia(func(_, _ string, now time.Time) (time.Time, time.Time, bool) {
+						n := now.Sub(origin) / (5 * time.Hour)
+						if now.Before(origin) {
+							n--
+						}
+						start := origin.Add(n * 5 * time.Hour)
+						return start, start.Add(5 * time.Hour), true
+					}))
 				}
 				_, after := lim.Window(at)
 				before := after.Add(-time.Second)
@@ -733,8 +751,8 @@ func TestKeyLimitHoldsTheClassifiersAsk(t *testing.T) {
 	}
 }
 
-// keyedPost posts body to path on s with the gateway key secret.
-func keyedPost(s *Server, secret, path, body string) (int, string) {
+// keyedPostTo posts body to path on s with the gateway key secret.
+func keyedPostTo(s *Server, secret, path, body string) (int, string) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest("POST", path, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+secret)
@@ -762,7 +780,7 @@ func TestKeyLimitHoldsTheTurnsImageDescription(t *testing.T) {
 	keys, secrets := newCaller(t, "Capped", "Free")
 	capKey(t, keys)
 	body := `{"model":"probe/text","messages":[{"role":"user","content":[{"type":"text","text":"read"},{"type":"image_url","image_url":{"url":"data:image/png;base64,aGVsbG8="}}]}]}`
-	if code, out := keyedPost(s, secrets[0], "/v1/chat/completions", body); code != 200 {
+	if code, out := keyedPostTo(s, secrets[0], "/v1/chat/completions", body); code != 200 {
 		t.Fatalf("the capped key's turn: %d %s", code, out)
 	}
 	if n := len(u.sent("eye")); n != 0 {
@@ -771,7 +789,7 @@ func TestKeyLimitHoldsTheTurnsImageDescription(t *testing.T) {
 	if got := u.sent("text"); len(got) != 1 || !strings.Contains(got[0], "couldn't be described") || strings.Contains(got[0], "aGVsbG8=") {
 		t.Fatalf("the text model was sent %v", got)
 	}
-	if code, out := keyedPost(s, secrets[1], "/v1/chat/completions", body); code != 200 {
+	if code, out := keyedPostTo(s, secrets[1], "/v1/chat/completions", body); code != 200 {
 		t.Fatalf("another key's turn: %d %s", code, out)
 	}
 	if got := u.sent("text"); len(u.sent("eye")) != 1 || len(got) != 2 || !strings.Contains(got[1], "HELLO") {
@@ -793,7 +811,7 @@ func TestKeyLimitHoldsTheTurnsWebSearch(t *testing.T) {
 	keys, secrets := newCaller(t, "Capped", "Free")
 	capKey(t, keys)
 	body := `{"model":"glm/glm-flash","max_tokens":3000,"stream":true,"messages":[{"role":"user","content":"用 web_search 工具搜索：今天上海天气"}],"tools":[{"type":"web_search_20250305","name":"web_search"}]}`
-	if code, out := keyedPost(s, secrets[0], "/v1/messages", body); code != 200 {
+	if code, out := keyedPostTo(s, secrets[0], "/v1/messages", body); code != 200 {
 		t.Fatalf("the capped key's turn: %d %s", code, out)
 	}
 	if n := len(searched("deepseek-flash")); n != 0 {
@@ -802,7 +820,7 @@ func TestKeyLimitHoldsTheTurnsWebSearch(t *testing.T) {
 	if got := result(); !strings.Contains(got, "search failed: web search is unavailable") || strings.Contains(got, "Capped") || strings.Contains(strings.ToLower(got), "magpie") {
 		t.Fatalf("the model was told %q", got)
 	}
-	if code, out := keyedPost(s, secrets[1], "/v1/messages", body); code != 200 {
+	if code, out := keyedPostTo(s, secrets[1], "/v1/messages", body); code != 200 {
 		t.Fatalf("another key's turn: %d %s", code, out)
 	}
 	if got := result(); len(searched("deepseek-flash")) == 0 || !strings.Contains(got, "22/17℃") {
@@ -877,7 +895,7 @@ func TestKeyLimitDescribesALargeImageWithRoomLeft(t *testing.T) {
 	setLimit(t, keys[0].ID, &access.Limit{Period: "day", Tokens: 20000})
 	big := strings.Repeat("aGVsbG8g", 12000) // 96KB of base64: the turn holds ~24k tokens
 	body := `{"model":"probe/text","messages":[{"role":"user","content":[{"type":"text","text":"read"},{"type":"image_url","image_url":{"url":"data:image/png;base64,` + big + `"}}]}]}`
-	if code, out := keyedPost(s, secrets[0], "/v1/chat/completions", body); code != 200 {
+	if code, out := keyedPostTo(s, secrets[0], "/v1/chat/completions", body); code != 200 {
 		t.Fatalf("%d %s", code, out)
 	}
 	if got := u.sent("text"); len(u.sent("eye")) != 1 || len(got) != 1 || !strings.Contains(got[0], "HELLO") {

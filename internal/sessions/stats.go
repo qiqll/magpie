@@ -210,14 +210,8 @@ func StatsAndNative(days int) (Stats, map[string]bool) {
 // are the same whatever the range, and the page keeps 7, 30 and every
 // day, each read again behind it (statsFor in internal/gui, #2278).
 func StatsAndNativeAll(days []int) ([]Stats, map[string]bool) {
-	alias := provider.UsageAlias()
-	out, native := statsKept(days, time.Now(), true)
-	if alias != nil {
-		for i := range out {
-			out[i] = aliasStats(out[i], alias)
-		}
-	}
-	return out, native
+	alias, names := provider.UsageAliasKeyed()
+	return statsKept(days, time.Now(), true, alias, names)
 }
 
 func statsAt(days int, now time.Time) Stats { return statsIn(days, now, nil) }
@@ -225,22 +219,19 @@ func statsAt(days int, now time.Time) Stats { return statsIn(days, now, nil) }
 // statsIn is statsAt, filling native as StatsAndNative says when not nil.
 func statsIn(days int, now time.Time, native map[string]bool) Stats {
 	// read before the locks: it reads settings.json
-	alias := provider.UsageAlias()
-	st := statsRead(days, now, native)
-	if alias != nil {
-		st = aliasStats(st, alias)
-	}
-	return st
+	alias, names := provider.UsageAliasKeyed()
+	return statsReadAll([]int{days}, now, native, alias, names)[0]
 }
 
 func statsRead(days int, now time.Time, native map[string]bool) Stats {
-	return statsReadAll([]int{days}, now, native)[0]
+	return statsReadAll([]int{days}, now, native, nil, "")[0]
 }
 
 // statsReadAll is statsRead for each of days, sharing what doesn't
-// depend on the range.
-func statsReadAll(ranges []int, now time.Time, native map[string]bool) []Stats {
-	out, listed := statsKept(ranges, now, native != nil)
+// depend on the range, with the models counted under alias's names (none
+// when nil), which names stands for (provider.UsageNamesKey).
+func statsReadAll(ranges []int, now time.Time, native map[string]bool, alias func(string) string, names string) []Stats {
+	out, listed := statsKept(ranges, now, native != nil, alias, names)
 	if native != nil {
 		maps.Copy(native, listed)
 	}
@@ -248,11 +239,11 @@ func statsReadAll(ranges []int, now time.Time, native map[string]bool) []Stats {
 }
 
 // statsKept is statsReadAll, and the agent|id of every session listed when
-// native is asked for. The ranges' Stats and the map are kept for the
-// next read (keptStats), so neither is written.
-func statsKept(ranges []int, now time.Time, wantNative bool) ([]Stats, map[string]bool) {
-	now = now.In(time.Local)
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+// native is asked for. The ranges' Stats, aliased, and the map are kept for
+// the next read (keptStats), so neither is written.
+func statsKept(ranges []int, now time.Time, wantNative bool, alias func(string) string, names string) ([]Stats, map[string]bool) {
+	now = now.In(Local())
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, Local())
 
 	storeMu.RLock()
 	defer storeMu.RUnlock()
@@ -265,7 +256,10 @@ func statsKept(ranges []int, now time.Time, wantNative bool) ([]Stats, map[strin
 	// finds them read rather than starting another run
 	refresh(files, files)
 	price, titles := pricer(), codexTitleOf()
-	keptFor(files, today, price, titles)
+	if alias == nil {
+		names = "\x00none"
+	}
+	keptFor(files, today, names, price, titles)
 	out := make([]Stats, len(ranges))
 	var todo []int
 	for i, days := range ranges {
@@ -317,6 +311,9 @@ func statsKept(ranges []int, now time.Time, wantNative bool) ([]Stats, map[strin
 	for _, i := range todo {
 		st := statsOfRange(ranges[i], today, files, copies, copied, folder, listed, identities, taskTitles, price, titles)
 		keepDesktop(st)
+		if alias != nil {
+			aliasOwned(&st, alias)
+		}
 		keepRange(ranges[i], st, ranges)
 		out[i] = st
 	}
@@ -556,7 +553,7 @@ func statsOfRange(days int, today time.Time, files []file, copies map[string]str
 	if listed == nil {
 		groups = byKey(files, func(f *file) bool { return shares[f.key] != nil })
 	}
-	first, _ := time.ParseInLocation(time.DateOnly, out.From, time.Local)
+	first, _ := time.ParseInLocation(time.DateOnly, out.From, Local())
 	// made to size: grown by append, 34k sessions' list held a quarter
 	// more than its rows, and every copy it was grown through (#2278)
 	out.Sessions = make([]Summary, 0, len(shares))
@@ -585,7 +582,7 @@ func statsOfRange(days int, today time.Time, files []file, copies map[string]str
 		}
 		sum.perDay = make([]summaryDay, 0, len(sh.perDate))
 		for _, pd := range sh.perDate {
-			t, err := time.ParseInLocation(time.DateOnly, pd.date, time.Local)
+			t, err := time.ParseInLocation(time.DateOnly, pd.date, Local())
 			if err != nil {
 				continue
 			}
@@ -728,8 +725,8 @@ type Skill struct {
 // ("" for any), with the n that spent the most each way.
 func (st Stats) Overview(agent, model, cwd string, n int) Overview {
 	out := Overview{Days: []int{}, Top: map[string][]Summary{}}
-	first, err1 := time.ParseInLocation(time.DateOnly, st.From, time.Local)
-	last, err2 := time.ParseInLocation(time.DateOnly, st.To, time.Local)
+	first, err1 := time.ParseInLocation(time.DateOnly, st.From, Local())
+	last, err2 := time.ParseInLocation(time.DateOnly, st.To, Local())
 	if err1 == nil && err2 == nil && !last.Before(first) {
 		out.Days = make([]int, int(math.Round(last.Sub(first).Hours()/24))+1)
 	}
