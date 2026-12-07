@@ -35,6 +35,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/bridgesid"
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/dirent"
@@ -385,16 +386,21 @@ type day struct {
 	Skills named[int] `json:"k,omitempty"`
 }
 
-// routerSkill is the one skill magpie's skill router gives an agent
-// (library.RouterSkill). Calling it up only lists the skills behind it,
-// and the one the agent then reads is counted (routedSkill), so it isn't
-// counted as a skill of its own: every routed use would be counted twice.
-const routerSkill = "magpie-skills"
+// isRouterSkill is whether name is the one skill magpie's skill router
+// gives an agent (library.RouterSkill), <brand>-skills under a brand or
+// one used before it (T-307). Calling it up only lists the skills behind
+// it, and the one the agent then reads is counted (routedSkill), so it
+// isn't counted as a skill of its own: every routed use would be counted
+// twice.
+func isRouterSkill(name string) bool {
+	b, ok := strings.CutSuffix(name, "-skills")
+	return ok && slices.Contains(brand.Both(), b)
+}
 
 // tool counts a call of a tool, and of a skill when it calls one up; a
 // skill called up with no tool (Pi's /skill:name) has no name.
 func (s *state) tool(at time.Time, name, skill string) {
-	if skill == routerSkill {
+	if isRouterSkill(skill) {
 		skill = ""
 	}
 	if name == "" && skill == "" {
@@ -420,7 +426,8 @@ func routedSkill(path string) string {
 		return ""
 	}
 	dir, name := pathpkg.Split(rest)
-	if name == "" || !strings.HasSuffix(dir, "/"+routerSkill+"/.skills/") {
+	router, ok := strings.CutSuffix(dir, "/.skills/")
+	if name == "" || !ok || !strings.Contains(router, "/") || !isRouterSkill(pathpkg.Base(router)) {
 		return ""
 	}
 	return name

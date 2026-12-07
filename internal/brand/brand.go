@@ -177,6 +177,7 @@ func init() {
 	// catalog lists models with a User-Agent of magpie's name, and
 	// can't ask the brand itself (settings, which brand reads, imports it)
 	catalog.UserAgent = func() string { return Say("magpie") }
+	catalog.Brands = Both
 }
 
 // SetForTest makes the brand b (Default for "") with no brand used before

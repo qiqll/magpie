@@ -554,6 +554,10 @@ var Forget func()
 // it, T-302).
 var UserAgent = func() string { return "magpie" }
 
+// Brands are the names magpie's own entries may carry (brand.Both): the
+// brand package sets it (T-307).
+var Brands = func() []string { return []string{"magpie"} }
+
 // Touched tells Forget and Changed, if set.
 func Touched() {
 	if Forget != nil {

@@ -4733,7 +4733,7 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 		// as mcp__magpie__WebFetch it was no tool either (steven_4422).
 		// Another server's (mcp__linear__…) is the client's name as cut.
 		if ok && !search && name == rest && r.tools != nil && !r.tools[rest] && magpieServerTool(rest) {
-			name = clientHubPrefix + rest
+			name = clientHubName(r.names, rest)
 		}
 		r.mu.Unlock()
 		// magpie answers its own web search, as Claude Code does
@@ -5939,7 +5939,7 @@ func bridgeName(name string) string {
 // have the two offered alike, which this doesn't tell apart.
 func bridgeToolName(name string) string {
 	most := bridgeToolMost()
-	if rest, ok := strings.CutPrefix(name, clientHubPrefix); ok && len(rest) <= most && bridgeToolNameOK.MatchString(rest) && !bridgeToolNameHashed.MatchString(rest) {
+	if rest, ok := clientHubRest(name); ok && len(rest) <= most && bridgeToolNameOK.MatchString(rest) && !bridgeToolNameHashed.MatchString(rest) {
 		return rest
 	}
 	if len(name) <= most && bridgeToolNameOK.MatchString(name) && !bridgeToolNameHashed.MatchString(name) {

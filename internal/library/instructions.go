@@ -16,16 +16,38 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/agent"
+	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/memory"
 )
 
 // The part of an agent's instructions file magpie writes sits between
-// these two lines; the rest of the file is the user's.
+// these two lines; the rest of the file is the user's. They are the
+// lines with brand unset; under a brand they name it (blockBeginOf), and
+// a part between the lines of a brand used before is still magpie's, put
+// in the brand's lines on the next Sync (T-307).
 const (
 	blockBegin = "<!-- magpie:begin · written by magpie from its Library -->"
 	blockEnd   = "<!-- magpie:end -->"
 )
+
+// blockBeginOf and blockEndOf are the lines of brand b's part.
+func blockBeginOf(b string) string {
+	return "<!-- " + b + ":begin · written by " + b + " from its Library -->"
+}
+
+func blockEndOf(b string) string { return "<!-- " + b + ":end -->" }
+
+// hasBlockLine is whether file has a begin or end line of magpie's part,
+// under the brand or one used before it.
+func hasBlockLine(file string) bool {
+	for _, b := range brand.Both() {
+		if strings.Contains(file, blockBeginOf(b)) || strings.Contains(file, blockEndOf(b)) {
+			return true
+		}
+	}
+	return false
+}
 
 // defaultSet is the set magpie had before there were more: its text is
 // where the one shared text always was.
@@ -257,17 +279,33 @@ func SetMemoryInInstructions(on bool) (*Result, error) {
 
 // split takes a file apart: what is before magpie's part, magpie's part,
 // and what is after it. ok is false when magpie has no part in it.
+// The part is the first in the file whose begin line has an end line of
+// its brand after it.
 func split(file string) (before, block, after string, ok bool) {
-	i := strings.Index(file, blockBegin)
-	if i < 0 {
-		return file, "", "", false
+	before, block, after, _, ok = splitOf(file)
+	return before, block, after, ok
+}
+
+// splitOf is split, and the brand whose lines the part is between.
+func splitOf(file string) (before, block, after, under string, ok bool) {
+	at := -1
+	for _, b := range brand.Both() {
+		begin, end := blockBeginOf(b), blockEndOf(b)
+		i := strings.Index(file, begin)
+		if i < 0 || at >= 0 && i >= at {
+			continue
+		}
+		rest := file[i+len(begin):]
+		j := strings.Index(rest, end)
+		if j < 0 {
+			continue
+		}
+		at, before, block, after, under, ok = i, file[:i], strings.TrimSpace(rest[:j]), rest[j+len(end):], b, true
 	}
-	rest := file[i+len(blockBegin):]
-	j := strings.Index(rest, blockEnd)
-	if j < 0 {
-		return file, "", "", false
+	if !ok {
+		return file, "", "", "", false
 	}
-	return file[:i], strings.TrimSpace(rest[:j]), rest[j+len(blockEnd):], true
+	return before, block, after, under, true
 }
 
 // own is the file without magpie's part: the user's own instructions.
@@ -281,9 +319,15 @@ func own(file string) string {
 		}
 		file = strings.TrimSpace(before) + "\n\n" + strings.TrimSpace(after)
 	}
-	if strings.Contains(file, blockEnd) {
+	ends := []string{}
+	for _, b := range brand.Both() {
+		if strings.Contains(file, blockEndOf(b)) {
+			ends = append(ends, blockEndOf(b))
+		}
+	}
+	if len(ends) > 0 {
 		lines := strings.Split(file, "\n")
-		lines = slices.DeleteFunc(lines, func(s string) bool { return strings.TrimSpace(s) == blockEnd })
+		lines = slices.DeleteFunc(lines, func(s string) bool { return slices.Contains(ends, strings.TrimSpace(s)) })
 		file = strings.Join(lines, "\n")
 		for strings.Contains(file, "\n\n\n") {
 			file = strings.ReplaceAll(file, "\n\n\n", "\n\n")
@@ -299,8 +343,12 @@ func own(file string) string {
 // the user's own instructions, kept after the memory was forgotten, and
 // written again after it on every sync. wanted applies it too, so the
 // part in the file is the text magpie compares it with, not an edit.
+// Those of each brand used are, for the part to be found by any.
 func markersOut(text string) string {
-	return strings.ReplaceAll(text, "<!-- magpie:", "<!-- magpie :")
+	for _, b := range brand.Both() {
+		text = strings.ReplaceAll(text, "<!-- "+b+":", "<!-- "+b+" :")
+	}
+	return text
 }
 
 // withBlock is the file with magpie's part set to text, or taken out for "".
@@ -311,7 +359,7 @@ func withBlock(file, text string) string {
 	before, after = strings.TrimRight(before, "\n"), strings.TrimLeft(after, "\n")
 	block := ""
 	if text != "" {
-		block = blockBegin + "\n" + markersOut(text) + "\n" + blockEnd
+		block = blockBeginOf(brand.Name()) + "\n" + markersOut(text) + "\n" + blockEndOf(brand.Name())
 	}
 	if !ok {
 		before, after = strings.TrimRight(file, "\n"), ""
@@ -407,7 +455,7 @@ func (l *Library) syncInstructions(t *Target, all []*Target, b *backups, res *Re
 		// magpie writes no part into it, and takes out one written before
 		a.Instructions, a.InstrHash = false, ""
 		file = strings.ReplaceAll(file, "\r\n", "\n")
-		if !strings.Contains(file, blockBegin) && !strings.Contains(file, blockEnd) {
+		if !hasBlockLine(file) {
 			return
 		}
 		if err := b.keep(id, t.Instructions); err != nil {
@@ -425,12 +473,15 @@ func (l *Library) syncInstructions(t *Target, all []*Target, b *backups, res *Re
 		res.changed(id)
 		return
 	}
-	_, have, _, ok := split(file)
+	_, have, _, under, ok := splitOf(file)
+	// a part between the lines of a brand used before is written again
+	// between the brand's, as it is (T-307)
+	stale := ok && under != brand.Name()
 	if want == "" && !ok {
 		a.Instructions, a.InstrHash = false, ""
 		return
 	}
-	if ok && have == want {
+	if ok && have == want && !stale {
 		a.Instructions, a.InstrHash = want != "", hash(want)
 		return
 	}
@@ -452,8 +503,12 @@ func (l *Library) syncInstructions(t *Target, all []*Target, b *backups, res *Re
 		log.Printf("library: %s: nothing to write, %s still holds magpie's part%s: left alone", id, t.Instructions, red)
 		return
 	}
+	kept := false
 	if ok && want != "" && a.InstrHash != "" && hash(have) != a.InstrHash && hash(want) == a.InstrHash {
-		return // edited in the file since, and the library hasn't changed for it
+		if !stale {
+			return // edited in the file since, and the library hasn't changed for it
+		}
+		want, kept = have, true // the edit stays, between the brand's lines
 	}
 	next := withBlock(file, want)
 	if err := b.keep(id, t.Instructions); err != nil {
@@ -476,7 +531,9 @@ func (l *Library) syncInstructions(t *Target, all []*Target, b *backups, res *Re
 		res.fail(id, "instructions", err)
 		return
 	}
-	a.Instructions, a.InstrHash = want != "", hash(want)
+	if !kept {
+		a.Instructions, a.InstrHash = want != "", hash(want)
+	}
 	res.changed(id)
 }
 
@@ -836,7 +893,7 @@ func (l *Library) linkable(file string) (string, error) {
 	if st, err := os.Stat(file); err == nil && st.IsDir() {
 		return "", fmt.Errorf("%s is a folder: give a file", file)
 	}
-	if strings.Contains(readText(file), blockBegin) {
+	if f := readText(file); slices.ContainsFunc(brand.Both(), func(b string) bool { return strings.Contains(f, blockBeginOf(b)) }) {
 		return "", fmt.Errorf("magpie writes its instructions into %s: a set can't be kept there too", file)
 	}
 	if lib := realBelow(Dir()); real == lib || strings.HasPrefix(real, lib+string(filepath.Separator)) || real == realBelow(path()) {

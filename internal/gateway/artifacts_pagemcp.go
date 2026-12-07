@@ -50,9 +50,11 @@ func artifactMCPError(w http.ResponseWriter, status int, code, server, msg strin
 // libraryServerOf is the Library server a manifest's name is: the one of
 // that name, else, for host:<name>, the one whose name reads <name> with
 // anything outside [A-Za-z0-9_-] as _. "" when there is none.
+// One of magpie's own is also the one of the name an agent is given it
+// by under the brand (OwnServerName), which the page's model was shown.
 func libraryServerOf(name string, ss []HubServer) string {
 	for _, s := range ss {
-		if s.Name == name {
+		if s.Name == name || OwnServerName(s.Name) == name {
 			return s.Name
 		}
 	}
@@ -61,7 +63,7 @@ func libraryServerOf(name string, ss []HubServer) string {
 		return ""
 	}
 	for _, s := range ss {
-		if s.Name == host {
+		if s.Name == host || OwnServerName(s.Name) == host {
 			return s.Name
 		}
 	}

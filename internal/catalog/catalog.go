@@ -2860,8 +2860,11 @@ func parseCodex(b []byte) ([]Model, error) {
 // ("group/semantic", "deepseek/deepseek-v4", "codex/gpt-5.5" — magpie's ids,
 // which Codex's slugs never look like). Read back as Codex's own, they were
 // listed under OpenAI, and kept there after Codex was routed elsewhere.
+//
+// Under a brand the description ends " via <brand>" (T-307), and one
+// made under a brand used before is still magpie's.
 func MagpieAdded(etag, slug, description string) bool {
-	return strings.HasSuffix(description, " via magpie") ||
+	return slices.ContainsFunc(Brands(), func(b string) bool { return strings.HasSuffix(description, " via "+b) }) ||
 		strings.Contains(etag, "+magpie-") && strings.Contains(slug, "/")
 }
 

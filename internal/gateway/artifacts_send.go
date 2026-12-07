@@ -356,11 +356,15 @@ func fileNames(p, id string) bool {
 }
 
 // sendTools are the tools a resumed Claude Code may use without asking:
-// the artifacts server's, under its own name and behind the router, and
+// the artifacts server's, under its own name and behind the router, as
+// the Library gives the agent them under the brand (OwnServerName), and
 // reading and editing in its folder.
-var sendTools = []string{
-	"mcp__magpie-artifacts", "mcp__magpie__publish_artifact", "mcp__magpie__read_artifact", "mcp__magpie__list_artifacts",
-	"mcp__magpie__artifact_guide", "mcp__magpie__artifact_data", "Read", "Glob", "Grep", "Edit", "Write",
+func sendTools() []string {
+	out := []string{"mcp__" + OwnServerName(artifactsServerName)}
+	for _, t := range []string{"publish_artifact", "read_artifact", "list_artifacts", "artifact_guide", "artifact_data"} {
+		out = append(out, clientHubPrefix()+t)
+	}
+	return append(out, "Read", "Glob", "Grep", "Edit", "Write")
 }
 
 // sendAgent runs agent on thread t, and is what it said at the end.
@@ -386,7 +390,7 @@ func sendAgent(ctx context.Context, a *artifact.Artifact, t artifact.Thread, age
 	var args []string
 	switch agent {
 	case "claude":
-		args = []string{"-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--allowedTools", strings.Join(sendTools, ",")}
+		args = []string{"-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--allowedTools", strings.Join(sendTools(), ",")}
 		if sid != "" {
 			args = append(args, "--resume", sid)
 		}

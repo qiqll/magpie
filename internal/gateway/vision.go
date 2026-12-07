@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/access"
+	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
@@ -861,9 +862,21 @@ func (s *Server) seenBody(ctx context.Context, proto provider.Protocol, body []b
 			}
 			return textBlock(proto, "[Image omitted: this model accepts text only, and the image couldn't be described.]"), nil
 		}
-		// on its own lines: a translation may join it to the text around it
-		return textBlock(proto, "\n[Image, as "+r.by+" describes it for this model, which can't see images:]\n"+r.text+"\n[End of the image's description]\n"), nil
+		// on its own lines: a translation may join it to the text around it.
+		// Under a brand the vendor isn't told which model described it
+		// (describedBy)
+		return textBlock(proto, "\n[Image, as "+describedBy(r.by)+" describes it for this model, which can't see images:]\n"+r.text+"\n[End of the image's description]\n"), nil
 	})
+}
+
+// describedBy is who an image's description says described it: by, the
+// model's id, with brand unset; under a brand, which says no more of the
+// gateway than it must, "another model" (T-307).
+func describedBy(by string) string {
+	if brand.IsDefault() {
+		return by
+	}
+	return "another model"
 }
 
 // smallModelWhere is smallModel among the provider's models that keep

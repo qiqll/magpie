@@ -19,6 +19,7 @@ import (
 	"sync"
 
 	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/filememo"
@@ -422,7 +423,7 @@ func entriesAt(ms []catalog.Model, after int, effort string) []any {
 		}
 		text, msgs := officialFor(own, m.ID)
 		e := model{
-			Slug: m.ID, DisplayName: shownName(m), Description: m.Name + " via magpie",
+			Slug: m.ID, DisplayName: shownName(m), Description: m.Name + via(),
 			Instructions: text, Messages: msgs, Efforts: []level{},
 			Shell: "unified_exec", Visibility: "list", InAPI: true, Priority: after + i + 1,
 			ApplyPatch: "freeform", Tools: []string{}, Modalities: []string{"text"},
@@ -461,7 +462,7 @@ func entriesAt(ms []catalog.Model, after int, effort string) []any {
 			// (KimYx0207 on X). The description still ends " via magpie",
 			// which is how its entry is told from Codex's own
 			// (catalog.MagpieAdded)
-			e.Description = m.Name + " (text only: Accepts images is in its provider's Model settings in magpie) via magpie"
+			e.Description = m.Name + brand.Say(" (text only: Accepts images is in its provider's Model settings in magpie)") + via()
 		}
 		if c := m.Context; c > 0 {
 			// the model's or its provider's threshold, else the one for
@@ -1257,6 +1258,22 @@ func shownName(m catalog.Model) string {
 // entry, its description ending " via magpie" so it is told from Codex's
 // own (catalog.MagpieAdded). False when m has none, or one magpie can't
 // read, which is then made as any other model's.
+// via ends the description of magpie's entry: " via magpie", or under a
+// brand the brand's, so Codex's model list (spawn_agent's description
+// names each model by it) says no magpie (T-307).
+func via() string { return " via " + brand.Name() }
+
+// withoutVia is desc without the end via gives it, under the brand or
+// one used before it.
+func withoutVia(desc string) string {
+	for _, b := range brand.Both() {
+		if d, ok := strings.CutSuffix(desc, " via "+b); ok {
+			return d
+		}
+	}
+	return desc
+}
+
 func listedEntry(m catalog.Model, priority int, work settings.Settings, autoReview string, v1 bool, effort string) (map[string]any, bool) {
 	var raw map[string]any
 	if len(m.Codex) == 0 || json.Unmarshal(m.Codex, &raw) != nil || raw == nil {
@@ -1265,7 +1282,7 @@ func listedEntry(m catalog.Model, priority int, work settings.Settings, autoRevi
 	e := ownEntry(raw, m.ID, shownName(m), priority)
 	desc, _ := e["description"].(string)
 	// another magpie's entry ends so already: said once
-	e["description"] = cmp.Or(strings.TrimSuffix(strings.TrimSpace(desc), " via magpie"), m.Name) + " via magpie"
+	e["description"] = cmp.Or(withoutVia(strings.TrimSpace(desc)), m.Name) + via()
 	if c := m.Context; c > 0 {
 		// the window magpie resolves (the user's, else this entry's own),
 		// and where the user has Codex compact it, theirs alone: not

@@ -118,7 +118,7 @@ func offFor(m map[string][]string, agent string) []string {
 // (by agent): with the router on, one for an agent the project adds a
 // server the router serves to, or turns one off for.
 func (l *Library) projectHubs(p *Project) map[string]*Server {
-	if !l.MCPHub || l.server(HubEntry) != nil {
+	if !l.MCPHub || l.server(HubEntry) != nil || l.server(hubName()) != nil {
 		return nil
 	}
 	out := map[string]*Server{}
@@ -139,7 +139,7 @@ func (l *Library) projectHubs(p *Project) map[string]*Server {
 		// an entry called magpie of the user's own is left to win
 		if es, err := t.MCP.entries(); err != nil {
 			continue
-		} else if e := es[HubEntry]; e != nil {
+		} else if e := es[hubName()]; e != nil {
 			if u, _ := e["url"].(string); !strings.Contains(u, gateway.HubMCPPath) {
 				continue
 			}
@@ -167,8 +167,8 @@ func (l *Library) projectByKey(key string) *Project {
 func (l *Library) syncClaudeLocal(p *Project, hub *Server, fail func(what string, err error)) {
 	var want []string
 	for _, name := range offFor(p.ServersOff, "claude") {
-		if l.server(name) != nil {
-			want = append(want, name)
+		if s := l.server(name); s != nil {
+			want = append(want, givenAs(s).Name)
 		}
 	}
 	root := claudeRoot(p.Dir)

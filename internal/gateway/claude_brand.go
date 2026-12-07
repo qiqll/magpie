@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"strings"
+
 	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/claudetui"
 )
@@ -10,9 +12,39 @@ import (
 // write in. With brand unset they are magpie's, byte for byte as before.
 
 // clientHubPrefix is the prefix of a tool of magpie's MCP router as the
-// client names it (library.HubEntry, "magpie"): the client's name, not
-// the bridge's, whatever the brand.
-const clientHubPrefix = "mcp__magpie__"
+// client names it: the name the Library gives the client the router by
+// (library.HubEntry under the brand, OwnServerName; T-307), not the
+// bridge's.
+func clientHubPrefix() string { return "mcp__" + OwnServerName(hubServerName) + "__" }
+
+// clientHubName is the client's name of rest, a tool of magpie's MCP
+// router the client named in its text but hasn't loaded: under the prefix
+// its loaded router tools have (names, bridgeNames), the brand's or one
+// used before, for a client not given the router under the brand yet;
+// under clientHubPrefix when it has none loaded.
+func clientHubName(names map[string]string, rest string) string {
+	for _, b := range brand.Both() {
+		p := "mcp__" + b + "__"
+		for _, n := range names {
+			if r, ok := strings.CutPrefix(n, p); ok && magpieServerTool(r) {
+				return p + rest
+			}
+		}
+	}
+	return clientHubPrefix() + rest
+}
+
+// clientHubRest is name without the prefix of a tool of magpie's MCP
+// router as the client names it, under the brand or one used before it
+// (a client not yet given the router under the brand's name).
+func clientHubRest(name string) (string, bool) {
+	for _, b := range brand.Both() {
+		if rest, ok := strings.CutPrefix(name, "mcp__"+b+"__"); ok {
+			return rest, true
+		}
+	}
+	return name, false
+}
 
 // bridgeServer is the name of a run's MCP server in its --mcp-config,
 // which Claude Code puts before each of its tools (bridgePrefix).

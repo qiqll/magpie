@@ -10,6 +10,7 @@ import (
 	"github.com/tidwall/jsonc"
 
 	"github.com/yetone/magpie/internal/edit"
+	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/lazyre"
 )
 
@@ -242,11 +243,14 @@ func (l *Library) syncToolRules(t *Target, how toolsOffHow, given []string, b *b
 	a := l.applied(id)
 	var want []string
 	for _, s := range l.MCP {
-		if !slices.Contains(given, s.Name) {
+		// as the agent is given it (brand_names.go): a rule of the name
+		// given under another brand goes with that entry
+		n := gateway.OwnServerName(s.Name)
+		if !slices.Contains(given, n) {
 			continue
 		}
 		for _, tool := range s.DisabledTools {
-			if r := toolRule(how, s.Name, tool); !slices.Contains(want, r) {
+			if r := toolRule(how, n, tool); !slices.Contains(want, r) {
 				want = append(want, r)
 			}
 		}

@@ -110,7 +110,7 @@ func ServerHub(name string, direct bool) (*Result, error) {
 // another machine (a WSL distro under NAT, a computer on the LAN).
 func (l *Library) hubServerFor(t *Target) *Server {
 	base := strings.TrimRight(gatewayOf(t), "/")
-	s := &Server{Name: HubEntry, Transport: "http", URL: base + gateway.HubMCPPath + url.PathEscape(t.Agent.ID)}
+	s := &Server{Name: hubName(), Transport: "http", URL: base + gateway.HubMCPPath + url.PathEscape(t.Agent.ID)}
 	if k := agent.KeyAt(base); k != gateway.Token {
 		s.Headers = map[string]string{"Authorization": "Bearer " + k}
 	}
@@ -144,9 +144,9 @@ func HubLink(app string) (string, error) {
 	switch app {
 	case "cursor":
 		cfg, _ := json.Marshal(map[string]string{"url": u})
-		return "cursor://anysphere.cursor-deeplink/mcp/install?name=" + HubEntry + "&config=" + base64.StdEncoding.EncodeToString(cfg), nil
+		return "cursor://anysphere.cursor-deeplink/mcp/install?name=" + hubName() + "&config=" + base64.StdEncoding.EncodeToString(cfg), nil
 	case "vscode":
-		cfg, _ := json.Marshal(map[string]string{"name": HubEntry, "type": "http", "url": u})
+		cfg, _ := json.Marshal(map[string]string{"name": hubName(), "type": "http", "url": u})
 		return "vscode:mcp/install?" + url.QueryEscape(string(cfg)), nil
 	}
 	return "", fmt.Errorf("magpie has no install link for %q", app)
@@ -175,13 +175,16 @@ func (l *Library) hubFor(t *Target, a *Applied, entries map[string]map[string]an
 	if err := t.MCP.supports(hs); err != nil {
 		return nil, hubNoRemote
 	}
-	if l.server(HubEntry) != nil {
+	// under a brand the entry is the brand's (hubName), which a
+	// library server or an entry of the agent's own may be called too
+	hn := hubName()
+	if l.server(HubEntry) != nil || l.server(hn) != nil {
 		return nil, hubTaken
 	}
-	if _, ok := entries[HubEntry]; ok && !slices.Contains(a.MCP, HubEntry) && !l.sharerWrote(t, HubEntry) {
+	if _, ok := entries[hn]; ok && !slices.Contains(a.MCP, hn) && !l.sharerWrote(t, hn) {
 		return nil, hubOwn
 	}
-	if err := t.MCP.foreign(entries[HubEntry]); err != nil {
+	if err := t.MCP.foreign(entries[hn]); err != nil {
 		return nil, hubOwn
 	}
 	return hs, ""

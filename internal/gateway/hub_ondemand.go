@@ -245,7 +245,7 @@ func hubAlwaysLoaded(t hubTool) bool {
 // HubToolName is the name the hub gives server's tool, as hubNamed makes
 // it for a name no other tool shares.
 func HubToolName(server, tool string) string {
-	return cutName(unsafeToolChars.ReplaceAllString(server, "-")+hubSep+unsafeToolChars.ReplaceAllString(tool, "-"), 64)
+	return cutName(unsafeToolChars.ReplaceAllString(OwnServerName(server), "-")+hubSep+unsafeToolChars.ReplaceAllString(tool, "-"), 64)
 }
 
 // hubSpecOf is t as tools/list gives it: its own spec, named as the hub
@@ -531,10 +531,11 @@ func hubServerCounts(ts []hubTool) (said string, all bool) {
 	var names []string
 	of := map[string][]string{}
 	for _, t := range ts {
-		if of[t.Server] == nil {
-			names = append(names, t.Server)
+		s := OwnServerName(t.Server)
+		if of[s] == nil {
+			names = append(names, s)
 		}
-		of[t.Server] = append(of[t.Server], t.Tool)
+		of[s] = append(of[s], t.Tool)
 	}
 	say := func(most int) (string, bool) {
 		all := true
@@ -589,7 +590,9 @@ func hubOfServer(ts []hubTool, server string) []hubTool {
 	}
 	var out []hubTool
 	for _, t := range ts {
-		if strings.EqualFold(t.Server, server) || strings.EqualFold(unsafeToolChars.ReplaceAllString(t.Server, "-"), server) {
+		own := OwnServerName(t.Server)
+		if strings.EqualFold(t.Server, server) || strings.EqualFold(unsafeToolChars.ReplaceAllString(t.Server, "-"), server) ||
+			strings.EqualFold(own, server) || strings.EqualFold(unsafeToolChars.ReplaceAllString(own, "-"), server) {
 			out = append(out, t)
 		}
 	}

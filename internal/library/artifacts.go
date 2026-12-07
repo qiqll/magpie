@@ -1,6 +1,10 @@
 package library
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/yetone/magpie/internal/gateway"
+)
 
 // Magpie Artifacts (gateway's artifacts_mcp.go) is the user's to add:
 //
@@ -81,7 +85,7 @@ func (l *Library) artifactsGiven(id string, given []string) bool {
 		if s == nil || serverKey(s) != artifactsKey || !slices.Contains(s.Agents, id) {
 			continue
 		}
-		if slices.Contains(given, s.Name) || (l.MCPHub && inHub(s, id)) {
+		if slices.Contains(given, gateway.OwnServerName(s.Name)) || (l.MCPHub && inHub(s, id)) {
 			return true
 		}
 	}

@@ -150,8 +150,8 @@ func (l *Library) syncProjectMCP(p *Project, hubs map[string]*Server, fail func(
 				fail("mcp:"+name, err)
 				continue
 			}
-			if !slices.ContainsFunc(want[rel], func(x *Server) bool { return x.Name == s.Name }) {
-				want[rel] = append(want[rel], through(s, gateway.URL()))
+			if g := givenAs(through(s, gateway.URL())); !slices.ContainsFunc(want[rel], func(x *Server) bool { return x.Name == g.Name }) {
+				want[rel] = append(want[rel], g)
 			}
 		}
 	}

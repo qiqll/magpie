@@ -41,6 +41,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/provider"
 )
@@ -270,11 +271,12 @@ func (l *Library) bridgeName(h provider.RemoteHub) string {
 	if base == "" {
 		base = slug(h.ID)
 	}
+	// under a brand, a name of magpie's own says the brand (T-307)
 	if base == "" {
-		base = "remote-magpie"
+		base = "remote-" + brand.Name()
 	}
-	if base == HubEntry {
-		base = "magpie-remote"
+	if base == HubEntry || base == hubName() {
+		base = brand.Name() + "-remote"
 	}
 	name := base
 	for i := 2; l.server(name) != nil; i++ {

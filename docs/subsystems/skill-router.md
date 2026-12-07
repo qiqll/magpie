@@ -30,6 +30,7 @@ With the Library's switch "Skill router" on, each agent's skills folder is given
 - An agent reads its skills when it starts: a change reaches a running agent on its next start.
 - A skill listed by the router stays a `/name` of Claude Code's through its command stub, and a `$name` of Codex's, a `/skill:name` of Pi's, a `/name` of Droid's and a `/name` of DeepSeek Harness's through its skill stub. Typed, a stub has the agent read the skill's SKILL.md, a Read the Sessions page counts as that skill's use. Gemini CLI, OpenCode (whose 1.x loader wasn't checked; its picker is `@`), Alma, Crush and every other agent have no flag that keeps a typed skill out of the prompt, so they get no stub: a skill typed there is kept direct. One with `disable-model-invocation` is never listed.
 - A skill stub goes only into a folder no agent reads that would put its description in the prompt: with Alma here, which reads Codex's folder too and ignores both flags, Codex gets none (`slashFor`), as Claude Code's skills folder gets none for Crush, DevEco Code and Kimi Code.
+- Under a brand (T-307, [MCP router](mcp-router.md)) the entry is `<brand>-skills` (`routerSkill`), its SKILL.md names it so, and the one magpie linked under `magpie-skills` or a brand used before goes when the entry is placed; a link of the user's by that name stays. The Sessions page counts any of them as the router (`sessions.isRouterSkill`).
 - The user's own `magpie-skills`, in the folder or in the Library, is never written over. The agent keeps every link, and the page says why (`own`, `taken`).
 - Turning the switch off writes every link again, removes the entry, the stubs, their folders and magpie's Read rules, and leaves the user's own rules.
 - Alma reads Claude Code's, Codex's and `~/.agents/skills` besides its own `~/.config/alma/skills`, and keeps one skill per name, its own first (personal > Claude Code > Codex > `~/.agents`: `loadSkills` in Alma's `electron/skills/skillsManager.ts`). With the router on for Alma, Alma's `magpie-skills` is the one it keeps, listing Alma's skills. When Alma's folder has no entry (every skill of Alma's kept direct, or none ticked for it), Alma takes Claude Code's (or Codex's) `magpie-skills` and is offered that agent's skills, as it was offered their links before the router; Alma's Settings › Skills turns a folder off. Seen with a real Alma 0.4.738 in a sandbox HOME (#5722).
@@ -39,7 +40,7 @@ With the Library's switch "Skill router" on, each agent's skills folder is given
 ## Verification
 
 ```sh
-mote-run go test -tags nogui ./internal/library -run 'SkillRouter|RouterDesc|RouterRules|Command|HubSkills|HubSaveSkill|SkillSource' -count=1
+mote-run go test -tags nogui ./internal/library -run 'SkillRouter|RouterDesc|RouterRules|Command|HubSkills|HubSaveSkill|SkillSource|BrandSkillRouterName' -count=1
 mote-run go test -tags nogui ./internal/sessions -run 'Routed' -count=1
 mote-run go test -tags nogui ./internal/gateway -run 'SkillBod' -count=1
 mote-run node --test internal/gui/tests/skill-router.test.cjs

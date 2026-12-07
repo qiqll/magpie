@@ -171,11 +171,14 @@ kept. Each brand used is kept in `brands-used.json` beside the settings
   only the bridge).
 
 A tool of the client's magpie router keeps the client's name,
-`mcp__magpie__<server>__<tool>` (`clientHubPrefix`): offered as
+`mcp__<router>__<server>__<tool>` (`clientHubPrefix`), the router as the
+Library gives the client it: `magpie`, or under a brand the brand's
+(T-307, `gateway.OwnServerName`). Offered as
 `mcp__<brand>__<server>__<tool>`, a deferred call of it is handed over
-under `mcp__magpie__…`. The router's own name is not the bridge's to
-change. `sendTools` (artifacts) is a local `--allowedTools` rule for the
-user's own Claude Code and keeps magpie's names.
+under that name; a name under a brand used before is cut as well
+(`clientHubRest`), for a client not synced since. `sendTools`
+(artifacts) is a local `--allowedTools` rule for the user's own Claude
+Code, under the names the Library gives it.
 
 What magpie made under `magpie`, or under a brand used before, is still
 its own: the gateway's sweeps take every such prefix

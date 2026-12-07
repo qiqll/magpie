@@ -190,6 +190,12 @@ func serveMCP(w http.ResponseWriter, r *http.Request, what, server string, limit
 		default:
 			result, rpcErr = call(r, m)
 		}
+		// one of magpie's own servers names itself by the brand; the
+		// router's list holds other servers' tools, and says itself
+		// (hubMCPCall)
+		if rpcErr == nil && (m.Method == "initialize" || m.Method == "tools/list") && server != hubServerName && slices.Contains(ownServerNames, server) {
+			result = ownSaid(result)
+		}
 		reply := map[string]any{"jsonrpc": "2.0", "id": m.ID}
 		if rpcErr != nil {
 			reply["error"] = rpcErr

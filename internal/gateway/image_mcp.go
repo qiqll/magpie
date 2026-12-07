@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/access"
+	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
 )
@@ -306,7 +307,7 @@ func imageGenOff() (map[string]any, bool) {
 	if settings.Shared().ImageGen != "off" {
 		return nil, false
 	}
-	return toolResult("Image generation is off in magpie: pick a model for it in Settings → Models → Images → Image generation", true), true
+	return toolResult(brand.Say("Image generation is off in magpie: pick a model for it in Settings → Models → Images → Image generation"), true), true
 }
 
 // imageMCPDraw starts generate_image's drawing and answers with what it
@@ -639,7 +640,7 @@ func (s *Server) imageMCPResult(r *http.Request, id string) map[string]any {
 	j := st.jobs[id]
 	st.mu.Unlock()
 	if j == nil || j.key != access.Caller(r.Context()).KeyID {
-		return toolResult(fmt.Sprintf("no image is being made as %q (magpie may have been restarted, or it was made over an hour ago): generate it again", id), true)
+		return toolResult(fmt.Sprintf("no image is being made as %q (%s may have been restarted, or it was made over an hour ago): generate it again", id, brand.Name()), true)
 	}
 	return s.imageMCPAwait(r, j)
 }

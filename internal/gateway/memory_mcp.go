@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/access"
+	"github.com/yetone/magpie/internal/brand"
 	// search by meaning, when switched on (memory.Semantic)
 	_ "github.com/yetone/magpie/internal/memembed"
 	"github.com/yetone/magpie/internal/memory"
@@ -457,9 +458,9 @@ func memoryContext(c memoryCaller) (string, map[string]any) {
 		b.WriteString("; scope project keeps memories there.\n")
 	} else {
 		ctx["project"] = nil
-		b.WriteString("Project: none. None of your folders is known here: give memory_search and memory_save a project (a folder, or a key), or run magpie mcp memory in the project's folder.\n")
+		b.WriteString(brand.Say("Project: none. None of your folders is known here: give memory_search and memory_save a project (a folder, or a key), or run magpie mcp memory in the project's folder.\n"))
 	}
-	fmt.Fprintf(&b, "A search with scope all looks in: %s.\nmagpie-memory %s", strings.Join(scopes, ", "), Version)
+	fmt.Fprintf(&b, "A search with scope all looks in: %s.\n%s %s", strings.Join(scopes, ", "), OwnServerName(memoryServerName), Version)
 	return b.String(), ctx
 }
 

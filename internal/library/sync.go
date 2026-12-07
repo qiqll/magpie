@@ -343,18 +343,27 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 	if t.Gone {
 		// nor is a gone agent given the hub anew
 		hub = nil
-		if l.MCPHub && slices.Contains(a.MCP, HubEntry) && l.server(HubEntry) == nil &&
+		if i := slices.IndexFunc(a.MCP, isHubName); l.MCPHub && i >= 0 && l.server(HubEntry) == nil &&
 			slices.ContainsFunc(l.MCP, func(s *Server) bool { return slices.Contains(s.Agents, id) && inHub(s, id) }) {
+			// under the name it was given, whatever the brand now
 			hub = l.hubServerFor(t)
+			hub.Name = a.MCP[i]
 		}
 	}
 	hubbed := func(s *Server) bool { return hub != nil && inHub(s, id) }
 	var mine []string
 	for _, name := range a.MCP {
-		if s := l.server(name); s != nil && slices.Contains(s.Agents, id) && t.MCP.supports(s) == nil && !hubbed(s) {
+		// one of magpie's own given under a brand no longer used goes,
+		// and is given again under the brand's name (brand_names.go),
+		// but for a gone agent, which keeps what it has
+		s := l.givenServer(name)
+		if s == nil && t.Gone && gateway.OwnServerOf(name) != "" {
+			s = l.server(gateway.OwnServerOf(name))
+		}
+		if s != nil && slices.Contains(s.Agents, id) && t.MCP.supports(s) == nil && !hubbed(s) {
 			continue
 		}
-		if name == HubEntry && hub != nil {
+		if hub != nil && name == hub.Name {
 			continue
 		}
 		e, ok := entries[name]
@@ -378,13 +387,14 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 	// stays that agent's
 	if hub != nil && !t.Gone {
 		for _, s := range l.MCP {
-			if !slices.Contains(s.Agents, id) || !hubbed(s) || s.Name == HubEntry || slices.Contains(a.MCP, s.Name) {
+			n := gateway.OwnServerName(s.Name)
+			if !slices.Contains(s.Agents, id) || !hubbed(s) || s.Name == HubEntry || slices.Contains(a.MCP, n) {
 				continue
 			}
-			if e, ok := entries[s.Name]; !ok || t.MCP.foreign(e) != nil || l.sharerWrote(t, s.Name) {
+			if e, ok := entries[n]; !ok || t.MCP.foreign(e) != nil || l.sharerWrote(t, n) {
 				continue
 			}
-			write("mcp:"+s.Name, func() error { return t.MCP.del(s.Name) })
+			write("mcp:"+n, func() error { return t.MCP.del(n) })
 		}
 	}
 	given := []*Server{}
@@ -400,15 +410,17 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 		// an agent gone from here is given nothing: what it has still
 		// stays its, until unticked
 		if t.Gone {
-			if slices.Contains(a.MCP, s.Name) {
-				mine = append(mine, s.Name)
-				toolsOff[s.Name] = a.ToolsOff[s.Name]
-				startup[s.Name] = a.Startup[s.Name]
+			for _, n := range a.MCP {
+				if n == s.Name || s != hub && gateway.OwnServerOf(n) == s.Name {
+					mine = append(mine, n)
+					toolsOff[n] = a.ToolsOff[n]
+					startup[n] = a.Startup[n]
+				}
 			}
 			continue
 		}
 		if s != hub {
-			s = through(s, base)
+			s = givenAs(through(s, base))
 		}
 		if err := t.MCP.supports(s); err != nil {
 			res.fail(id, "mcp:"+s.Name, err)

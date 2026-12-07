@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yetone/magpie/internal/artifact"
+	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/settings"
@@ -666,9 +667,9 @@ func artifactPublish(c *artifactCaller, a artifactArgs) (string, error) {
 	case err != nil:
 		fmt.Fprintf(&b, "Whether it is shared doesn't read: %v. Give the user the address.", err)
 	case sh == nil && c.away():
-		b.WriteString("Give the user the address: a browser that reaches magpie there opens it, without a key.")
+		b.WriteString(brand.Say("Give the user the address: a browser that reaches magpie there opens it, without a key."))
 		if c.base != publicURL() {
-			b.WriteString(" It is the address you called magpie at; if the user's browser reaches magpie at another, magpie's MAGPIE_PUBLIC_URL set to it gives links there.")
+			b.WriteString(brand.Say(" It is the address you called magpie at; if the user's browser reaches magpie at another,") + " MAGPIE_PUBLIC_URL set to it gives links there.")
 		}
 	case sh == nil:
 		b.WriteString("It is private to this computer: give the user the address.")
@@ -815,7 +816,7 @@ func artifactOpen(c *artifactCaller, a artifactArgs) (string, error) {
 	}
 	if c.away() {
 		// a browser would open on the computer magpie runs on, not the user's
-		return "", fmt.Errorf("magpie runs on another computer than yours, so it opens no browser for you: give the user the address, %s", c.link(art.ID, n))
+		return "", fmt.Errorf("%s runs on another computer than yours, so it opens no browser for you: give the user the address, %s", brand.Name(), c.link(art.ID, n))
 	}
 	u := ArtifactURL(art.ID, n)
 	if err := openArtifactURL(u); err != nil {

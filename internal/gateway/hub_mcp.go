@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/access"
+	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/sessions"
 	"github.com/yetone/magpie/internal/settings"
 )
@@ -343,13 +344,13 @@ func hubHeldOf(ctx context.Context, agent string) hubHeld {
 		}
 		switch hubHeldKind(s) {
 		case "browser":
-			h.browser = append(h.browser, s.Name)
+			h.browser = append(h.browser, OwnServerName(s.Name))
 		case "memory":
-			h.memory = append(h.memory, s.Name)
+			h.memory = append(h.memory, OwnServerName(s.Name))
 		case "here":
-			h.here = append(h.here, s.Name)
+			h.here = append(h.here, OwnServerName(s.Name))
 		default:
-			h.program = append(h.program, s.Name)
+			h.program = append(h.program, OwnServerName(s.Name))
 		}
 	}
 	return h
@@ -440,17 +441,17 @@ func hubHeldWhy(ctx context.Context, agent, name string) string {
 	}
 	v, who := HubVisitorOf(ctx), access.Caller(ctx)
 	for _, s := range MCPHub.Servers(agent) {
-		tool, ok := strings.CutPrefix(name, unsafeToolChars.ReplaceAllString(s.Name, "-")+hubSep)
+		tool, ok := hubToolOf(name, s.Name)
 		if !ok || tool == "" || s.Bridge && FromRouter(ctx) {
 			continue
 		}
 		if ok, _ := who.MCPServer(s.Name); !ok {
-			return keyMCPServerRefused(who, s.Name)
+			return keyMCPServerRefused(who, OwnServerName(s.Name))
 		}
 		if v.Gives(s) {
 			continue
 		}
-		return "the MCP server " + s.Name + " isn't given to this caller. " + HubHeldReason(s)
+		return "the MCP server " + OwnServerName(s.Name) + " isn't given to this caller. " + HubHeldReason(s)
 	}
 	return ""
 }
@@ -507,13 +508,24 @@ type hubTool struct {
 // hubSep is between a server's name and its tool's in the hub's names.
 const hubSep = "__"
 
+// hubToolOf is the tool of server that name, a name the hub gave a tool or
+// one a caller made, calls: <server>__<tool>, the server as the agent is
+// given it (OwnServerName) or as the Library keeps it, which a list made
+// before the brand changed names it by.
+func hubToolOf(name, server string) (string, bool) {
+	if tool, ok := strings.CutPrefix(name, unsafeToolChars.ReplaceAllString(OwnServerName(server), "-")+hubSep); ok {
+		return tool, true
+	}
+	return strings.CutPrefix(name, unsafeToolChars.ReplaceAllString(server, "-")+hubSep)
+}
+
 // hubNamed names ts <server>__<tool>, in the characters MCP clients take
 // and 64 of them at most, a name two would share told apart by a number.
 func hubNamed(ts []HubTool) []hubTool {
 	out := make([]hubTool, 0, len(ts))
 	seen := map[string]bool{}
 	for _, t := range ts {
-		base := unsafeToolChars.ReplaceAllString(t.Server, "-") + hubSep + unsafeToolChars.ReplaceAllString(t.Tool, "-")
+		base := unsafeToolChars.ReplaceAllString(OwnServerName(t.Server), "-") + hubSep + unsafeToolChars.ReplaceAllString(t.Tool, "-")
 		name := cutName(base, 64)
 		for i := 2; seen[name]; i++ {
 			suf := "_" + strconv.Itoa(i)
@@ -613,8 +625,8 @@ func hubDetails(ss []HubServer, max int) string {
 // what it is for. Tools: a (what a does), b.", "" when magpie knows
 // nothing of it or not even its name fits.
 func hubServerLine(s HubServer, room int) string {
-	head := "- " + s.Name
-	if t := oneLine(s.Title); t != "" && !strings.EqualFold(t, s.Name) {
+	head := "- " + OwnServerName(s.Name)
+	if t := oneLine(s.Title); t != "" && !strings.EqualFold(t, s.Name) && !strings.EqualFold(t, OwnServerName(s.Name)) {
 		head += " (" + t + ")"
 	}
 	about := strings.TrimSuffix(oneLine(s.About), ".")
@@ -707,9 +719,9 @@ func HubLine(ss []HubServer) string {
 		parts := make([]string, 0, kept+1)
 		for i, s := range ss[:kept] {
 			if abouts[i] != "" {
-				parts = append(parts, s.Name+" ("+abouts[i]+")")
+				parts = append(parts, OwnServerName(s.Name)+" ("+abouts[i]+")")
 			} else {
-				parts = append(parts, s.Name)
+				parts = append(parts, OwnServerName(s.Name))
 			}
 		}
 		if n := len(ss) - kept; n > 0 {
@@ -852,8 +864,10 @@ func (s *Server) hubMCPCall(r *http.Request, agent string, m mcpMessage) (any, m
 			// logging: the servers' log lines are relayed during a call
 			// (hub_notes.go), at the level the client sets
 			"capabilities": map[string]any{"tools": map[string]any{"listChanged": true}, "logging": map[string]any{}},
-			"serverInfo":   map[string]any{"name": "magpie", "title": title, "version": Version},
-			"instructions": say,
+			// under a brand the router, and magpie's name in what it
+			// says, are the brand's (T-307)
+			"serverInfo":   map[string]any{"name": OwnServerName(hubServerName), "title": brand.Say(title), "version": Version},
+			"instructions": brand.Say(say),
 		}, nil
 	case "ping":
 		return map[string]any{}, nil
@@ -949,7 +963,7 @@ func hubToolNamed(ctx context.Context, ts []hubTool, agent, name string) (hubToo
 	}
 	var found []hubTool
 	for _, sv := range hubServersOf(ctx, agent) {
-		tool, ok := strings.CutPrefix(name, unsafeToolChars.ReplaceAllString(sv.Name, "-")+hubSep)
+		tool, ok := hubToolOf(name, sv.Name)
 		if !ok || tool == "" {
 			continue
 		}
@@ -1002,7 +1016,7 @@ func (s *Server) hubMCPRun(r *http.Request, agent string, t hubTool, args json.R
 	// every hub call comes here: a tool the gateway key may not use is
 	// refused whichever way it was found
 	if who := access.Caller(r.Context()); !who.MCPAllows(t.Server, t.Tool) {
-		return toolResult(keyMCPToolRefused(who, t.Server, t.Tool), true)
+		return toolResult(keyMCPToolRefused(who, OwnServerName(t.Server), t.Tool), true)
 	}
 	release, err := reserveFor(access.Caller(r.Context()), int64(len(args)), "", limitClock())
 	if err != nil {
@@ -1020,7 +1034,7 @@ func (s *Server) hubMCPRun(r *http.Request, agent string, t hubTool, args json.R
 		if ctx.Err() != nil && r.Context().Err() == nil {
 			why = "it didn't answer in " + hubCallWait.String()
 		}
-		return toolResult("The MCP server "+t.Server+" couldn't run "+t.Tool+": "+why, true)
+		return toolResult("The MCP server "+OwnServerName(t.Server)+" couldn't run "+t.Tool+": "+why, true)
 	}
 	if t.Roots {
 		// magpie's image server draws through the gateway on its own

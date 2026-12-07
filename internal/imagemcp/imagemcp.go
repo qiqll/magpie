@@ -398,6 +398,9 @@ func (s *server) handle(req rpc) {
 	if rpcErr != nil {
 		out["error"] = rpcErr
 	} else {
+		if req.Method == "initialize" || req.Method == "tools/list" {
+			result = gateway.OwnSaid(result) // named by the brand (T-307)
+		}
 		out["result"] = result
 	}
 	s.send(out)
