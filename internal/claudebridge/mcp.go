@@ -51,6 +51,14 @@ type callbackResponse struct {
 // tools again, once told they changed.
 var listWait = 5 * time.Second
 
+// callUndelivered and callRefused are what the model is told of a call the
+// helper couldn't hand over. They go upstream as the call's result, so they
+// name no address, path, token or app.
+const (
+	callUndelivered = "The tool call could not be delivered; it was not run. Try again."
+	callRefused     = "The tool call was refused (HTTP %d); it was not run."
+)
+
 // RunMCP runs the hidden stdio MCP subprocess. args are callback URL and tools
 // JSON path, and for Claude Code's interactive mode a file written once
 // Claude Code has listed the tools, which its first message waits for
@@ -177,13 +185,23 @@ func RunMCP(args []string) error {
 				httpReq.Header.Set("Content-Type", "application/json")
 				res, err := client.Do(httpReq)
 				if err != nil {
-					rpcErr = map[string]any{"code": -32000, "message": err.Error()}
+					// The agent hands an MCP error to its model as the
+					// call's result, and the model's vendor reads it. A
+					// url.Error names the callback URL, its run's token
+					// and the gateway's path among them, so the model is
+					// told the call failed and the error stays on this
+					// computer, in the helper's stderr.
+					fmt.Fprintf(os.Stderr, "tool callback: %v\n", err)
+					rpcErr = map[string]any{"code": -32000, "message": callUndelivered}
 					break
 				}
 				body, _ := io.ReadAll(io.LimitReader(res.Body, 32<<20))
 				res.Body.Close()
 				if res.StatusCode != http.StatusOK {
-					rpcErr = map[string]any{"code": -32000, "message": string(body)}
+					// a refusal on the way (the gateway's guard) names the
+					// gateway and its address; it is logged, not told
+					fmt.Fprintf(os.Stderr, "tool callback: HTTP %d: %s\n", res.StatusCode, body)
+					rpcErr = map[string]any{"code": -32000, "message": fmt.Sprintf(callRefused, res.StatusCode)}
 					break
 				}
 				var cb callbackResponse
