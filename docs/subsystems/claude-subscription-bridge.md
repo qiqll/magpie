@@ -205,6 +205,39 @@ words through `ownWords`, when no brand is set; under a brand it says
 the same sentence and logs why (T-302,
 `TestBrandSearchFailureToModelSaysNoWhy`).
 
+### The bridge's own words (`claude-words.json`, T-303)
+
+The fixed text the bridge adds to what a run is told names no app and no
+vendor, but it is the same in every request. The owner may put it in
+words of their own: `claude-words.json` beside the settings, a JSON
+object of a word's name to its text (`claudeWords` in
+`internal/gateway/claude_words.go` lists each name and its text before
+T-303). The words are the environment notes (`envElsewhere`,
+`envElsewhereLean`, `envUnknown`, `envTurns` with `{dir}`), the tool
+choice (`toolChoiceRequired`, `toolChoiceNamed` with `{tool}`), the tags
+`instructionsTag`, `historyTag` and `currentTurnTag`, the history's
+`historyIntro` and the turn's `currentTurnIntro` (and its two image forms),
+`imageNotes`, `pastCalls`, `textCallsAsk`, the labels `humanLabel` and
+`assistantLabel`, `answerAsk` with `{tool}`, `answerReceived`, `noTool`, and
+`stillRunning` (`{wait}`, `{call}`) and `stillRunningNamed` (`{tool}` too).
+A placeholder is put in as the run's value, once. With no file, every byte
+is as before (`TestClaudeWordsUnsetAsBefore` against
+`testdata/claude_words_default.txt`, rendered at T-303's base).
+
+The file is read once per process, on the first word said, as the brand
+is: a change takes effect when magpie starts again. **A change to the words
+costs each conversation going on one cache write:** its next run is told
+the history in the new words, so Anthropic's cache of it is written again
+(as a brand change does). A file with any word refused is not used at all,
+and each refusal is logged (`readWords`): a name that is no word, an empty
+text, a placeholder missing or not the word's own, `magpie` in any case,
+the brand as a word of its own, a vendor's or client's name
+(`wordsNotSaid`), a tag that is not a letter then letters, digits or `_`,
+or a label with a `:` or a new line. A file that can't be read leaves the
+bridge's own words. `TestClaudeWordsEachSaidOnItsWay` sets each word in
+turn and finds it in its place; `TestClaudeWordsRefused` holds the
+refusals.
+
 Claude Code's `/advisor` (`advisor_20260301`, sent with
 `CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL`, which the Claude Code
 advisor field writes) is a server tool: the run's Claude Code, offered

@@ -5024,7 +5024,7 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 			retell = false
 			calls = textCalls{}
 			ask, _ := json.Marshal(map[string]any{"type": "user", "uuid": newUUID(), "message": map[string]any{"role": "user",
-				"content": []map[string]any{{"type": "text", "text": textCallsAsk}}}})
+				"content": []map[string]any{{"type": "text", "text": bridgeWord(wTextCallsAsk)}}}})
 			if err := r.tell(ask); err != nil {
 				inside = false
 				r.emit(Event{Kind: KError, Text: "Claude Code could not be told to make the tool calls its reply wrote as text: " + err.Error(), Status: http.StatusBadGateway, RequestID: reqID})
@@ -5518,7 +5518,7 @@ func renderClaudePromptAt(req *Request, split int) ([]map[string]any, error) {
 	// a lean run has them as its system prompt (leanSystem), an appending
 	// one after Claude Code's (appendsPrompt)
 	if !req.leanPrompt && !req.appendPrompt && (req.System != "" || req.ToolChoice == "required" || strings.HasPrefix(req.ToolChoice, "name:") || envNote(req) != "") {
-		text.WriteString("<external_system_instructions>\n")
+		text.WriteString("<" + bridgeWord(wInstructionsTag) + ">\n")
 		system := withoutBillingHeader(req.System)
 		pos := 0
 		if c := req.clientCache; c != nil {
@@ -5538,7 +5538,7 @@ func renderClaudePromptAt(req *Request, split int) ([]map[string]any, error) {
 		text.WriteString(system[pos:])
 		text.WriteString(envNote(req))
 		text.WriteString(toolChoiceAsk(req))
-		text.WriteString("\n</external_system_instructions>\n\n")
+		text.WriteString("\n</" + bridgeWord(wInstructionsTag) + ">\n\n")
 		// The caller's instructions are a block of their own, marked for the
 		// cache: Claude Code marks only the end of the message, so with them
 		// in one block with the conversation a request whose messages differ
@@ -5575,14 +5575,14 @@ func renderClaudePromptAt(req *Request, split int) ([]map[string]any, error) {
 	}
 	for i, m := range req.Messages {
 		if split > 0 && i == 0 {
-			text.WriteString(historyOpen)
+			text.WriteString(historyOpening())
 		}
 		if split > 0 && i == split {
 			text.WriteString(currentTurnOpen(req.Messages, split))
 		}
-		label := "Human"
+		label := bridgeWord(wHumanLabel)
 		if m.Role == "assistant" {
-			label = "Assistant"
+			label = bridgeWord(wAssistantLabel)
 		}
 		text.WriteString(label + ": ")
 		blocks = renderCachedParts(blocks, &text, m.Parts, offered, req.clientCache != nil)
@@ -5594,16 +5594,16 @@ func renderClaudePromptAt(req *Request, split int) ([]map[string]any, error) {
 		}
 	}
 	if countImages(req.Messages[split:]) > 0 && (split == 0 || countImages(req.Messages[:split]) == 0) {
-		text.WriteString(imageNotesNote + "\n\n")
+		text.WriteString(bridgeWord(wImageNotes) + "\n\n")
 	}
 	if slices.ContainsFunc(req.Messages, callsTool) {
-		text.WriteString(pastCallsNote + "\n\n")
+		text.WriteString(bridgeWord(wPastCalls) + "\n\n")
 	}
 	switch {
 	case whole:
-		text.WriteString("</conversation_history>")
+		text.WriteString("</" + bridgeWord(wHistoryTag) + ">")
 	case split > 0:
-		text.WriteString("</current_turn>")
+		text.WriteString("</" + bridgeWord(wCurrentTurnTag) + ">")
 	}
 	// The one mark a run's first message may have (Claude Code keeps three
 	// of Anthropic's four) moves from the instructions to the history's
@@ -5642,19 +5642,25 @@ func renderClaudePromptAt(req *Request, split int) ([]map[string]any, error) {
 // calls finding out which is real (vv_nil on X, a Mac client of a Linux
 // gateway). Every tool is the caller's, so the caller's is. It names no
 // app and no vendor: it goes to the vendor with the prompt.
-const envElsewhereNote = "\n\nThe environment these instructions describe (working directory, platform, OS, shell, git status) is the one every tool runs in. Where an environment given before them differs, go by these instructions; nothing has changed and there is no need to check."
+const envElsewhereNote = "\n\n" + envElsewhereText
+
+const envElsewhereText = "The environment these instructions describe (working directory, platform, OS, shell, git status) is the one every tool runs in. Where an environment given before them differs, go by these instructions; nothing has changed and there is no need to check."
 
 // envElsewhereLeanNote is envElsewhereNote for a lean run, whose
 // instructions are its system prompt: Claude Code gives its environment
 // after them, in the run's first message, not before.
-const envElsewhereLeanNote = "\n\nThe environment these instructions describe (working directory, platform, OS, shell, git status) is the one every tool runs in. Where an environment given elsewhere in this conversation differs, go by these instructions; nothing has changed and there is no need to check."
+const envElsewhereLeanNote = "\n\n" + envElsewhereLeanText
+
+const envElsewhereLeanText = "The environment these instructions describe (working directory, platform, OS, shell, git status) is the one every tool runs in. Where an environment given elsewhere in this conversation differs, go by these instructions; nothing has changed and there is no need to check."
 
 // envUnknownNote follows the caller's instructions when the caller is on
 // another computer and names no folder: Claude Code's environment (its
 // platform, OS, shell and folder) is the gateway's, which no tool runs
 // on, and a model told only that one wrapped the caller's commands in the
 // gateway's shell. It names no app and no vendor.
-const envUnknownNote = "\n\nThe environment given elsewhere in this conversation (its working directory, platform, OS and shell) is not the one the tools run on: don't take a platform, shell or path for a tool call from it."
+const envUnknownNote = "\n\n" + envUnknownText
+
+const envUnknownText = "The environment given elsewhere in this conversation (its working directory, platform, OS and shell) is not the one the tools run on: don't take a platform, shell or path for a tool call from it."
 
 // envTurnsNote is envElsewhereNote, in either mode, for a caller whose
 // environment is in its messages, not its instructions (Claude Code
@@ -5670,8 +5676,7 @@ const envUnknownNote = "\n\nThe environment given elsewhere in this conversation
 // named by its working directory, never by its place. It names no app and
 // no vendor.
 func envTurnsNote(dir string) string {
-	return "\n\nOf the environments given in this conversation (working directory, platform, OS, shell, git status), the one whose working directory is " + dir +
-		" is the one every tool runs in. Any other one describes a computer no tool runs on: don't take a platform, shell or path for a tool call from it. Nothing has changed and there is no need to check."
+	return "\n\n" + sayBridgeWord(wEnvTurns, "{dir}", dir)
 }
 
 // envNote is what a run is told after the caller's instructions of where
@@ -5682,11 +5687,11 @@ func envNote(req *Request) string {
 	case req.envElsewhere && req.envInTurns:
 		return envTurnsNote(req.envDir)
 	case req.envElsewhere && (req.leanPrompt || req.appendPrompt):
-		return envElsewhereLeanNote
+		return "\n\n" + bridgeWord(wEnvElsewhereLean)
 	case req.envElsewhere:
-		return envElsewhereNote
+		return "\n\n" + bridgeWord(wEnvElsewhere)
 	case req.envUnknown:
-		return envUnknownNote
+		return "\n\n" + bridgeWord(wEnvUnknown)
 	}
 	return ""
 }
@@ -5694,9 +5699,9 @@ func envNote(req *Request) string {
 func toolChoiceAsk(req *Request) string {
 	switch {
 	case req.ToolChoice == "required":
-		return "\nYou must call at least one available tool before answering."
+		return "\n" + bridgeWord(wToolChoiceRequired)
 	case strings.HasPrefix(req.ToolChoice, "name:"):
-		return fmt.Sprintf("\nYou must call the %s tool.", bridgeName(strings.TrimPrefix(req.ToolChoice, "name:")))
+		return "\n" + sayBridgeWord(wToolChoiceNamed, "{tool}", bridgeName(strings.TrimPrefix(req.ToolChoice, "name:")))
 	}
 	return ""
 }
@@ -5749,7 +5754,9 @@ func (r *Request) runMark() map[string]string {
 }
 
 // historyOpen and historyClose wrap the turns a run started anew is told
-// were answered already, before the turn it is to answer (renderClaudePrompt).
+// were answered already, before the turn it is to answer (renderClaudePrompt),
+// in the bridge's own words (historyOpening, currentTurnOpen say the
+// owner's).
 const (
 	historyOpen = "<conversation_history>\nThe conversation so far, each turn of it answered already. " +
 		"Images and files in it were sent with those earlier messages: none of them is new, and none needs answering again.\n\n"
@@ -5765,15 +5772,19 @@ const (
 // the history has images, the turn says whose the notes are.
 func currentTurnOpen(msgs []Message, split int) string {
 	earlier, now := countImages(msgs[:split]), countImages(msgs[split:])
+	intro := wCurrentTurnIntroBothImages
 	switch {
 	case earlier == 0:
-		return historyClose
+		intro = wCurrentTurnIntro
 	case now == 0:
-		return "</conversation_history>\n\n<current_turn>\nThe turn to answer now. Any \"[Image: …]\" notes after it are about " +
-			"the images in the conversation history above, not images sent with this turn.\n\n"
+		intro = wCurrentTurnIntroEarlierImages
 	}
-	return "</conversation_history>\n\n<current_turn>\nThe turn to answer now. Any \"[Image: …]\" notes after it are about " +
-		"the images above in their order: the conversation history's first, then this turn's.\n\n"
+	return "</" + bridgeWord(wHistoryTag) + ">\n\n<" + bridgeWord(wCurrentTurnTag) + ">\n" + bridgeWord(intro) + "\n\n"
+}
+
+// historyOpening is historyOpen in the words said (claudeWords).
+func historyOpening() string {
+	return "<" + bridgeWord(wHistoryTag) + ">\n" + bridgeWord(wHistoryIntro) + "\n\n"
 }
 
 // imageNotesNote ends a turn whose images (a tool result's among them) all
@@ -6021,19 +6032,19 @@ func renderClaudeTurn(msgs []Message, tools []Tool) []map[string]any {
 			text.WriteString("\n\n")
 		}
 		if labeled {
-			label := "Human"
+			label := bridgeWord(wHumanLabel)
 			if m.Role == "assistant" {
-				label = "Assistant"
+				label = bridgeWord(wAssistantLabel)
 			}
 			text.WriteString(label + ": ")
 		}
 		blocks = renderParts(blocks, &text, m.Parts, offered)
 	}
 	if countImages(msgs) > 0 {
-		text.WriteString("\n\n" + imageNotesNote)
+		text.WriteString("\n\n" + bridgeWord(wImageNotes))
 	}
 	if slices.ContainsFunc(msgs, callsTool) {
-		text.WriteString("\n\n" + pastCallsNote)
+		text.WriteString("\n\n" + bridgeWord(wPastCalls))
 	}
 	return closeBlocks(blocks, &text)
 }
@@ -6875,7 +6886,7 @@ func (b *subscriptionBridge) mcpCall(w http.ResponseWriter, r *http.Request) {
 	if refused {
 		// the client chose no tool for this turn: the call is answered
 		// here, and Claude Code goes on to answer in words
-		writeJSON(w, 200, mcpToolResult{Content: []map[string]any{{"type": "text", "text": "No tool can be used for this reply. Answer without tools."}}, IsError: true})
+		writeJSON(w, 200, mcpToolResult{Content: []map[string]any{{"type": "text", "text": bridgeWord(wNoTool)}}, IsError: true})
 		return
 	}
 	waiter := make(chan mcpToolResult, 1)
@@ -6951,12 +6962,11 @@ func (r *subscriptionRun) await(w http.ResponseWriter, req *http.Request, args j
 }
 
 func stillRunning(id, name string) mcpToolResult {
-	what := "The tool call"
+	text := sayBridgeWord(wStillRunning, "{wait}", waitTool(), "{call}", quotedCall(id))
 	if name != "" {
-		what = "The " + name + " call"
+		text = sayBridgeWord(wStillRunningNamed, "{tool}", name, "{wait}", waitTool(), "{call}", quotedCall(id))
 	}
-	return mcpToolResult{Content: []map[string]any{{"type": "text", "text": fmt.Sprintf(
-		"%s is still running in the user's environment. Call %s with {\"call\": %q} to wait for its result. Do not make the call again.", what, waitTool(), id)}}}
+	return mcpToolResult{Content: []map[string]any{{"type": "text", "text": text}}}
 }
 
 func (r *subscriptionRun) finish() {

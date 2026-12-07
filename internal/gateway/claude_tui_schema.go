@@ -37,7 +37,7 @@ func answerTool(tools []Tool, schema json.RawMessage) Tool {
 
 // answerAsk asks a turn that ended without the answer tool for its call.
 func answerAsk(name string) string {
-	return "Give your final answer now by calling the " + name + " tool, with the answer as its input."
+	return sayBridgeWord(wAnswerAsk, "{tool}", name)
 }
 
 // noSchemaLoads refuses every $ref outside the schema itself: a schema is
@@ -93,7 +93,7 @@ func (r *subscriptionRun) answer(w http.ResponseWriter, args json.RawMessage) {
 	r.mu.Lock()
 	r.answerArgs = slices.Clone(args)
 	r.mu.Unlock()
-	writeJSON(w, 200, mcpToolResult{Content: []map[string]any{{"type": "text", "text": "Answer received."}}})
+	writeJSON(w, 200, mcpToolResult{Content: []map[string]any{{"type": "text", "text": bridgeWord(wAnswerReceived)}}})
 }
 
 // takeAnswer is the turn's answer, if a call gave one, and forgets it.

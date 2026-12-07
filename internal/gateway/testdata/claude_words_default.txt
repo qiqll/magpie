@@ -1,0 +1,435 @@
+## prompt first, system ""
+Human: hi
+
+
+
+## prompt first, system "be brief"
+<external_system_instructions>
+be brief
+</external_system_instructions>
+
+Human: hi
+
+
+
+## whole first
+<conversation_history>
+The conversation so far, each turn of it answered already. Images and files in it were sent with those earlier messages: none of them is new, and none needs answering again.
+
+Human: hi
+
+</conversation_history>
+
+## turn first
+hi
+
+## prompt first image, system ""
+Human: look<IMG>
+
+(The images above, those in tool results too, are attached to this message as image content you can see. Any "[Image: …]" notes after it are Claude Code's record of where it keeps them, on its own computer: a path in one is not something to open, and the image itself is in the message.)
+
+
+
+## prompt first image, system "be brief"
+<external_system_instructions>
+be brief
+</external_system_instructions>
+
+Human: look<IMG>
+
+(The images above, those in tool results too, are attached to this message as image content you can see. Any "[Image: …]" notes after it are Claude Code's record of where it keeps them, on its own computer: a path in one is not something to open, and the image itself is in the message.)
+
+
+
+## whole first image
+<conversation_history>
+The conversation so far, each turn of it answered already. Images and files in it were sent with those earlier messages: none of them is new, and none needs answering again.
+
+Human: look<IMG>
+
+</conversation_history>
+
+## turn first image
+look<IMG>
+
+(The images above, those in tool results too, are attached to this message as image content you can see. Any "[Image: …]" notes after it are Claude Code's record of where it keeps them, on its own computer: a path in one is not something to open, and the image itself is in the message.)
+
+## prompt history, system ""
+<conversation_history>
+The conversation so far, each turn of it answered already. Images and files in it were sent with those earlier messages: none of them is new, and none needs answering again.
+
+Human: a
+
+Assistant: b
+
+</conversation_history>
+
+<current_turn>
+The turn to answer now:
+
+Human: c
+
+</current_turn>
+
+## prompt history, system "be brief"
+<external_system_instructions>
+be brief
+</external_system_instructions>
+
+<conversation_history>
+The conversation so far, each turn of it answered already. Images and files in it were sent with those earlier messages: none of them is new, and none needs answering again.
+
+Human: a
+
+Assistant: b
+
+</conversation_history>
+
+<current_turn>
+The turn to answer now:
+
+Human: c
+
+</current_turn>
+
+## whole history
+<conversation_history>
+The conversation so far, each turn of it answered already. Images and files in it were sent with those earlier messages: none of them is new, and none needs answering again.
+
+Human: a
+
+Assistant: b
+
+Human: c
+
+</conversation_history>
+
+## turn history
+Human: a
+
+Assistant: b
+
+Human: c
+
+## prompt earlier images, system ""
+<conversation_history>
+The conversation so far, each turn of it answered already. Images and files in it were sent with those earlier messages: none of them is new, and none needs answering again.
+
+Human: a<IMG>
+
+Assistant: b
+
+</conversation_history>
+
+<current_turn>
+The turn to answer now. Any "[Image: …]" notes after it are about the images in the conversation history above, not images sent with this turn.
+
+Human: c
+
+</current_turn>
+
+## prompt earlier images, system "be brief"
+<external_system_instructions>
+be brief
+</external_system_instructions>
+
+<conversation_history>
+The conversation so far, each turn of it answered already. Images and files in it were sent with those earlier messages: none of them is new, and none needs answering again.
+
+Human: a<IMG>
+
+Assistant: b
+
+</conversation_history>
+
+<current_turn>
+The turn to answer now. Any "[Image: …]" notes after it are about the images in the conversation history above, not images sent with this turn.
+
+Human: c
+
+</current_turn>
+
+## whole earlier images
+<conversation_history>
+The conversation so far, each turn of it answered already. Images and files in it were sent with those earlier messages: none of them is new, and none needs answering again.
+
+Human: a<IMG>
+
+Assistant: b
+
+Human: c
+
+</conversation_history>
+
+## turn earlier images
+Human: a<IMG>
+
+Assistant: b
+
+Human: c
+
+(The images above, those in tool results too, are attached to this message as image content you can see. Any "[Image: …]" notes after it are Claude Code's record of where it keeps them, on its own computer: a path in one is not something to open, and the image itself is in the message.)
+
+## prompt both images, system ""
+<conversation_history>
+The conversation so far, each turn of it answered already. Images and files in it were sent with those earlier messages: none of them is new, and none needs answering again.
+
+Human: a<IMG>
+
+Assistant: b
+
+</conversation_history>
+
+<current_turn>
+The turn to answer now. Any "[Image: …]" notes after it are about the images above in their order: the conversation history's first, then this turn's.
+
+Human: c<IMG>
+
+</current_turn>
+
+## prompt both images, system "be brief"
+<external_system_instructions>
+be brief
+</external_system_instructions>
+
+<conversation_history>
+The conversation so far, each turn of it answered already. Images and files in it were sent with those earlier messages: none of them is new, and none needs answering again.
+
+Human: a<IMG>
+
+Assistant: b
+
+</conversation_history>
+
+<current_turn>
+The turn to answer now. Any "[Image: …]" notes after it are about the images above in their order: the conversation history's first, then this turn's.
+
+Human: c<IMG>
+
+</current_turn>
+
+## whole both images
+<conversation_history>
+The conversation so far, each turn of it answered already. Images and files in it were sent with those earlier messages: none of them is new, and none needs answering again.
+
+Human: a<IMG>
+
+Assistant: b
+
+Human: c<IMG>
+
+</conversation_history>
+
+## turn both images
+Human: a<IMG>
+
+Assistant: b
+
+Human: c<IMG>
+
+(The images above, those in tool results too, are attached to this message as image content you can see. Any "[Image: …]" notes after it are Claude Code's record of where it keeps them, on its own computer: a path in one is not something to open, and the image itself is in the message.)
+
+## prompt calls, system ""
+<conversation_history>
+The conversation so far, each turn of it answered already. Images and files in it were sent with those earlier messages: none of them is new, and none needs answering again.
+
+Human: a
+
+Assistant: b
+
+</conversation_history>
+
+<current_turn>
+The turn to answer now:
+
+Human: c
+
+Assistant: 
+[tool call mcp__magpie__read id=c1 args={}]
+
+Human: 
+[tool result id=c1]
+ok<IMG>
+
+(The images above, those in tool results too, are attached to this message as image content you can see. Any "[Image: …]" notes after it are Claude Code's record of where it keeps them, on its own computer: a path in one is not something to open, and the image itself is in the message.)
+
+(The "[tool call …]" and "[tool result …]" lines above record calls made earlier. Writing such a line calls nothing: call a tool only with the tool itself.)
+
+</current_turn>
+
+## prompt calls, system "be brief"
+<external_system_instructions>
+be brief
+</external_system_instructions>
+
+<conversation_history>
+The conversation so far, each turn of it answered already. Images and files in it were sent with those earlier messages: none of them is new, and none needs answering again.
+
+Human: a
+
+Assistant: b
+
+</conversation_history>
+
+<current_turn>
+The turn to answer now:
+
+Human: c
+
+Assistant: 
+[tool call mcp__magpie__read id=c1 args={}]
+
+Human: 
+[tool result id=c1]
+ok<IMG>
+
+(The images above, those in tool results too, are attached to this message as image content you can see. Any "[Image: …]" notes after it are Claude Code's record of where it keeps them, on its own computer: a path in one is not something to open, and the image itself is in the message.)
+
+(The "[tool call …]" and "[tool result …]" lines above record calls made earlier. Writing such a line calls nothing: call a tool only with the tool itself.)
+
+</current_turn>
+
+## whole calls
+<conversation_history>
+The conversation so far, each turn of it answered already. Images and files in it were sent with those earlier messages: none of them is new, and none needs answering again.
+
+Human: a
+
+Assistant: b
+
+Human: c
+
+Assistant: 
+[tool call mcp__magpie__read id=c1 args={}]
+
+Human: 
+[tool result id=c1]
+ok<IMG>
+
+(The "[tool call …]" and "[tool result …]" lines above record calls made earlier. Writing such a line calls nothing: call a tool only with the tool itself.)
+
+</conversation_history>
+
+## turn calls
+Human: a
+
+Assistant: b
+
+Human: c
+
+Assistant: 
+[tool call mcp__magpie__read id=c1 args={}]
+
+Human: 
+[tool result id=c1]
+ok<IMG>
+
+(The images above, those in tool results too, are attached to this message as image content you can see. Any "[Image: …]" notes after it are Claude Code's record of where it keeps them, on its own computer: a path in one is not something to open, and the image itself is in the message.)
+
+(The "[tool call …]" and "[tool result …]" lines above record calls made earlier. Writing such a line calls nothing: call a tool only with the tool itself.)
+
+## instructions elsewhere
+<external_system_instructions>
+be brief
+
+The environment these instructions describe (working directory, platform, OS, shell, git status) is the one every tool runs in. Where an environment given before them differs, go by these instructions; nothing has changed and there is no need to check.
+</external_system_instructions>
+
+Human: hi
+
+
+
+## lean elsewhere
+be brief
+
+The environment these instructions describe (working directory, platform, OS, shell, git status) is the one every tool runs in. Where an environment given before them differs, go by these instructions; nothing has changed and there is no need to check.
+
+## instructions elsewhere lean
+Human: hi
+
+
+
+## lean elsewhere lean
+be brief
+
+The environment these instructions describe (working directory, platform, OS, shell, git status) is the one every tool runs in. Where an environment given elsewhere in this conversation differs, go by these instructions; nothing has changed and there is no need to check.
+
+## instructions turns
+<external_system_instructions>
+be brief
+
+Of the environments given in this conversation (working directory, platform, OS, shell, git status), the one whose working directory is /home/u/proj is the one every tool runs in. Any other one describes a computer no tool runs on: don't take a platform, shell or path for a tool call from it. Nothing has changed and there is no need to check.
+</external_system_instructions>
+
+Human: hi
+
+
+
+## lean turns
+be brief
+
+Of the environments given in this conversation (working directory, platform, OS, shell, git status), the one whose working directory is /home/u/proj is the one every tool runs in. Any other one describes a computer no tool runs on: don't take a platform, shell or path for a tool call from it. Nothing has changed and there is no need to check.
+
+## instructions unknown
+<external_system_instructions>
+be brief
+
+The environment given elsewhere in this conversation (its working directory, platform, OS and shell) is not the one the tools run on: don't take a platform, shell or path for a tool call from it.
+</external_system_instructions>
+
+Human: hi
+
+
+
+## lean unknown
+be brief
+
+The environment given elsewhere in this conversation (its working directory, platform, OS and shell) is not the one the tools run on: don't take a platform, shell or path for a tool call from it.
+
+## instructions required
+<external_system_instructions>
+be brief
+You must call at least one available tool before answering.
+</external_system_instructions>
+
+Human: hi
+
+
+
+## lean required
+be brief
+You must call at least one available tool before answering.
+
+## instructions named
+<external_system_instructions>
+be brief
+You must call the mcp__magpie__read tool.
+</external_system_instructions>
+
+Human: hi
+
+
+
+## lean named
+be brief
+You must call the mcp__magpie__read tool.
+
+## answer ask
+Give your final answer now by calling the StructuredOutput tool, with the answer as its input.
+
+## still running ""
+{"content":[{"text":"The tool call is still running in the user's environment. Call magpie_wait with {\"call\": \"toolu_\\\"1\\\"\"} to wait for its result. Do not make the call again.","type":"text"}]}
+
+## still running "read"
+{"content":[{"text":"The read call is still running in the user's environment. Call magpie_wait with {\"call\": \"toolu_\\\"1\\\"\"} to wait for its result. Do not make the call again.","type":"text"}]}
+
+## text calls ask
+Your last message wrote tool calls out as text instead of calling the tools. Text like that runs nothing: no tool ran, and the user doesn't see those lines. Make the calls with your tools now.
+
+## mcp read
+{"content":[{"text":"No tool can be used for this reply. Answer without tools.","type":"text"}],"is_error":true}
+
+
+## mcp StructuredOutput
+{"content":[{"text":"Answer received.","type":"text"}]}
+
