@@ -53,22 +53,34 @@ func artifactMCPError(w http.ResponseWriter, status int, code, server, msg strin
 // One of magpie's own is also the one of the name an agent is given it
 // by under the brand (OwnServerName), which the page's model was shown.
 func libraryServerOf(name string, ss []HubServer) string {
-	for _, s := range ss {
-		if s.Name == name || OwnServerName(s.Name) == name {
-			return s.Name
-		}
+	if n := serverNamed(name, ss); n != "" {
+		return n
 	}
 	host, ok := strings.CutPrefix(name, "host:")
 	if !ok || host == "" {
 		return ""
 	}
+	if n := serverNamed(host, ss); n != "" {
+		return n
+	}
 	for _, s := range ss {
-		if s.Name == host || OwnServerName(s.Name) == host {
+		if hostNameChars.ReplaceAllString(s.Name, "_") == host {
+			return s.Name
+		}
+	}
+	return ""
+}
+
+// serverNamed is the server of ss called name, as the Library or, for one
+// of magpie's own, as the agent is given it; the Library's name first.
+func serverNamed(name string, ss []HubServer) string {
+	for _, s := range ss {
+		if s.Name == name {
 			return s.Name
 		}
 	}
 	for _, s := range ss {
-		if hostNameChars.ReplaceAllString(s.Name, "_") == host {
+		if OwnServerName(s.Name) == name {
 			return s.Name
 		}
 	}

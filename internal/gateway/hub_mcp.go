@@ -831,11 +831,14 @@ func (s *Server) hubMCPCall(r *http.Request, agent string, m mcpMessage) (any, m
 	}
 	switch m.Method {
 	case "initialize":
+		// under a brand magpie's own sentences say the brand (T-307); the
+		// servers' lines and the router's place are the user's words, the
+		// names of magpie's own servers given as the agent has them
 		say := "The tools of the MCP servers in magpie's Library that are switched on for this agent, each named <server>__<tool>. Add servers, or switch them on for an agent, in magpie's Library → MCP."
 		if agent == "" {
 			say = "The tools of every MCP server in magpie's Library, each named <server>__<tool>. Add servers in magpie's Library → MCP."
 		}
-		title, here := "Magpie MCP hub", ""
+		title, here := brand.Say("Magpie MCP hub"), ""
 		if w := hubWhere(r); w != "" {
 			here = "This router: " + w + ". Each of its tools' descriptions starts with [" + w + "]; when another MCP server gives the same tools, choose between them by this."
 			title += " · " + w
@@ -852,12 +855,13 @@ func (s *Server) hubMCPCall(r *http.Request, agent string, m mcpMessage) (any, m
 		}
 		// what this caller isn't given, and why, so a key that sees fewer
 		// tools than the computer does isn't left to guess
+		say = brand.Say(say)
 		if held := hubHeldOf(r.Context(), agent).say(); held != "" {
-			say += "\n" + held
+			say += "\n" + brand.Say(held)
 		}
 		say = hubAbout(ss, here, say)
 		if MCPHub == nil || !MCPHub.On() {
-			say = errHubOff
+			say = brand.Say(errHubOff)
 		}
 		return map[string]any{
 			"protocolVersion": mcpVersion(m),
@@ -866,8 +870,8 @@ func (s *Server) hubMCPCall(r *http.Request, agent string, m mcpMessage) (any, m
 			"capabilities": map[string]any{"tools": map[string]any{"listChanged": true}, "logging": map[string]any{}},
 			// under a brand the router, and magpie's name in what it
 			// says, are the brand's (T-307)
-			"serverInfo":   map[string]any{"name": OwnServerName(hubServerName), "title": brand.Say(title), "version": Version},
-			"instructions": brand.Say(say),
+			"serverInfo":   map[string]any{"name": OwnServerName(hubServerName), "title": title, "version": Version},
+			"instructions": say,
 		}, nil
 	case "ping":
 		return map[string]any{}, nil

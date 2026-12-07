@@ -37,9 +37,11 @@ func clientHubName(names map[string]string, rest string) string {
 // clientHubRest is name without the prefix of a tool of magpie's MCP
 // router as the client names it, under the brand or one used before it
 // (a client not yet given the router under the brand's name).
+// Under a name other than magpie's, which a server of the user's own may
+// have, only a router tool's <server>__<tool> is cut.
 func clientHubRest(name string) (string, bool) {
 	for _, b := range brand.Both() {
-		if rest, ok := strings.CutPrefix(name, "mcp__"+b+"__"); ok {
+		if rest, ok := strings.CutPrefix(name, "mcp__"+b+"__"); ok && (b == brand.Default || magpieServerTool(rest)) {
 			return rest, true
 		}
 	}

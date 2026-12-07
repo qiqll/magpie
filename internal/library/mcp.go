@@ -278,7 +278,7 @@ func (s *Server) same(o *Server) bool {
 // They are written while the entry has neither exposure nor toolExposure:
 // either is the user's, and stays as they wrote it (merged, behind).
 func piDirect(s *Server) []string {
-	if isHubName(s.Name) {
+	if isHubEntry(s.Name, s.URL) {
 		return s.direct
 	}
 	if serverKey(s) == artifactsKey {
@@ -1182,7 +1182,7 @@ func (f *mcpFile) decode(name string, m map[string]any) (*Server, bool) {
 			local(str(m, "command"), m["args"], m["env"])
 		}
 		// the hub entry's description is magpie's; any other is the user's
-		if f.Format == fmtPiNative && isHubName(name) {
+		if f.Format == fmtPiNative && isHubEntry(name, str(m, "url")) {
 			s.about = str(m, "description")
 		}
 	case fmtKiro, fmtTrae:
@@ -1532,7 +1532,7 @@ var owned = map[mcpFormat][]string{
 // whose library entry has none stays theirs.
 func (f *mcpFile) mine(s *Server) []string {
 	own := owned[f.Format]
-	if f.Format == fmtPiNative && isHubName(s.Name) {
+	if f.Format == fmtPiNative && isHubEntry(s.Name, s.URL) {
 		own = append(slices.Clone(own), "description")
 	}
 	if extra := f.refKeys(s); len(extra) > 0 {
@@ -1974,7 +1974,7 @@ func foundServersOf(l *Library, targets []*Target) []Found {
 		}
 		mine := l.applied(t.Agent.ID).MCP
 		for name, s := range have {
-			if slices.Contains(mine, name) || l.server(name) != nil || l.givenServer(name) != nil || l.legacyEntry(name) || !nameRe.MatchString(name) {
+			if slices.Contains(mine, name) || l.server(name) != nil || l.givenServer(name) != nil || l.legacyEntry(name, s) || !nameRe.MatchString(name) {
 				continue
 			}
 			f := byName[name]

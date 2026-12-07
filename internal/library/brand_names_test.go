@@ -42,7 +42,9 @@ func TestBrandRenamesMagpiesServersOnSync(t *testing.T) {
 	}
 	perms := func() (deny, allow []string) {
 		t.Helper()
-		var doc struct{ Permissions struct{ Deny, Allow []string } }
+		var doc struct {
+			Permissions struct{ Deny, Allow []string }
+		}
 		if err := json.Unmarshal([]byte(read(t, settingsAt)), &doc); err != nil {
 			t.Fatal(err)
 		}
@@ -184,5 +186,34 @@ func TestBrandSkillRouterName(t *testing.T) {
 	md := read(t, filepath.Join(dir, "tools-skills", "SKILL.md"))
 	if !strings.Contains(md, "name: tools-skills\n") || !strings.Contains(md, "/tools-skills/.skills/pdf/SKILL.md") || strings.Contains(md, "magpie-skills") {
 		t.Fatalf("tools-skills' SKILL.md:\n%s", md)
+	}
+}
+
+// An entry of the agent's own under the name the brand gives one of
+// magpie's own servers is the agent's: left as it is, and said, while
+// magpie's entry under its old name goes.
+func TestBrandLeavesTheAgentsOwnEntryOfThatName(t *testing.T) {
+	h := sandbox(t)
+	t.Cleanup(brand.SetForTest(""))
+	claude := filepath.Join(h, ".claude.json")
+	write(t, claude, `{"mcpServers": {"tools-memory": {"command": "mine"}}}`)
+	mem := fakeStdio(t, "ok", nil)
+	mem.Name, mem.Args, mem.Agents = memoryServerName, []string{"mcp", "memory"}, []string{"claude"}
+	ok(t)(SaveServer("", *mem))
+
+	brand.SetForTest("tools")
+	r, err := Sync()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(r.Problems, func(p Problem) bool { return p.Agent == "claude" && strings.Contains(p.Error, "tools-memory") }) {
+		t.Errorf("not said: %+v", r.Problems)
+	}
+	e, err := targetByID("claude").MCP.entries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e["tools-memory"]["command"] != "mine" || e["magpie-memory"] != nil {
+		t.Fatalf("claude: %s", read(t, claude))
 	}
 }

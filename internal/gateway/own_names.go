@@ -1,8 +1,10 @@
 package gateway
 
 import (
+	"bytes"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/yetone/magpie/internal/brand"
@@ -59,10 +61,36 @@ func ownSaid(result any) any {
 		return result
 	}
 	var v any
-	if json.Unmarshal(b, &v) != nil {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber() // a number goes back as it came
+	if d.Decode(&v) != nil {
 		return result
 	}
 	return ownSaidIn(v, "")
+}
+
+// ownKeptWords are magpie's name where it does something, which the brand
+// can't stand for: its site, its command, its variables and its folder.
+var ownKeptWords = []string{"usemagpie.ai", "magpie mcp ", "MAGPIE_", ".magpie"}
+
+// sayOwn is s, words of magpie's own, with magpie's name said as the
+// brand's (brand.Say) but where it does something (ownKeptWords).
+func sayOwn(s string) string {
+	if brand.IsDefault() || !strings.Contains(strings.ToLower(s), brand.Default) {
+		return s
+	}
+	var kept []string
+	for _, w := range ownKeptWords {
+		if strings.Contains(s, w) {
+			s = strings.ReplaceAll(s, w, "\x00"+strconv.Itoa(len(kept))+"\x00")
+			kept = append(kept, w)
+		}
+	}
+	s = brand.Say(s)
+	for i, w := range kept {
+		s = strings.ReplaceAll(s, "\x00"+strconv.Itoa(i)+"\x00", w)
+	}
+	return s
 }
 
 // OwnSaid is ownSaid, for magpie's own servers it runs as commands
@@ -90,7 +118,7 @@ func ownSaidIn(v any, key string) any {
 	case string:
 		switch key {
 		case "title", "description", "instructions":
-			return brand.Say(x)
+			return sayOwn(x)
 		}
 	}
 	return v

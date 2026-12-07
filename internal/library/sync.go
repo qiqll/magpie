@@ -387,8 +387,10 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 	// stays that agent's
 	if hub != nil && !t.Gone {
 		for _, s := range l.MCP {
+			// one of magpie's own under the brand's name is the agent's
+			// own entry, never a copy of magpie's (T-307)
 			n := gateway.OwnServerName(s.Name)
-			if !slices.Contains(s.Agents, id) || !hubbed(s) || s.Name == HubEntry || slices.Contains(a.MCP, n) {
+			if !slices.Contains(s.Agents, id) || !hubbed(s) || s.Name == HubEntry || n != s.Name || slices.Contains(a.MCP, n) {
 				continue
 			}
 			if e, ok := entries[n]; !ok || t.MCP.foreign(e) != nil || l.sharerWrote(t, n) {
@@ -419,8 +421,10 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 			}
 			continue
 		}
+		renamed := false
 		if s != hub {
-			s = givenAs(through(s, base))
+			g := givenAs(through(s, base))
+			renamed, s = g.Name != s.Name, g
 		}
 		if err := t.MCP.supports(s); err != nil {
 			res.fail(id, "mcp:"+s.Name, err)
@@ -445,6 +449,12 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 		old := entries[s.Name]
 		if err := t.MCP.foreign(old); err != nil {
 			res.fail(id, "mcp:"+s.Name, err)
+			continue
+		}
+		// an entry of the agent's own under the name the brand gives one
+		// of magpie's own stays its own (T-307)
+		if renamed && old != nil && !slices.Contains(a.MCP, s.Name) && !l.sharerWrote(t, s.Name) {
+			res.fail(id, "mcp:"+s.Name, fmt.Errorf("%s has a server called %s of its own, the name the brand gives magpie's: it's left as it is", t.Agent.Name, s.Name))
 			continue
 		}
 		// the tools turned off, in the list its entry has of them

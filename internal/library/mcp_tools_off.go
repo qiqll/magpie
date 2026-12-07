@@ -243,15 +243,17 @@ func (l *Library) syncToolRules(t *Target, how toolsOffHow, given []string, b *b
 	a := l.applied(id)
 	var want []string
 	for _, s := range l.MCP {
-		// as the agent is given it (brand_names.go): a rule of the name
-		// given under another brand goes with that entry
-		n := gateway.OwnServerName(s.Name)
-		if !slices.Contains(given, n) {
-			continue
-		}
-		for _, tool := range s.DisabledTools {
-			if r := toolRule(how, n, tool); !slices.Contains(want, r) {
-				want = append(want, r)
+		// by each name the agent has it under (brand_names.go): the
+		// brand's, or magpie's own under one before, which a gone agent
+		// keeps or a failed removal left
+		for _, n := range given {
+			if n != s.Name && gateway.OwnServerOf(n) != s.Name {
+				continue
+			}
+			for _, tool := range s.DisabledTools {
+				if r := toolRule(how, n, tool); !slices.Contains(want, r) {
+					want = append(want, r)
+				}
 			}
 		}
 	}

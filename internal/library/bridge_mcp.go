@@ -338,6 +338,15 @@ func ownPrefixes(hub []*Server, listed []bool, direct []*Server) []string {
 	add := func(s *Server) {
 		if s.Bridge == "" {
 			out = append(out, gateway.HubToolName(s.Name, ""))
+			// a remote names magpie's own by its own brand, which may be
+			// none or another (T-307): each this magpie knows
+			if gateway.OwnServerOf(s.Name) == s.Name {
+				for _, b := range append([]string{brand.Default}, brand.Both()...) {
+					if p := b + strings.TrimPrefix(s.Name, brand.Default) + "__"; !slices.Contains(out, p) {
+						out = append(out, p)
+					}
+				}
+			}
 		}
 	}
 	for i, s := range hub {

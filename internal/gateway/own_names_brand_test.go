@@ -73,9 +73,10 @@ func TestBrandHubNamesOwnServers(t *testing.T) {
 			{Server: "github", Tool: "create_issue", Spec: hubSpec("create_issue")},
 		},
 	}, servers: map[string][]HubServer{"claude": {
-		{Name: "magpie-image", Title: "Magpie Image", About: "Draws images.", Tools: []HubToolNote{{Name: "generate_image"}}, Known: true},
+		{Name: "magpie-image", Title: "Tools Image", About: "Draws images.", Tools: []HubToolNote{{Name: "generate_image"}}, Known: true},
 		{Name: "github", Tools: []HubToolNote{{Name: "create_issue"}}, Known: true},
 	}}}
+	// a server's title is as it says itself (ownSaid at its own end)
 	withHub(t, f)
 	h := lanGuard(New().Handler())
 	init := hubPost(h, "claude", here, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`).Body.String()
@@ -140,5 +141,25 @@ func TestBrandDescriberAndClientNames(t *testing.T) {
 		if got := bridgeToolName(n); got != "github__x" {
 			t.Errorf("%s offered as %s", n, got)
 		}
+	}
+}
+
+// Under a brand, what magpie's own servers say keeps magpie's name where
+// it does something (its command, site, variables, folder), and a tool of
+// a server of the user's called as the brand is no router tool to cut.
+func TestBrandKeepsWhatDoesSomething(t *testing.T) {
+	t.Cleanup(brand.SetForTest("tools"))
+	got := sayOwn("Run magpie mcp memory, or see usemagpie.ai, MAGPIE_PUBLIC_URL and ~/.magpie: magpie's Magpie Memory.")
+	if want := "Run magpie mcp memory, or see usemagpie.ai, MAGPIE_PUBLIC_URL and ~/.magpie: tools's Tools Memory."; got != want {
+		t.Fatalf("said %q, want %q", got, want)
+	}
+	if rest, ok := clientHubRest("mcp__tools__search"); ok {
+		t.Errorf("the user's own tools server's search cut to %q", rest)
+	}
+	if rest, ok := clientHubRest("mcp__tools__tools-image__x"); !ok || rest != "tools-image__x" {
+		t.Errorf("the router's tool cut to %q", rest)
+	}
+	if rest, ok := clientHubRest("mcp__magpie__Read"); !ok || rest != "Read" {
+		t.Errorf("magpie's prefix is cut as before brand: %q", rest)
 	}
 }

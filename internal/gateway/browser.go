@@ -659,7 +659,7 @@ func (s *Server) browserOlder(session string, result map[string]any) map[string]
 	if c.key != "" {
 		how = "it is downloaded again from magpie's Library → Magpie Browser, unzipped over the old folder and reloaded on chrome://extensions (edge://extensions in Edge)"
 	}
-	note := fmt.Sprintf(brand.Say("Tell the user: Magpie Browser in their browser is %s and magpie has %s, which the browser doesn't run until %s."), c.version, browserext.Version(), how)
+	note := brand.Say(fmt.Sprintf("Tell the user: Magpie Browser in their browser is %s and magpie has %s, which the browser doesn't run until %s.", c.version, browserext.Version(), how))
 	content, _ := result["content"].([]any)
 	result["content"] = append([]any{map[string]any{"type": "text", "text": note}}, content...)
 	return result

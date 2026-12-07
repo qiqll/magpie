@@ -669,7 +669,7 @@ func artifactPublish(c *artifactCaller, a artifactArgs) (string, error) {
 	case sh == nil && c.away():
 		b.WriteString(brand.Say("Give the user the address: a browser that reaches magpie there opens it, without a key."))
 		if c.base != publicURL() {
-			b.WriteString(brand.Say(" It is the address you called magpie at; if the user's browser reaches magpie at another,") + " MAGPIE_PUBLIC_URL set to it gives links there.")
+			b.WriteString(brand.Say(" It is the address you called magpie at; if the user's browser reaches magpie at another, magpie's") + " MAGPIE_PUBLIC_URL set to it gives links there.")
 		}
 	case sh == nil:
 		b.WriteString("It is private to this computer: give the user the address.")

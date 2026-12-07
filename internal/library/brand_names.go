@@ -1,6 +1,10 @@
 package library
 
-import "github.com/yetone/magpie/internal/gateway"
+import (
+	"strings"
+
+	"github.com/yetone/magpie/internal/gateway"
+)
 
 // Under a brand (T-307) an agent is given magpie's own servers, and the
 // router, by the brand's names (gateway.OwnServerName): the Library keeps
@@ -17,6 +21,14 @@ func hubName() string { return gateway.OwnServerName(HubEntry) }
 // isHubName is whether name is the router's entry, as an agent was given
 // it under the brand or one used before it.
 func isHubName(name string) bool { return gateway.OwnServerOf(name) == HubEntry }
+
+// isHubEntry is whether an entry called name, at url, is the router's:
+// HubEntry as before brand, or a name it was given under a brand at the
+// router's address, never a server of the user's that a brand is called
+// as.
+func isHubEntry(name, url string) bool {
+	return name == HubEntry || isHubName(name) && strings.Contains(url, gateway.HubMCPPath)
+}
 
 // givenAs is s as an agent is given it: one of magpie's own a copy named
 // by the brand, any other s itself.
@@ -49,7 +61,13 @@ func (l *Library) givenServer(name string) *Server {
 // router's) as magpie gave an agent it under a brand used before, never
 // a server of the user's own to find. Under the brand in use, or with
 // none ever set, it is false.
-func (l *Library) legacyEntry(name string) bool {
+func (l *Library) legacyEntry(name string, s *Server) bool {
 	own := gateway.OwnServerOf(name)
-	return own != "" && name != gateway.OwnServerName(own) && (own == HubEntry || l.server(own) != nil)
+	if own == "" || name == gateway.OwnServerName(own) {
+		return false
+	}
+	if own == HubEntry {
+		return s != nil && isHubEntry(name, s.URL)
+	}
+	return l.server(own) != nil
 }
