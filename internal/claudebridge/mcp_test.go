@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -145,4 +146,66 @@ func TestToolsListedFileWritten(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	inW.Close()
+}
+
+// A call the helper can't hand over is told to the model as the call's
+// result, which its vendor reads. Neither the callback's URL (its run's
+// token and the gateway's path in it) nor a refusal on the way (the
+// gateway's guard names the app and its address) is in what it is told.
+func TestUndeliveredCallTellsNoAddress(t *testing.T) {
+	dead := httptest.NewServer(http.NotFoundHandler())
+	deadURL := dead.URL
+	dead.Close()
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "magpie isn't shared on the local network; call http://127.0.0.1:3425", http.StatusForbidden)
+	}))
+	defer refusing.Close()
+	const token = "c2VjcmV0LXJ1bi10b2tlbi0xMjM0NTY3ODkw"
+	for _, tc := range []struct{ name, base, want string }{
+		{"unreachable", deadURL, callUndelivered},
+		{"refused", refusing.URL, "refused (HTTP 403)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			toolsPath := filepath.Join(dir, "tools.json")
+			os.WriteFile(toolsPath, []byte(`[{"name":"read","inputSchema":{"type":"object"}}]`), 0o600)
+			callbackPath := filepath.Join(dir, "callback")
+			os.WriteFile(callbackPath, []byte(tc.base+"/_magpie/claude-mcp/"+token), 0o600)
+			inR, inW, _ := os.Pipe()
+			outR, outW, _ := os.Pipe()
+			oldIn, oldOut := os.Stdin, os.Stdout
+			os.Stdin, os.Stdout = inR, outW
+			defer func() { os.Stdin, os.Stdout = oldIn, oldOut }()
+			go func() { _ = RunMCP([]string{callbackPath, toolsPath}); outW.Close() }()
+			got := make(chan map[string]any, 1)
+			go func() {
+				sc := bufio.NewScanner(outR)
+				for sc.Scan() {
+					var m map[string]any
+					if json.Unmarshal(sc.Bytes(), &m) == nil && m["id"] == float64(7) {
+						got <- m
+						return
+					}
+				}
+			}()
+			inW.Write([]byte(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"read","arguments":{}}}` + "\n"))
+			var m map[string]any
+			select {
+			case m = <-got:
+			case <-time.After(5 * time.Second):
+				t.Fatal("no answer from the helper")
+			}
+			inW.Close()
+			e, _ := m["error"].(map[string]any)
+			msg, _ := e["message"].(string)
+			if !strings.Contains(msg, tc.want) {
+				t.Fatalf("error = %q, want %q in it", msg, tc.want)
+			}
+			for _, leak := range []string{token, "claude-mcp", "magpie", "127.0.0.1", strings.TrimPrefix(tc.base, "http://")} {
+				if strings.Contains(strings.ToLower(msg), strings.ToLower(leak)) {
+					t.Errorf("error told to the model names %q: %q", leak, msg)
+				}
+			}
+		})
+	}
 }
