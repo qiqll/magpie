@@ -1,8 +1,6 @@
 package gateway
 
 import (
-	"strings"
-
 	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/claudetui"
 )
@@ -38,18 +36,6 @@ func bridgePrefix() string { return "mcp__" + bridgeServer() + "__" }
 // Claude Code takes an MCP tool's whole name in 64 characters.
 func bridgeToolMost() int { return 64 - len(bridgePrefix()) }
 
-// cutBridgePrefix is name without the run's server prefix, and whether it
-// had one: the brand's, or, for what a run left from before it was set
-// (an interactive run's transcript), magpie's.
-func cutBridgePrefix(name string) (string, bool) {
-	for _, b := range brand.Both() {
-		if rest, ok := strings.CutPrefix(name, "mcp__"+b+"__"); ok {
-			return rest, true
-		}
-	}
-	return "", false
-}
-
 // claudeTempPrefix starts the name of a run's own folder in the temp
 // folder (os.MkdirTemp), where Claude Code works when it has no other.
 func claudeTempPrefix() string { return brand.Name() + "-claude-" }
@@ -74,10 +60,12 @@ func schemaPlace() string { return brand.Name() + ":answer.json" }
 const bridgeSearchFailed = "search failed. Try again, or answer without it."
 
 // shelfBrand is the brand the shelf's file is kept under: "" for
-// magpie's, so the file is as it was before brand.
-func shelfBrand() string {
-	if brand.IsDefault() {
-		return ""
+// magpie's, so the file is as it was before brand; false while the brand
+// is unknown (brand.Checked), when the file is neither read nor removed.
+func shelfBrand() (string, bool) {
+	b, ok := brand.Checked()
+	if b == brand.Default {
+		b = ""
 	}
-	return brand.Name()
+	return b, ok
 }

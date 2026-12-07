@@ -116,7 +116,8 @@ func (b *subscriptionBridge) keepShelf() {
 		return
 	}
 	path := shelfPath()
-	data, err := json.Marshal(shelfFile{Version: shelfFileVersion, Saved: time.Now(), Entries: entries, Brand: shelfBrand()})
+	kept, _ := shelfBrand()
+	data, err := json.Marshal(shelfFile{Version: shelfFileVersion, Saved: time.Now(), Entries: entries, Brand: kept})
 	if err != nil || os.MkdirAll(filepath.Dir(path), 0o700) != nil {
 		return
 	}
@@ -161,7 +162,11 @@ func (b *subscriptionBridge) loadShelf() {
 	if json.Unmarshal(data, &f) != nil || f.Version != shelfFileVersion {
 		return
 	}
-	if f.Brand != shelfBrand() {
+	now, known := shelfBrand()
+	if !known {
+		return
+	}
+	if f.Brand != now {
 		log.Printf("claude: the saved sessions kept for this start name their tools under another brand; each conversation is told whole to a new Claude Code")
 		_ = os.Remove(path)
 		return

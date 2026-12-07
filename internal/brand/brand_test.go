@@ -1,6 +1,9 @@
 package brand
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/yetone/magpie/internal/settings"
@@ -10,15 +13,18 @@ import (
 // The tests run in a home of their own, never the user's real files.
 func TestMain(m *testing.M) { testenv.Main(m) }
 
-// reread forgets the brand read, so the next Name reads settings again.
+// reread forgets the brand read and the brands used, so the next Name
+// reads settings again.
 func reread(t *testing.T) {
 	mu.Lock()
-	was := name
-	name = ""
+	wasName, wasUsed := name, used
+	name, used = "", nil
 	mu.Unlock()
+	_ = os.Remove(usedPath())
 	t.Cleanup(func() {
+		_ = os.Remove(usedPath())
 		mu.Lock()
-		name = was
+		name, used = wasName, wasUsed
 		mu.Unlock()
 	})
 }
@@ -92,5 +98,65 @@ func TestBrandSetForTest(t *testing.T) {
 	undo()
 	if Name() == "tools" {
 		t.Fatal("not put back")
+	}
+}
+
+// A brand used before is still magpie's own under the next one, Default
+// included: what a run left under "tools" is swept and filtered after
+// the brand is unset again.
+func TestBrandUsedBeforeIsLegacy(t *testing.T) {
+	reread(t)
+	if err := settings.Save(settings.Settings{Brand: "tools"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = settings.Save(settings.Settings{}) })
+	if Name() != "tools" {
+		t.Fatal(Name())
+	}
+	// the next start, with the brand unset
+	mu.Lock()
+	name, used = "", nil
+	mu.Unlock()
+	if err := settings.Save(settings.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if Name() != "magpie" || !slices.Equal(Legacy(), []string{"tools"}) {
+		t.Fatalf("name %q legacy %v", Name(), Legacy())
+	}
+	// and the one after, under another brand
+	mu.Lock()
+	name, used = "", nil
+	mu.Unlock()
+	if err := settings.Save(settings.Settings{Brand: "acme"}); err != nil {
+		t.Fatal(err)
+	}
+	if Name() != "acme" || !slices.Equal(Legacy(), []string{"magpie", "tools"}) {
+		t.Fatalf("name %q legacy %v", Name(), Legacy())
+	}
+}
+
+// settings.json there but unreadable leaves the brand unknown: Default
+// for now, said so, and read again once it can be, never kept as the
+// user's.
+func TestBrandUnreadableSettingsIsUnknown(t *testing.T) {
+	reread(t)
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	t.Setenv("USERPROFILE", h)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(h, ".config"))
+	if err := os.MkdirAll(settings.Dir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings.Path(), []byte(`{"brand":"tools"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, ok := Checked(); ok || n != "magpie" {
+		t.Fatalf("unreadable: %q %t", n, ok)
+	}
+	if err := os.WriteFile(settings.Path(), []byte(`{"brand":"tools"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, ok := Checked(); !ok || n != "tools" {
+		t.Fatalf("read again: %q %t", n, ok)
 	}
 }

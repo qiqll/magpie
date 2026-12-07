@@ -286,6 +286,22 @@ func (s *Server) askSearchAPIKeys(ctx context.Context, a provider.SearchAPI, que
 	return nil, errors.Join(errs...)
 }
 
+// searchErrSaid is err as a search's record or log keeps it: a GET API's
+// URL cut to its host, and the query, as written or escaped, left out.
+func searchErrSaid(err error, query string) string {
+	said := err.Error()
+	var ue *url.Error // its URL holds the query of an API asked by GET
+	if errors.As(err, &ue) {
+		said = ue.Op + " " + provider.HostOf(ue.URL) + ": " + ue.Err.Error()
+	}
+	if q := strings.TrimSpace(query); q != "" {
+		for _, form := range []string{q, url.QueryEscape(q), url.PathEscape(q)} {
+			said = strings.ReplaceAll(said, form, "…")
+		}
+	}
+	return keepMsg(said)
+}
+
 // logSearchAPI writes the request log's row of one ask of a search API
 // with one key (usage.SourceSearch; cybercaius on Discord: which search
 // API each search used, and how much, couldn't be seen): the API by name,
@@ -326,17 +342,7 @@ func (s *Server) logSearch(ctx context.Context, rec usage.Record, query string, 
 	case err != nil && found == 0 && errors.Is(err, errFoundNothing):
 		rec.Error = "found nothing"
 	case err != nil:
-		said := err.Error()
-		var ue *url.Error // its URL holds the query of an API asked by GET
-		if errors.As(err, &ue) {
-			said = ue.Op + " " + provider.HostOf(ue.URL) + ": " + ue.Err.Error()
-		}
-		if q := strings.TrimSpace(query); q != "" {
-			for _, form := range []string{q, url.QueryEscape(q), url.PathEscape(q)} {
-				said = strings.ReplaceAll(said, form, "…")
-			}
-		}
-		rec.Error = keepMsg(said)
+		rec.Error = searchErrSaid(err, query)
 		var r searchRefused
 		if errors.As(err, &r) {
 			rec.Status = r.status

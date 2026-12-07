@@ -27,6 +27,7 @@ func TestHelperNamedByItsServer(t *testing.T) {
 		outR, outW, _ := os.Pipe()
 		oldIn, oldOut := os.Stdin, os.Stdout
 		os.Stdin, os.Stdout = inR, outW
+		t.Cleanup(func() { os.Stdin, os.Stdout = oldIn, oldOut; inW.Close() })
 		done := make(chan error, 1)
 		go func() { done <- RunMCP(append([]string{callbackPath, toolsPath, listed}, tc.extra...)); outW.Close() }()
 		lines := make(chan map[string]any, 4)

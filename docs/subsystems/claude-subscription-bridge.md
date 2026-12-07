@@ -146,8 +146,11 @@ neither sends nor drops it, `settingsapi.Apply`). Unset, or not a lower-case
 letter followed by lower-case letters or digits (16 at most, `brand.Valid`;
 refused with a log line), it is `magpie`, and every byte is what it was
 before brand (`TestClaudeBridgeUnbrandedAsBefore`). It is read once per
-process (`brand.Name`): a change takes effect at the next start. What
-follows it (`internal/gateway/claude_brand.go`):
+process, the first time `settings.json` reads whole (`brand.Checked`): a
+change takes effect at the next start, and while the file is there but
+unreadable the brand is unknown, `magpie` for now and asked again, never
+kept. Each brand used is kept in `brands-used.json` beside the settings
+(`brand.Legacy`). What follows it (`internal/gateway/claude_brand.go`):
 
 - the run's MCP server in `--mcp-config` (`bridgeServer`) and so the
   prefix on each tool, `mcp__<brand>__` (`bridgePrefix`), in the tool
@@ -164,7 +167,8 @@ follows it (`internal/gateway/claude_brand.go`):
 - the answer schema's place `<brand>:answer.json` (`schemaPlace`), which a
   call that doesn't fit is told, the wait tool `<brand>_wait` and the
   search tool's name when the client has a `web_search`
-  (`<brand>_web_search`, `searchTool`).
+  (`<brand>_web_search`, `searchTool`, on every route that adds one, not
+  only the bridge).
 
 A tool of the client's magpie router keeps the client's name,
 `mcp__magpie__<server>__<tool>` (`clientHubPrefix`): offered as
@@ -173,25 +177,31 @@ under `mcp__magpie__…`. The router's own name is not the bridge's to
 change. `sendTools` (artifacts) is a local `--allowedTools` rule for the
 user's own Claude Code and keeps magpie's names.
 
-What magpie made under `magpie` before a brand is still its own: the
-sweeps take both prefixes (`claudeTempPrefixes`, `sweepBridgeProjects`,
-`sweepBridgeTemps`, `dropLeft`), `agent.inMagpieWork` filters both work
-folders out of `history.jsonl`, and an interactive run's transcript lines
-with either prefix count as its calls. A live stream's call is the run's
-only under its own server's prefix: under the old one Claude Code serves
-no such tool and answers it itself. A session kept for the next start
+What magpie made under `magpie`, or under a brand used before, is still
+its own: the gateway's sweeps take every such prefix
+(`claudeTempPrefixes`, `sweepBridgeProjects`, `sweepBridgeTemps`) and
+`agent.inMagpieWork` filters every such work folder out of
+`history.jsonl`; the interactive mode's `dropLeft` takes magpie's and its
+run's own. A run's call, in its stream or its transcript, is the run's
+only under its own server's prefix: under an old one Claude Code serves no
+such tool and answers it itself. A session kept for the next start
 (`claude-shelf.json`) records its brand (`shelfFile.Brand`, empty for
 magpie's): a start under another brand drops the file and tells each
 conversation whole, since a resumed session would show Anthropic the old
-tool names again (`TestClaudeShelfKeptUnderItsBrand`). A conversation in a
+tool names again (`TestClaudeShelfKeptUnderItsBrand`); while the brand is
+unknown the file is left as it is. A magpie from before brand reads such a
+file as its own. A conversation in a
 work folder of the old name finds no session there either and is told
 whole once; Anthropic's cache of it is written again.
 
 A run's failed web search tells its model `search failed. Try again, or
 answer without it.` under any brand (`bridgeSearchFailed`); why it failed
 (a Settings path, magpie's own words, a searcher's URL) goes to the log,
-never into the tool result, which reaches Anthropic
-(`TestClaudeBridgeSearchFailureSaysNoWhy`).
+never into the tool result, which reaches Anthropic, and the log has it as
+a search's record does, the query and a GET API's URL left out
+(`searchErrSaid`, `TestClaudeBridgeSearchFailureSaysNoWhy`). The other
+routes' search tool (`searchRounds`) still tells the model why, its
+words through `ownWords`.
 
 Claude Code's `/advisor` (`advisor_20260301`, sent with
 `CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL`, which the Claude Code

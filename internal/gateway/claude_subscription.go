@@ -4932,7 +4932,7 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 			_ = json.Unmarshal(envelope.Message, &whole)
 			var ids []string
 			for _, c := range whole.Content {
-				if _, ours := cutBridgePrefix(c.Name); c.Type == "tool_use" && ours && c.ID != "" {
+				if c.Type == "tool_use" && strings.HasPrefix(c.Name, bridgePrefix()) && c.ID != "" {
 					ids = append(ids, c.ID)
 				}
 			}
@@ -6836,7 +6836,7 @@ func (b *subscriptionBridge) mcpCall(w http.ResponseWriter, r *http.Request) {
 			// the result goes to Anthropic, in the conversation: why it
 			// failed (a path in Settings, magpie's own words, a searcher's
 			// URL) is for the log, and the model is told only that it did
-			log.Printf("claude: a run's web search failed: %s", sideSaid(err))
+			log.Printf("claude: a run's web search failed: %s", searchErrSaid(err, a.Query))
 			writeJSON(w, 200, mcpToolResult{Content: []map[string]any{{"type": "text", "text": bridgeSearchFailed}}, IsError: true})
 			return
 		}

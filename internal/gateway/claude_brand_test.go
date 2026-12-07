@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -280,17 +282,21 @@ func TestClaudeBridgeSweepsBothBrandsFolders(t *testing.T) {
 
 // A run's failed web search tells its model only that it failed, under any
 // brand: why (a path in Settings, magpie's words, a searcher's URL) would
-// go to Anthropic in the tool result (T-300 review M2).
+// go to Anthropic in the tool result (T-300 review M2). The log says why,
+// with neither the query nor a GET API's URL, as a search's record keeps
+// it (searchErrSaid).
 func TestClaudeBridgeSearchFailureSaysNoWhy(t *testing.T) {
+	logged := logsOf(t)
 	for _, b := range []string{"", "tools"} {
 		withBrand(t, b)
 		s := New()
-		why := errors.New(`magpie's web search is off: set up a searcher in Settings › Web search (Post "http://127.0.0.1:9/v1/search": dial tcp: connection refused)`)
+		why := fmt.Errorf("magpie's web search is off: set up a searcher in Settings › Web search (%w)",
+			&url.Error{Op: "Get", URL: "https://searx.lan/search?q=secret+plan&format=json", Err: errors.New("dial tcp: connection refused")})
 		run := &subscriptionRun{searchName: "web_search", search: func(context.Context, string) (string, []Hit, error) { return "", nil, why }}
 		s.subscription.mu.Lock()
 		s.subscription.runs["tok"] = run
 		s.subscription.mu.Unlock()
-		req := httptest.NewRequest("POST", claudeMCPPath+"tok", strings.NewReader(`{"tool_call_id":"c1","name":"web_search","arguments":{"query":"news"}}`))
+		req := httptest.NewRequest("POST", claudeMCPPath+"tok", strings.NewReader(`{"tool_call_id":"c1","name":"web_search","arguments":{"query":"secret plan"}}`))
 		req.SetPathValue("token", "tok")
 		rec := httptest.NewRecorder()
 		s.subscription.mcpCall(rec, req)
@@ -303,11 +309,14 @@ func TestClaudeBridgeSearchFailureSaysNoWhy(t *testing.T) {
 		if !strings.Contains(low, "search failed") {
 			t.Errorf("brand %q: told %q", b, text)
 		}
-		for _, word := range []string{"magpie", "settings", "http", "127.0.0.1", "refused", "/"} {
+		for _, word := range []string{"magpie", "settings", "http", "searx", "secret", "refused", "/"} {
 			if strings.Contains(low, word) {
 				t.Errorf("brand %q: the model is told %q, which says %q", b, text, word)
 			}
 		}
+	}
+	if l := logged(); !strings.Contains(l, "web search failed") || !strings.Contains(l, "searx.lan") || strings.Contains(l, "secret") || strings.Contains(l, "/search?") {
+		t.Errorf("logged %q", l)
 	}
 }
 
@@ -322,6 +331,7 @@ func TestClaudeShelfKeptUnderItsBrand(t *testing.T) {
 	}{{"", "tools", false}, {"tools", "", false}, {"tools", "tools", true}} {
 		t.Run(tc.was+">"+tc.now, func(t *testing.T) {
 			undo := brand.SetForTest(tc.was)
+			t.Cleanup(undo)
 			h := newResumeHarness(t)
 			// in the caller's folder, whose name no brand changes
 			rules := "rules A\\n - Primary working directory: " + t.TempDir()
