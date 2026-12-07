@@ -7908,7 +7908,7 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		// agent, the computer, the hops that stop a loop, the cache
 		// lifetime, the agent's User-Agent — only from a magpie's request
 		// (magpieAsks; linkaww)
-		req.Header.Set("User-Agent", magpieUA())
+		req.Header.Set("User-Agent", peerUA())
 		passOnCaller(ctx, req)
 		passOnUA(req, ua)
 		markSearching(ctx, req)

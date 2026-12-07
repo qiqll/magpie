@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/mcpauth"
 	"github.com/yetone/magpie/internal/netproxy"
@@ -341,7 +342,7 @@ func initParams() map[string]any {
 	return map[string]any{
 		"protocolVersion": mcpProtocol,
 		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "magpie", "version": gateway.Version},
+		"clientInfo":      map[string]any{"name": brand.Say("magpie"), "version": gateway.Version},
 	}
 }
 

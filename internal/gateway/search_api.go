@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/budget"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/plugin"
@@ -466,10 +467,11 @@ func (s *Server) askSearchAPI(ctx context.Context, a provider.SearchAPI, query s
 		return nil, err
 	}
 	r.Header.Set("Accept", "application/json")
-	r.Header.Set("User-Agent", SearchAgent)
+	r.Header.Set("User-Agent", brand.Say(SearchAgent))
 	if a.Vendor == "you" {
-		// the tag You.com asked for, to tell magpie's searches apart (#1626)
-		r.Header.Set("User-Agent", SearchAgent+" youdotcom-integration/yetone-magpie")
+		// the tag You.com asked for, to tell magpie's searches apart
+		// (#1626): kept under a brand too, as it is the partner's
+		r.Header.Set("User-Agent", brand.Say(SearchAgent)+" youdotcom-integration/yetone-magpie")
 	}
 	if a.Key != "" {
 		switch a.Vendor {

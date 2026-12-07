@@ -549,6 +549,11 @@ var Changed func()
 // catalog a request holds (provider.Hold).
 var Forget func()
 
+// UserAgent is the User-Agent a vendor's model list is asked with:
+// magpie's name, or the brand's when one is set (the brand package sets
+// it, T-302).
+var UserAgent = func() string { return "magpie" }
+
 // Touched tells Forget and Changed, if set.
 func Touched() {
 	if Forget != nil {
@@ -896,7 +901,7 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 			return nil, nil, err
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "magpie")
+		req.Header.Set("User-Agent", UserAgent())
 		if key != "" {
 			req.Header.Set("Authorization", "Bearer "+key)
 			req.Header.Set("x-api-key", key)

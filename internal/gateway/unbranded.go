@@ -47,6 +47,7 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/yetone/magpie/internal/access"
+	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/provider"
 )
 
@@ -662,13 +663,23 @@ func theAt(s string) string {
 // gets back or sends on (a local summary's opening, the tool-loop notice,
 // a web search's note or failure as its tool result), as the caller of
 // ctx's request reads them (T-120): as they are to one that keeps magpie's
-// words, unbrand'd to any other. Only magpie's own words go through it,
-// never the model's, the user's or a page's.
+// words, unbrand'd to any other. Under a brand (T-302) they go to the
+// vendor with the model's conversation, so they are said as othersRead
+// says them, to the computer's owner too. Only magpie's own words go
+// through it, never the model's, the user's or a page's.
 func ownWords(ctx context.Context, msg string) string {
-	if keepsBrandIn(ctx) {
+	if brand.IsDefault() && keepsBrandIn(ctx) {
 		return msg
 	}
-	return unbrand(msg)
+	return othersRead(msg)
+}
+
+// othersRead is msg, magpie's own words, as one that doesn't keep them
+// reads them: unbrand'd, and under a brand (T-302) with each "magpie"
+// unbrand keeps, in a name or a path, said as the brand (brand.Say), so
+// none is left.
+func othersRead(msg string) string {
+	return brand.Say(unbrand(msg))
 }
 
 // keepsBrandIn is whether the caller of ctx's request keeps magpie's words:
@@ -684,7 +695,7 @@ func keepsBrandIn(ctx context.Context) bool {
 // failures are all magpie's words (the image MCP's), never one that
 // passes on what a page, a browser or another server said.
 func ownFailure(ctx context.Context, res map[string]any) map[string]any {
-	if res["isError"] != true || keepsBrandIn(ctx) {
+	if res["isError"] != true || brand.IsDefault() && keepsBrandIn(ctx) {
 		return res
 	}
 	// res may be a job's, read by every call that waits on it: said in a
@@ -696,7 +707,7 @@ func ownFailure(ctx context.Context, res map[string]any) map[string]any {
 		if m, ok := c.(map[string]any); ok && m["type"] == "text" {
 			if t, ok := m["text"].(string); ok {
 				m = maps.Clone(m)
-				m["text"] = unbrand(t)
+				m["text"] = othersRead(t)
 				said[i] = m
 			}
 		}

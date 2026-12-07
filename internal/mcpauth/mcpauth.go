@@ -38,6 +38,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/filelock"
 	"github.com/yetone/magpie/internal/lastgood"
@@ -951,7 +952,7 @@ func discover(ctx context.Context, serverURL string) (meta, error) {
 		return meta{}, fmt.Errorf("%q isn't a URL", serverURL)
 	}
 	// ask it something, as an agent would: its 401 says where to sign in
-	body := `{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"` + protocolVersion + `","capabilities":{},"clientInfo":{"name":"magpie","version":"1"}}}`
+	body := `{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"` + protocolVersion + `","capabilities":{},"clientInfo":{"name":"` + brand.Say("magpie") + `","version":"1"}}}`
 	ask := func() (*http.Response, *http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, serverURL, strings.NewReader(body))
 		if err != nil {
@@ -1122,12 +1123,16 @@ func register(ctx context.Context, m meta, redirect string) (id, secret, method 
 		}
 	}
 	reg := map[string]any{
-		"client_name":                "Magpie",
+		"client_name":                brand.Say("Magpie"),
 		"client_uri":                 "https://usemagpie.ai",
 		"redirect_uris":              []string{redirect},
 		"grant_types":                []string{"authorization_code", "refresh_token"},
 		"response_types":             []string{"code"},
 		"token_endpoint_auth_method": method,
+	}
+	if !brand.IsDefault() {
+		// a brand's registration names no home page of magpie's (T-302)
+		delete(reg, "client_uri")
 	}
 	if m.Scope != "" {
 		reg["scope"] = m.Scope

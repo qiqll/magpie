@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/yetone/magpie/internal/catalog"
+	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/steady"
 )
@@ -147,6 +149,36 @@ func Legacy() []string {
 
 // Both is Name, then Legacy: every brand magpie's own names may carry.
 func Both() []string { return append([]string{Name()}, Legacy()...) }
+
+// magpieWord is magpie's name, in any case.
+var magpieWord = lazyre.New(`(?i)magpie`)
+
+// Say is s, words or a name magpie gives itself where another party sees
+// them (a User-Agent, an MCP client's name, a line of its own in a
+// model's conversation), with each "magpie" in it, in any case, said as
+// the brand in that case: "Magpie" as "Tools", "MAGPIE" as "TOOLS"
+// (T-302). While the brand is Default s is as it is, byte for byte.
+func Say(s string) string {
+	n := Name()
+	if n == Default {
+		return s
+	}
+	return magpieWord.ReplaceAllStringFunc(s, func(w string) string {
+		switch {
+		case w == strings.ToUpper(w):
+			return strings.ToUpper(n)
+		case w[0] >= 'A' && w[0] <= 'Z':
+			return strings.ToUpper(n[:1]) + n[1:]
+		}
+		return n
+	})
+}
+
+func init() {
+	// catalog lists models with a User-Agent of magpie's name, and
+	// can't ask the brand itself (settings, which brand reads, imports it)
+	catalog.UserAgent = func() string { return Say("magpie") }
+}
 
 // SetForTest makes the brand b (Default for "") with no brand used before
 // it, until the func it returns is called, which puts back the ones

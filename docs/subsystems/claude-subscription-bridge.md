@@ -201,7 +201,9 @@ never into the tool result, which reaches Anthropic, and the log has it as
 a search's record does, the query and a GET API's URL left out
 (`searchErrSaid`, `TestClaudeBridgeSearchFailureSaysNoWhyUnderAnyBrand`). The other
 routes' search tool (`searchRounds`) still tells the model why, its
-words through `ownWords`.
+words through `ownWords`, when no brand is set; under a brand it says
+the same sentence and logs why (T-302,
+`TestBrandSearchFailureToModelSaysNoWhy`).
 
 Claude Code's `/advisor` (`advisor_20260301`, sent with
 `CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL`, which the Claude Code

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
 )
@@ -104,7 +105,7 @@ func (s *Server) glmSearchKey(ctx context.Context, p provider.Provider, query st
 	}
 	c := glmMCP{s: s, at: at, key: p.Key}
 	if _, err := c.call(ctx, 1, "initialize", map[string]any{"protocolVersion": glmSearchProtocol, "capabilities": map[string]any{},
-		"clientInfo": map[string]any{"name": "magpie-search", "version": "1"}}); err != nil {
+		"clientInfo": map[string]any{"name": brand.Say("magpie-search"), "version": "1"}}); err != nil {
 		return nil, c.said(ctx, err)
 	}
 	defer c.end()
@@ -224,7 +225,7 @@ func (c *glmMCP) post(ctx context.Context, body []byte) (*http.Response, error) 
 	}
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept", "application/json, text/event-stream")
-	r.Header.Set("User-Agent", SearchAgent)
+	r.Header.Set("User-Agent", brand.Say(SearchAgent))
 	r.Header.Set("Authorization", "Bearer "+c.key)
 	if c.session != "" {
 		r.Header.Set("Mcp-Session-Id", c.session)
@@ -285,7 +286,7 @@ func (c *glmMCP) end() {
 	}
 	r.Header.Set("Authorization", "Bearer "+c.key)
 	r.Header.Set("Mcp-Session-Id", c.session)
-	r.Header.Set("User-Agent", SearchAgent)
+	r.Header.Set("User-Agent", brand.Say(SearchAgent))
 	if res, err := c.s.client.Do(r); err == nil {
 		res.Body.Close()
 	}

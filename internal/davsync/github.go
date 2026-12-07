@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yetone/magpie/internal/brand"
 )
 
 const githubMaxFile = 64 << 20
@@ -155,7 +157,7 @@ func (g *github) send(ctx context.Context, method, apiPath string, body []byte, 
 	req.Header.Set("Authorization", "Bearer "+g.token)
 	req.Header.Set("Accept", accept)
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	req.Header.Set("User-Agent", "magpie-sync")
+	req.Header.Set("User-Agent", brand.Say("magpie-sync"))
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

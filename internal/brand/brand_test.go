@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/testenv"
 )
@@ -158,5 +159,38 @@ func TestBrandUnreadableSettingsIsUnknown(t *testing.T) {
 	}
 	if n, ok := Checked(); !ok || n != "tools" {
 		t.Fatalf("read again: %q %t", n, ok)
+	}
+}
+
+// Say puts the brand in each "magpie" of a name magpie gives itself, in
+// the case it is written in, and leaves s as it is under Default, byte
+// for byte (T-302). The catalog asks its model lists by it.
+func TestBrandSayKeepsTheCase(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"magpie/0.1.9", "tools/0.1.9"},
+		{"magpie-search/1", "tools-search/1"},
+		{"Magpie", "Tools"},
+		{"MAGPIE_ADDR", "TOOLS_ADDR"},
+		{"Safari/537.36 magpie", "Safari/537.36 tools"},
+		{"magpie's Settings, ~/.magpie and Magpie Browser", "tools's Settings, ~/.tools and Tools Browser"},
+		{"no name here", "no name here"},
+	}
+	t.Cleanup(SetForTest(""))
+	for _, c := range cases {
+		if got := Say(c.in); got != c.in {
+			t.Errorf("unset: Say(%q) = %q", c.in, got)
+		}
+	}
+	if got := catalog.UserAgent(); got != "magpie" {
+		t.Errorf("unset: the catalog asks as %q", got)
+	}
+	SetForTest("tools")
+	for _, c := range cases {
+		if got := Say(c.in); got != c.want {
+			t.Errorf("Say(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	if got := catalog.UserAgent(); got != "tools" {
+		t.Errorf("the catalog asks as %q", got)
 	}
 }

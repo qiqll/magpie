@@ -268,7 +268,7 @@ func passOnCaller(ctx context.Context, req *http.Request) {
 	req.Header.Set(responseModelHeader, "vendor")
 	if keepTurnAsked(ctx) {
 		// the turn kept though it says store false (remote_delta.go)
-		req.Header.Set(KeepTurnHeader, magpieUA())
+		req.Header.Set(KeepTurnHeader, peerUA())
 	}
 	c, ok := ctx.Value(callerCtx{}).(caller)
 	req.Header.Set(HopsHeader, strconv.Itoa(c.hops+1))

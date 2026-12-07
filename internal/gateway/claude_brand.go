@@ -56,7 +56,8 @@ func schemaPlace() string { return brand.Name() + ":answer.json" }
 
 // bridgeSearchFailed is what a run's model is told of a web search that
 // failed, whatever the brand: the reason is in the log, never in the tool
-// result, which goes to Anthropic.
+// result, which goes to Anthropic. Under a brand, any model's search
+// that magpie runs itself (searchRounds) is told the same (T-302).
 const bridgeSearchFailed = "search failed. Try again, or answer without it."
 
 // shelfBrand is the brand the shelf's file is kept under: "" for

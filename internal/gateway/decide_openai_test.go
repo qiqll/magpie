@@ -34,6 +34,7 @@ type openaiUp struct {
 	refuse []string
 	hits   []string
 	bodies []map[string]any
+	agents []string // the User-Agent each request came with
 }
 
 func (u *openaiUp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -44,6 +45,7 @@ func (u *openaiUp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer u.mu.Unlock()
 	u.hits = append(u.hits, r.Host+r.URL.Path+" "+r.Header.Get("Authorization"))
 	u.bodies = append(u.bodies, q)
+	u.agents = append(u.agents, r.Header.Get("User-Agent"))
 	w.Header().Set("Content-Type", "application/json")
 	if r.Header.Get("Authorization") != "Bearer sk-openai" {
 		w.WriteHeader(401)

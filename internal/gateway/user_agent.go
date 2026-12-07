@@ -5,11 +5,19 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/provider"
 )
 
-// magpieUA is the User-Agent magpie's requests go to a vendor with.
-func magpieUA() string { return "magpie/" + Version }
+// magpieUA is the User-Agent magpie's requests go to a vendor with:
+// magpie/<version>, the brand's name in magpie's place when one is set
+// (T-302).
+func magpieUA() string { return brand.Say("magpie/" + Version) }
+
+// peerUA is the User-Agent magpie's requests go to another magpie with,
+// whatever the brand: the other magpie takes X-Magpie-* only from a
+// request that says it is magpie's (magpieAsks, remote_delta.go).
+func peerUA() string { return "magpie/" + Version }
 
 // userAgentFor is the User-Agent a request to p goes with, ua being the
 // one the request came to magpie with: the agent's own, as it sent it,
