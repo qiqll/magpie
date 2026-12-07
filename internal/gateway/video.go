@@ -1823,7 +1823,7 @@ func (s *Server) remoteVideoContent(ctx context.Context, w http.ResponseWriter, 
 	stampUA(ctx, p, req.Header)
 	if p.IsRemoteMagpie() {
 		// vendors are told no caller
-		req.Header.Set("User-Agent", "magpie/"+Version)
+		req.Header.Set("User-Agent", peerUA())
 		passOnCaller(ctx, req)
 		passOnUA(req, callerUA(ctx))
 	}

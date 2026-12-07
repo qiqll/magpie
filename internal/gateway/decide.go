@@ -669,7 +669,7 @@ func (s *Server) postDecideSent(ctx context.Context, p provider.Provider, model 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", brand.Say(RouterAgent))
 	if p.IsRemoteMagpie() {
-		req.Header.Set("User-Agent", "magpie/"+Version)
+		req.Header.Set("User-Agent", peerUA())
 		passOnCaller(ctx, req)
 	}
 	p.DecideHeaders(req.Header)

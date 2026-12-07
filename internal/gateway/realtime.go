@@ -435,7 +435,7 @@ func (s *Server) dialRealtime(ctx context.Context, r *http.Request, p provider.P
 	}
 	stampUA(dctx, p, req.Header)
 	if p.IsRemoteMagpie() {
-		req.Header.Set("User-Agent", "magpie/"+Version)
+		req.Header.Set("User-Agent", peerUA())
 		passOnCaller(dctx, req)
 	}
 	// OpenAI's beta Realtime API asks for its header

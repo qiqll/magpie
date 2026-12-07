@@ -153,10 +153,9 @@ func Both() []string { return append([]string{Name()}, Legacy()...) }
 // magpieWord is magpie's name, in any case.
 var magpieWord = lazyre.New(`(?i)magpie`)
 
-// Say is s, words or a name magpie gives itself where another party sees
-// them (a User-Agent, an MCP client's name, a line of its own in a
-// model's conversation), with each "magpie" in it, in any case, said as
-// the brand in that case: "Magpie" as "Tools", "MAGPIE" as "TOOLS"
+// Say is s, a name magpie gives itself where another party sees it (a
+// User-Agent, an MCP client's name), with each "magpie" in it, in any
+// case, said as the brand in that case: "Magpie" as "Tools", "MAGPIE" as "TOOLS"
 // (T-302). While the brand is Default s is as it is, byte for byte.
 func Say(s string) string {
 	n := Name()

@@ -1636,7 +1636,7 @@ func (s *Server) sendWith(ctx context.Context, p provider.Provider, method, url,
 	// magpie's, or the agent's own where the provider passes it on (#1851)
 	stampUA(ctx, p, req.Header)
 	if p.IsRemoteMagpie() {
-		req.Header.Set("User-Agent", "magpie/"+Version)
+		req.Header.Set("User-Agent", peerUA())
 		passOnCaller(ctx, req)
 		passOnUA(req, callerUA(ctx))
 	}

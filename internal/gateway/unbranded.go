@@ -48,6 +48,7 @@ import (
 
 	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/brand"
+	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
 )
 
@@ -675,12 +676,25 @@ func ownWords(ctx context.Context, msg string) string {
 }
 
 // othersRead is msg, magpie's own words, as one that doesn't keep them
-// reads them: unbrand'd, and under a brand (T-302) with each "magpie"
-// unbrand keeps, in a name or a path, said as the brand (brand.Say), so
-// none is left.
+// reads them: unbrand'd, and under a brand (T-302) with each name unbrand
+// keeps (a path, a variable, a command, a URL, a package's scope) that
+// says magpie as namedName. The brand is not put in its place: ~/.tools
+// or TOOLS_ADDR is no file or variable there is, and
+// @tools-community/… or usetools.ai anyone may own.
 func othersRead(msg string) string {
-	return brand.Say(unbrand(msg))
+	msg = unbrand(msg)
+	if brand.IsDefault() || !magpieWord.MatchString(msg) {
+		return msg
+	}
+	return magpieName.ReplaceAllString(msg, namedName)
 }
+
+// magpieName is a name that says magpie: the run of characters around it
+// that aren't a space or a bracket, a quote or a comma.
+var magpieName = lazyre.New("[^\\s()\\[\\]{}<>\"'`,;]*(?i:magpie)[^\\s()\\[\\]{}<>\"'`,;]*")
+
+// namedName is what othersRead says in place of a name of magpie's.
+const namedName = "(a name of the gateway's)"
 
 // keepsBrandIn is whether the caller of ctx's request keeps magpie's words:
 // true for a request through no brandWriter.

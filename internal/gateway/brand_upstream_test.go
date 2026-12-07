@@ -177,14 +177,17 @@ func TestBrandSearchesAskAsTheBrand(t *testing.T) {
 // (ownWords: a search's note or failure, a local summary's opening, an
 // MCP tool's failure) name no magpie to any caller, the computer's owner
 // too: they go to the vendor with the conversation. A name or a path in
-// them is said with the brand (brand.Say). Without a brand they are as
-// before: as they are to the owner, unbrand'd to any other (T-120).
+// them is said as no name at all, never with the brand in it: ~/.tools is
+// no folder there is, and @tools-community or usetools.ai anyone may
+// own. Without a brand they are as before: as they are to the owner,
+// unbrand'd to any other (T-120).
 func TestBrandOwnWordsSayNoMagpie(t *testing.T) {
 	msgs := []string{
 		"magpie couldn't search the web for x: add a search API in magpie's Settings → Models → Web search (or magpie search add <api> <key>), or a provider that can search",
 		"ChatGPT's web search failed (refused); magpie searched in its place.\n\n",
 		"Magpie Browser answered with something that isn't a tool result: update it (magpie's Library → Magpie Browser)",
 		"magpie couldn't load its plugins: read ~/.magpie/plugins.yml, or set MAGPIE_ADDR",
+		"installing @magpie-community/opencode-x failed: see https://usemagpie.ai/docs (github.com/yetone/magpie)",
 		errHubOff,
 		errToolsOff,
 	}
@@ -209,7 +212,11 @@ func TestBrandOwnWordsSayNoMagpie(t *testing.T) {
 					}
 					continue
 				}
-				if anyMagpie(said) || anyMagpie(rpc) || anyMagpie(string(res)) {
+				lookalike := func(s string) bool {
+					return strings.Contains(s, "~/.tools") || strings.Contains(s, "TOOLS_") || strings.Contains(s, "@tools-") ||
+						strings.Contains(s, "usetools") || strings.Contains(s, "/tools") || strings.Contains(s, "tools search add")
+				}
+				if anyMagpie(said) || anyMagpie(rpc) || anyMagpie(string(res)) || lookalike(said) || lookalike(rpc) || lookalike(string(res)) {
 					t.Errorf("brand %s, keep %v: %q said %q, %q, %s", b, keep, m, said, rpc, res)
 				}
 			}
@@ -367,5 +374,45 @@ func TestBrandMCPServersFailuresSayNoMagpie(t *testing.T) {
 		if b, _ := json.Marshal(res); !strings.Contains(string(b), `"isError":true`) || anyMagpie(string(b)) {
 			t.Errorf("keep %v: Plugin tools off: %s", keep, b)
 		}
+	}
+}
+
+// Under a brand, a turn sent to another magpie is still asked kept under
+// magpie's own mark (KeepTurnHeader, peerUA), which the other takes only
+// from a magpie: the second turn goes as its new input alone, as without
+// a brand (TestRemoteMagpieSentTheNewInputAfterAKeptTurn).
+func TestBrandRemoteMagpieKeepsTheTurn(t *testing.T) {
+	withBrand(t, "tools")
+	freshRemoteTurns(t)
+	hop := &hopLog{}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"resp_v1","object":"response","model":"m1","status":"completed","output":[{"type":"message","id":"msg_v1","role":"assistant","content":[{"type":"output_text","text":"answer 1"}]}],"usage":{"input_tokens":3,"output_tokens":1}}`)
+	}))
+	t.Cleanup(up.Close)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	if err := provider.Save(provider.Provider{ID: "fake", Name: "Fake", Key: "k", Models: []string{"m1"}, Responses: up.URL + "/v1"}); err != nil {
+		t.Fatal(err)
+	}
+	h := New().Handler()
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			b := hop.add(r)
+			r.Body = io.NopCloser(strings.NewReader(string(b)))
+		}
+		h.ServeHTTP(w, r)
+	}))
+	t.Cleanup(remote.Close)
+	if err := provider.Save(provider.Provider{ID: "office", Name: "Office", Preset: provider.RemoteMagpiePreset, Key: "rk", Models: []string{"fake/m1"},
+		Chat: remote.URL + "/v1", Responses: remote.URL + "/v1", Anthropic: remote.URL}); err != nil {
+		t.Fatal(err)
+	}
+	const ua = "codex_cli_rs/0.50.0"
+	if rec := askHop(t, h, ua, storeFalseTurn("office/fake/m1", userAsks("hi")), nil); rec.Code != 200 || !strings.Contains(rec.Body.String(), "answer 1") {
+		t.Fatalf("turn 1: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := hop.header(0); got.Get(KeepTurnHeader) != "magpie/"+Version || got.Get("User-Agent") != "magpie/"+Version {
+		t.Fatalf("the other magpie was asked with %q, %q", got.Get(KeepTurnHeader), got.Get("User-Agent"))
 	}
 }
