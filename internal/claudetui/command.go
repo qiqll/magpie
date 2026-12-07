@@ -75,3 +75,8 @@ type WSL struct {
 // tools: the first message waits for it (MinhuWang on X: a first message
 // sent before then had none of the agent's tools).
 const MCPCommand = "claude-mcp-helper"
+
+// MCPNameArg, with the server's name after it, ends the tool server's
+// arguments when a brand names it other than "magpie" (T-301): the name
+// it answers initialize with.
+const MCPNameArg = "--name="

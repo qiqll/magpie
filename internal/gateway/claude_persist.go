@@ -41,6 +41,10 @@ type shelfFile struct {
 	Version int          `json:"version"`
 	Saved   time.Time    `json:"saved"`
 	Entries []shelfEntry `json:"entries"`
+	// Brand is the brand its sessions' tools are named under (shelfBrand),
+	// "" for magpie's: a session saved under another names its tools as
+	// Anthropic no longer sees them, and isn't resumed
+	Brand string `json:"brand,omitempty"`
 }
 
 // shelfEntry is a savedSession as the file has it. The conversation's
@@ -112,7 +116,7 @@ func (b *subscriptionBridge) keepShelf() {
 		return
 	}
 	path := shelfPath()
-	data, err := json.Marshal(shelfFile{Version: shelfFileVersion, Saved: time.Now(), Entries: entries})
+	data, err := json.Marshal(shelfFile{Version: shelfFileVersion, Saved: time.Now(), Entries: entries, Brand: shelfBrand()})
 	if err != nil || os.MkdirAll(filepath.Dir(path), 0o700) != nil {
 		return
 	}
@@ -155,6 +159,11 @@ func (b *subscriptionBridge) loadShelf() {
 	}
 	var f shelfFile
 	if json.Unmarshal(data, &f) != nil || f.Version != shelfFileVersion {
+		return
+	}
+	if f.Brand != shelfBrand() {
+		log.Printf("claude: the saved sessions kept for this start name their tools under another brand; each conversation is told whole to a new Claude Code")
+		_ = os.Remove(path)
 		return
 	}
 	var saved []*savedSession

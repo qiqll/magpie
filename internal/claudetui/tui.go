@@ -75,6 +75,9 @@ type shim struct {
 	// projects is Claude Code's projects folder, where it keeps the
 	// session's transcript (<projects>/<folder>/<sid>.jsonl)
 	projects string
+	// server is the name of magpie's tool server in the run's
+	// --mcp-config (mcpServer)
+	server string
 
 	screenMu sync.Mutex
 	screen   []byte
@@ -159,7 +162,7 @@ func Run(args []string) error {
 		return fmt.Errorf("Claude Code's interactive mode didn't run: %s", why)
 	}
 	args = interactiveArgs(pargs[len(wslArgs(wsl)):])
-	s := &shim{out: os.Stdout, changed: make(chan struct{}, 1), rowsCh: make(chan struct{}, 1), compacts: make(chan struct{}, 1), exited: make(chan struct{}), readDone: make(chan struct{}), wsl: wsl, listed: mcpListed(args)}
+	s := &shim{out: os.Stdout, changed: make(chan struct{}, 1), rowsCh: make(chan struct{}, 1), compacts: make(chan struct{}, 1), exited: make(chan struct{}), readDone: make(chan struct{}), wsl: wsl, listed: mcpListed(args), server: mcpServer(args)}
 	resume, named := "", ""
 	for i, a := range args {
 		if a == "--resume" && i+1 < len(args) {
@@ -212,7 +215,7 @@ func Run(args []string) error {
 	}
 	defer s.stop()
 	defer s.dropImages()
-	go dropLeft()
+	go dropLeft(s.server)
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, endSignals...)
 	go func() {
@@ -816,12 +819,36 @@ func mcpListed(args []string) string {
 			continue
 		}
 		for _, srv := range c.Servers {
-			if len(srv.Args) == 4 && srv.Args[0] == MCPCommand {
+			if (len(srv.Args) == 4 || len(srv.Args) == 5 && strings.HasPrefix(srv.Args[4], MCPNameArg)) && srv.Args[0] == MCPCommand {
 				return srv.Args[3]
 			}
 		}
 	}
 	return ""
+}
+
+// mcpServer is the name of magpie's tool server (MCPCommand) in the
+// --mcp-config of args: "magpie", unless a brand named it otherwise.
+func mcpServer(args []string) string {
+	for i, a := range args {
+		if a != "--mcp-config" || i+1 >= len(args) {
+			continue
+		}
+		var c struct {
+			Servers map[string]struct {
+				Args []string `json:"args"`
+			} `json:"mcpServers"`
+		}
+		if json.Unmarshal([]byte(args[i+1]), &c) != nil {
+			continue
+		}
+		for name, srv := range c.Servers {
+			if len(srv.Args) > 0 && srv.Args[0] == MCPCommand {
+				return name
+			}
+		}
+	}
+	return "magpie"
 }
 
 func (s *shim) emit(v any) {
@@ -1353,7 +1380,7 @@ func (s *shim) writeImage(source, mediaType, data string) (string, error) {
 		return "", fmt.Errorf("a %s image", mediaType)
 	}
 	if s.images == "" {
-		if s.images, err = os.MkdirTemp("", imagesPrefix+strconv.Itoa(os.Getpid())+"-"); err != nil {
+		if s.images, err = os.MkdirTemp("", imagesPrefixOf(s.server)+strconv.Itoa(os.Getpid())+"-"); err != nil {
 			return "", err
 		}
 	}
@@ -1372,8 +1399,17 @@ func (s *shim) dropImages() {
 }
 
 // imagesPrefix names the folders images are written to, the helper's pid
-// after it.
+// after it: magpie's, and a brand's run's (imagesPrefixOf) since T-301.
 const imagesPrefix = "magpie-claude-images-"
+
+// imagesPrefixOf is imagesPrefix for a run whose tool server is server:
+// an image's path can be in what Claude Code sends.
+func imagesPrefixOf(server string) string {
+	if server == "" || server == "magpie" {
+		return imagesPrefix
+	}
+	return server + "-claude-images-"
+}
 
 // imagesLeft is how long an image or tap folder is left before another
 // helper removes it: one killed, as Windows ends a run, can't remove its
@@ -1382,10 +1418,16 @@ const imagesPrefix = "magpie-claude-images-"
 const imagesLeft = time.Hour
 
 // dropLeft removes the image and tap folders helpers left, made over
-// imagesLeft ago.
-func dropLeft() {
+// imagesLeft ago: magpie's, and those of the servers named.
+func dropLeft(servers ...string) {
 	m, _ := filepath.Glob(filepath.Join(os.TempDir(), imagesPrefix+"*"))
 	t, _ := filepath.Glob(filepath.Join(os.TempDir(), tapPrefix+"*"))
+	for _, srv := range servers {
+		if p := imagesPrefixOf(srv); p != imagesPrefix {
+			more, _ := filepath.Glob(filepath.Join(os.TempDir(), p+"*"))
+			m = append(m, more...)
+		}
+	}
 	for _, d := range append(m, t...) {
 		if fi, err := os.Stat(d); err == nil && fi.IsDir() && time.Since(fi.ModTime()) > imagesLeft {
 			_ = os.RemoveAll(d)
@@ -1822,7 +1864,7 @@ func (s *shim) turnOver() {
 // one, where -p skipped them all.
 func interactiveArgs(pargs []string) []string {
 	var out []string
-	allowed := []string{"mcp__magpie"}
+	allowed := []string{"mcp__" + mcpServer(pargs)}
 	for i := 0; i < len(pargs); i++ {
 		a := pargs[i]
 		switch a {

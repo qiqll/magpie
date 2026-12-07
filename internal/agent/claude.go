@@ -14,6 +14,7 @@ import (
 
 	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/agentenv"
+	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/desktopdir"
 	"github.com/yetone/magpie/internal/edit"
@@ -3571,6 +3572,8 @@ func claudeNarrowed() bool {
 // bridge gave it, in magpie's own work folder (os.TempDir()'s
 // magpie-claude-work, magpie-claude-work-<uid> off Windows), whatever the
 // path to it (/private/var/… on a Mac, C:/… or a WSL mount on Windows).
+// A brand's folder is <brand>-claude-work, and magpie's from before the
+// brand was set is still magpie's own (T-301).
 func inMagpieWork(m map[string]json.RawMessage) bool {
 	var project string
 	if json.Unmarshal(m["project"], &project) != nil {
@@ -3578,7 +3581,12 @@ func inMagpieWork(m map[string]json.RawMessage) bool {
 	}
 	base := strings.TrimRight(project, `/\`)
 	base = base[strings.LastIndexAny(base, `/\`)+1:]
-	return base == "magpie-claude-work" || strings.HasPrefix(base, "magpie-claude-work-")
+	for _, b := range brand.Both() {
+		if base == b+"-claude-work" || strings.HasPrefix(base, b+"-claude-work-") {
+			return true
+		}
+	}
+	return false
 }
 
 // claudePermissionModes are the modes Claude Code's permissions.defaultMode

@@ -63,6 +63,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/yetone/magpie/internal/access"
 	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/bridgesid"
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/claudecode"
@@ -483,7 +484,7 @@ type shownCall struct {
 }
 
 // waitTool collects a tool result that took longer than an agent's patience.
-const waitTool = "magpie_wait"
+func waitTool() string { return brand.Name() + "_wait" }
 
 type mcpToolResult struct {
 	Content []map[string]any `json:"content"`
@@ -520,9 +521,11 @@ func claudeProjectName(path string) string {
 func sweepBridgeProjects(claudeDir, tempDir string) {
 	var prefixes []string
 	for _, d := range []string{tempDir, evalSymlinks(tempDir)} {
-		prefix := claudeProjectName(filepath.Join(d, "magpie-claude-"))
-		if !slices.Contains(prefixes, prefix) {
-			prefixes = append(prefixes, prefix)
+		for _, p := range claudeTempPrefixes() {
+			prefix := claudeProjectName(filepath.Join(d, p))
+			if !slices.Contains(prefixes, prefix) {
+				prefixes = append(prefixes, prefix)
+			}
 		}
 	}
 	root := filepath.Join(claudeDir, "projects")
@@ -549,7 +552,12 @@ func sweepBridgeProjects(claudeDir, tempDir string) {
 func sweepBridgeTemps(tempDir string) {
 	entries, _ := os.ReadDir(tempDir)
 	for _, e := range entries {
-		rest, ok := strings.CutPrefix(e.Name(), "magpie-claude-")
+		ok, rest := false, ""
+		for _, p := range claudeTempPrefixes() {
+			if rest, ok = strings.CutPrefix(e.Name(), p); ok {
+				break
+			}
+		}
 		if !ok || !e.IsDir() || rest == "" || strings.Trim(rest, "0123456789") != "" {
 			continue
 		}
@@ -1079,7 +1087,7 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 			b.sweepRunSessions(claudeConfigDir())
 		}()
 	})
-	tmp, err := os.MkdirTemp("", "magpie-claude-")
+	tmp, err := os.MkdirTemp("", claudeTempPrefix())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1106,7 +1114,7 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 	// the interactive mode's first message waits for the file the tool
 	// server writes once Claude Code has listed its tools (MinhuWang on X)
 	mcpConfig, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{
-		"magpie": map[string]any{"command": exe, "args": []string{claudetui.MCPCommand, callbackPath, toolsPath, filepath.Join(tmp, "listed")}},
+		bridgeServer(): map[string]any{"command": exe, "args": helperArgs(callbackPath, toolsPath, filepath.Join(tmp, "listed"))},
 	}})
 	args := claudeCLIArgs(claudeRunName(model), string(mcpConfig), req.Effort, req.WebSearch)
 	if req.ThinkOff {
@@ -4682,9 +4690,8 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 			own[index] = true
 			return "", false
 		}
-		rest, ok := strings.CutPrefix(name, "mcp__magpie__")
+		rest, ok := strings.CutPrefix(name, bridgePrefix())
 		r.mu.Lock()
-		called := name
 		name = declaredName(r.names, rest)
 		search := r.search != nil && name == r.searchName || r.answerName != "" && name == r.answerName ||
 			r.advice != nil && name == advisorTool
@@ -4701,7 +4708,7 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 		// as mcp__magpie__WebFetch it was no tool either (steven_4422).
 		// Another server's (mcp__linear__…) is the client's name as cut.
 		if ok && !search && name == rest && r.tools != nil && !r.tools[rest] && magpieServerTool(rest) {
-			name = called
+			name = clientHubPrefix + rest
 		}
 		r.mu.Unlock()
 		// magpie answers its own web search, as Claude Code does
@@ -4789,7 +4796,7 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 					return
 				}
 				begin("msg_"+strings.ReplaceAll(newUUID(), "-", ""), r.model, cliUsage{})
-				name, _ = toolStart(0, "mcp__magpie__"+name)
+				name, _ = toolStart(0, bridgePrefix()+name)
 				told[id] = true
 				if written[id] {
 					delete(written, id)
@@ -4925,7 +4932,7 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 			_ = json.Unmarshal(envelope.Message, &whole)
 			var ids []string
 			for _, c := range whole.Content {
-				if c.Type == "tool_use" && strings.HasPrefix(c.Name, "mcp__magpie__") && c.ID != "" {
+				if _, ours := cutBridgePrefix(c.Name); c.Type == "tool_use" && ours && c.ID != "" {
 					ids = append(ids, c.ID)
 				}
 			}
@@ -5874,7 +5881,7 @@ func historyEnd(msgs []Message) int {
 // "Bash is disabled for this session, in subagents as well as here.",
 // which the model takes for a fact and gives up (#958).
 func bridgeName(name string) string {
-	return "mcp__magpie__" + bridgeToolName(name)
+	return bridgePrefix() + bridgeToolName(name)
 }
 
 // bridgeToolName is the name the MCP helper offers a tool of the caller's
@@ -5895,16 +5902,17 @@ func bridgeName(name string) string {
 // name. A client offering both "mcp__magpie__x" and a bare "x" would
 // have the two offered alike, which this doesn't tell apart.
 func bridgeToolName(name string) string {
-	if rest, ok := strings.CutPrefix(name, "mcp__magpie__"); ok && bridgeToolNameOK.MatchString(rest) && !bridgeToolNameHashed.MatchString(rest) {
+	most := bridgeToolMost()
+	if rest, ok := strings.CutPrefix(name, clientHubPrefix); ok && len(rest) <= most && bridgeToolNameOK.MatchString(rest) && !bridgeToolNameHashed.MatchString(rest) {
 		return rest
 	}
-	if bridgeToolNameOK.MatchString(name) && !bridgeToolNameHashed.MatchString(name) {
+	if len(name) <= most && bridgeToolNameOK.MatchString(name) && !bridgeToolNameHashed.MatchString(name) {
 		return name
 	}
 	sum := sha256.Sum256([]byte(name))
 	short := bridgeToolNameBad.ReplaceAllString(name, "_")
-	if len(short) > 38 {
-		short = short[:38]
+	if len(short) > most-13 {
+		short = short[:most-13]
 	}
 	return short + "_" + hex.EncodeToString(sum[:6])
 }
@@ -6785,7 +6793,7 @@ func (b *subscriptionBridge) mcpCall(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid tool call", http.StatusBadRequest)
 		return
 	}
-	if call.Name == waitTool && run.patience > 0 {
+	if call.Name == waitTool() && run.patience > 0 {
 		run.await(w, r, call.Arguments)
 		return
 	}
@@ -6825,7 +6833,11 @@ func (b *subscriptionBridge) mcpCall(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		found, hits, err := search(ctx, a.Query)
 		if err != nil {
-			writeJSON(w, 200, mcpToolResult{Content: []map[string]any{{"type": "text", "text": "search failed: " + sideSaid(err)}}, IsError: true})
+			// the result goes to Anthropic, in the conversation: why it
+			// failed (a path in Settings, magpie's own words, a searcher's
+			// URL) is for the log, and the model is told only that it did
+			log.Printf("claude: a run's web search failed: %s", sideSaid(err))
+			writeJSON(w, 200, mcpToolResult{Content: []map[string]any{{"type": "text", "text": bridgeSearchFailed}}, IsError: true})
 			return
 		}
 		run.emit(Event{Kind: KSearch, Text: a.Query, Hits: hits})
@@ -6919,7 +6931,7 @@ func stillRunning(id, name string) mcpToolResult {
 		what = "The " + name + " call"
 	}
 	return mcpToolResult{Content: []map[string]any{{"type": "text", "text": fmt.Sprintf(
-		"%s is still running in the user's environment. Call %s with {\"call\": %q} to wait for its result. Do not make the call again.", what, waitTool, id)}}}
+		"%s is still running in the user's environment. Call %s with {\"call\": %q} to wait for its result. Do not make the call again.", what, waitTool(), id)}}}
 }
 
 func (r *subscriptionRun) finish() {

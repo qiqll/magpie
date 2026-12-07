@@ -632,6 +632,10 @@ type Settings struct {
 	// takes none more. Set on its own (settings/provider-low-use) from
 	// Settings › Growth policy.
 	ProviderLowUse map[string]int `json:"providerLowUse,omitempty"`
+	// Brand is the word magpie names itself by where a vendor sees it
+	// (internal/brand, T-301), set by hand in settings.json; unset is
+	// "magpie". Read once as magpie starts.
+	Brand string `json:"brand,omitempty"`
 	// RefusalRetries is how many more times a request the vendor's safety
 	// filter refused, with nothing said, is asked of another account or
 	// routing group member (#248), unset for every one left. 0 hands the

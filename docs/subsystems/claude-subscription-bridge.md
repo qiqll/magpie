@@ -138,6 +138,61 @@ handed over as `mcp__linear__…`. A deferred tool the run's model calls
 by the bare client name (`WebFetch`, `mcp__linear__…`) is the run's
 Claude Code's to answer and is not handed over.
 
+### The brand (`internal/brand`, T-301)
+
+Every `magpie` above that Anthropic sees is the brand: `"brand"` in
+`settings.json`, set by hand (`settings.Settings.Brand`; the Settings page
+neither sends nor drops it, `settingsapi.Apply`). Unset, or not a lower-case
+letter followed by lower-case letters or digits (16 at most, `brand.Valid`;
+refused with a log line), it is `magpie`, and every byte is what it was
+before brand (`TestClaudeBridgeUnbrandedAsBefore`). It is read once per
+process (`brand.Name`): a change takes effect at the next start. What
+follows it (`internal/gateway/claude_brand.go`):
+
+- the run's MCP server in `--mcp-config` (`bridgeServer`) and so the
+  prefix on each tool, `mcp__<brand>__` (`bridgePrefix`), in the tool
+  list, the tool-choice line, the history's `[tool call …]` lines and
+  `toolStart`. `bridgeToolName` keeps the whole name in 64 characters
+  (`bridgeToolMost`), so a longer brand hashes shorter names than 51;
+- the helper's `serverInfo` name, told as a last argument
+  `--name=<brand>` (`claudetui.MCPNameArg`, `helperArgs`), and the
+  interactive mode's `--allowedTools mcp__<brand>` and its image folders
+  `<brand>-claude-images-`, which `claudetui` reads from the
+  `--mcp-config` (`mcpServer`);
+- the work folder `<brand>-claude-work[-<uid>]` (`claudeWorkName`) and a
+  run's own temp folder `<brand>-claude-<n>` (`claudeTempPrefix`);
+- the answer schema's place `<brand>:answer.json` (`schemaPlace`), which a
+  call that doesn't fit is told, the wait tool `<brand>_wait` and the
+  search tool's name when the client has a `web_search`
+  (`<brand>_web_search`, `searchTool`).
+
+A tool of the client's magpie router keeps the client's name,
+`mcp__magpie__<server>__<tool>` (`clientHubPrefix`): offered as
+`mcp__<brand>__<server>__<tool>`, a deferred call of it is handed over
+under `mcp__magpie__…`. The router's own name is not the bridge's to
+change. `sendTools` (artifacts) is a local `--allowedTools` rule for the
+user's own Claude Code and keeps magpie's names.
+
+What magpie made under `magpie` before a brand is still its own: the
+sweeps take both prefixes (`claudeTempPrefixes`, `sweepBridgeProjects`,
+`sweepBridgeTemps`, `dropLeft`), `agent.inMagpieWork` filters both work
+folders out of `history.jsonl`, and an interactive run's transcript lines
+with either prefix count as its calls. A live stream's call is the run's
+only under its own server's prefix: under the old one Claude Code serves
+no such tool and answers it itself. A session kept for the next start
+(`claude-shelf.json`) records its brand (`shelfFile.Brand`, empty for
+magpie's): a start under another brand drops the file and tells each
+conversation whole, since a resumed session would show Anthropic the old
+tool names again (`TestClaudeShelfKeptUnderItsBrand`). A conversation in a
+work folder of the old name finds no session there either and is told
+whole once; Anthropic's cache of it is written again.
+
+A run's failed web search tells its model `search failed. Try again, or
+answer without it.` under any brand (`bridgeSearchFailed`); why it failed
+(a Settings path, magpie's own words, a searcher's URL) goes to the log,
+never into the tool result, which reaches Anthropic
+(`TestClaudeBridgeSearchFailureSaysNoWhy`).
+
 Claude Code's `/advisor` (`advisor_20260301`, sent with
 `CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL`, which the Claude Code
 advisor field writes) is a server tool: the run's Claude Code, offered

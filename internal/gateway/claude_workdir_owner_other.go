@@ -6,6 +6,8 @@ import (
 	"os"
 	"strconv"
 	"syscall"
+
+	"github.com/yetone/magpie/internal/brand"
 )
 
 // ownedByMe says the file belongs to the user magpie runs as.
@@ -18,5 +20,5 @@ func ownedByMe(fi os.FileInfo) bool {
 func othersCanWrite(fi os.FileInfo) bool { return fi.Mode().Perm()&0o022 != 0 }
 
 // claudeWorkName is the work folder's name in the temp folder, which on
-// Linux every user shares.
-func claudeWorkName() string { return "magpie-claude-work-" + strconv.Itoa(os.Getuid()) }
+// Linux every user shares; the brand's (T-301).
+func claudeWorkName() string { return brand.Name() + "-claude-work-" + strconv.Itoa(os.Getuid()) }

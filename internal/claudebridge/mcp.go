@@ -112,6 +112,14 @@ func RunMCP(args []string) error {
 	if len(args) == 0 && os.Getenv("MAGPIE_MCP_CALLBACK") != "" {
 		args = []string{os.Getenv("MAGPIE_MCP_CALLBACK"), os.Getenv("MAGPIE_MCP_TOOLS")}
 	}
+	// a brand's run names the server other than magpie, last
+	// (claudetui.MCPNameArg, T-301)
+	server := "magpie"
+	if n := len(args); n > 0 {
+		if name, ok := strings.CutPrefix(args[n-1], "--name="); ok && name != "" {
+			server, args = name, args[:n-1]
+		}
+	}
 	if len(args) != 2 && len(args) != 3 {
 		return errors.New("claude MCP helper expects callback URL and tools file")
 	}
@@ -196,7 +204,7 @@ func RunMCP(args []string) error {
 				result = map[string]any{
 					"protocolVersion": "2025-06-18",
 					"capabilities":    map[string]any{"tools": map[string]any{"listChanged": true}},
-					"serverInfo":      map[string]any{"name": "magpie", "version": "1"},
+					"serverInfo":      map[string]any{"name": server, "version": "1"},
 				}
 			case "tools/list":
 				toolsMu.Lock()
