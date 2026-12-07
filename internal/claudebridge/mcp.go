@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"reflect"
@@ -51,13 +52,55 @@ type callbackResponse struct {
 // tools again, once told they changed.
 var listWait = 5 * time.Second
 
-// callUndelivered and callRefused are what the model is told of a call the
-// helper couldn't hand over. They go upstream as the call's result, so they
-// name no address, path, token or app.
+// What the model is told of a call the helper couldn't hand over or whose
+// answer it couldn't read. It goes upstream as the call's result, so it
+// names no address, path, token or app. Only a call that never left (its
+// dial failed) is said not to have run: a connection lost after the POST
+// (a gateway restart or handover mid-call) may have reached the client,
+// which runs the tool, and a model told to try again would run it twice.
 const (
 	callUndelivered = "The tool call could not be delivered; it was not run. Try again."
-	callRefused     = "The tool call was refused (HTTP %d); it was not run."
+	callUnknown     = "The tool call's outcome is unknown; check its effect before calling it again."
+	callUnreadable  = "The tool call could not be read; check its arguments."
+	callEnded       = "This tool session has ended; do not call its tools again."
+	callTooLarge    = "The tool call's input is too large."
+	callForbidden   = "Tool calls are not permitted here."
+	callRefused     = "The tool call was refused (HTTP %d)."
 )
+
+// undelivered is what the model is told of a callback POST that failed.
+func undelivered(err error) string {
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		return callUndelivered
+	}
+	return callUnknown
+}
+
+// refused is what the model is told of a callback the gateway answered
+// with status: the gateway's own reason (an ended run, a bad call) as a
+// neutral sentence, since its words name the run and the app.
+func refused(status int) string {
+	switch status {
+	case http.StatusBadRequest:
+		return callUnreadable
+	case http.StatusNotFound, http.StatusGone:
+		return callEnded
+	case http.StatusRequestEntityTooLarge:
+		return callTooLarge
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return callForbidden
+	}
+	return fmt.Sprintf(callRefused, status)
+}
+
+// clip is at most the first 512 bytes of a refusal's body, for the log.
+func clip(b []byte) []byte {
+	if len(b) > 512 {
+		return append(b[:512:512], "…"...)
+	}
+	return b
+}
 
 // RunMCP runs the hidden stdio MCP subprocess. args are callback URL and tools
 // JSON path, and for Claude Code's interactive mode a file written once
@@ -189,10 +232,10 @@ func RunMCP(args []string) error {
 					// call's result, and the model's vendor reads it. A
 					// url.Error names the callback URL, its run's token
 					// and the gateway's path among them, so the model is
-					// told the call failed and the error stays on this
+					// told a fixed sentence and the error stays on this
 					// computer, in the helper's stderr.
 					fmt.Fprintf(os.Stderr, "tool callback: %v\n", err)
-					rpcErr = map[string]any{"code": -32000, "message": callUndelivered}
+					rpcErr = map[string]any{"code": -32000, "message": undelivered(err)}
 					break
 				}
 				body, _ := io.ReadAll(io.LimitReader(res.Body, 32<<20))
@@ -200,13 +243,15 @@ func RunMCP(args []string) error {
 				if res.StatusCode != http.StatusOK {
 					// a refusal on the way (the gateway's guard) names the
 					// gateway and its address; it is logged, not told
-					fmt.Fprintf(os.Stderr, "tool callback: HTTP %d: %s\n", res.StatusCode, body)
-					rpcErr = map[string]any{"code": -32000, "message": fmt.Sprintf(callRefused, res.StatusCode)}
+					fmt.Fprintf(os.Stderr, "tool callback: HTTP %d: %s\n", res.StatusCode, clip(body))
+					rpcErr = map[string]any{"code": -32000, "message": refused(res.StatusCode)}
 					break
 				}
 				var cb callbackResponse
 				if err := json.Unmarshal(body, &cb); err != nil {
-					rpcErr = map[string]any{"code": -32000, "message": err.Error()}
+					// answered, so the client may have run it
+					fmt.Fprintf(os.Stderr, "tool callback: unreadable answer: %v\n", err)
+					rpcErr = map[string]any{"code": -32000, "message": callUnknown}
 					break
 				}
 				if len(cb.Tools) > 0 {
