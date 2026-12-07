@@ -207,8 +207,9 @@ the same sentence and logs why (T-302,
 
 ### The bridge's own words (`claude-words.json`, T-303)
 
-The fixed text the bridge adds to what a run is told names no app and no
-vendor, but it is the same in every request. The owner may put it in
+The fixed text the bridge adds to what a run is told names no vendor
+(the image notes name Claude Code, the client), but it is the same in
+every request. The owner may put it in
 words of their own: `claude-words.json` beside the settings, a JSON
 object of a word's name to its text (`claudeWords` in
 `internal/gateway/claude_words.go` lists each name and its text before
@@ -233,8 +234,13 @@ and each refusal is logged (`readWords`): a name that is no word, an empty
 text, a placeholder missing or not the word's own, `magpie` in any case,
 the brand as a word of its own, a vendor's or client's name
 (`wordsNotSaid`), a tag that is not a letter then letters, digits or `_`,
-or a label with a `:` or a new line. A file that can't be read leaves the
-bridge's own words. `TestClaudeWordsEachSaidOnItsWay` sets each word in
+or a label with a `:` or a new line; the three tags must differ, the two
+labels too, and no other word may write a tag out (`apartFaults`). The
+brand counts as a word at a change of case or beside a digit or `_` too
+(`toolsHistory`, `tools_history`), and characters with no width or
+full-width letters hide no name (`plainLetters`). A file that can't be
+read leaves the bridge's own words; while the brand is unknown
+(`brand.Checked`) the owner's words wait and the file is read again. `TestClaudeWordsEachSaidOnItsWay` sets each word in
 turn and finds it in its place; `TestClaudeWordsRefused` holds the
 refusals.
 

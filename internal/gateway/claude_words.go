@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/settings"
@@ -105,6 +106,13 @@ var wordPlaceholders = []string{"{dir}", "{tool}", "{wait}", "{call}"}
 // text would show Anthropic beside each request.
 var wordsNotSaid = []string{"anthropic", "claude", "openai", "chatgpt", "codex", "gpt", "gemini", "google", "deepseek", "kimi", "moonshot", "qwen", "grok", "mistral", "copilot"}
 
+// wordsBrandKnown says the brand is known (brand.Checked), which the
+// owner's words are checked against; a test makes it unknown.
+var wordsBrandKnown = func() bool {
+	_, ok := brand.Checked()
+	return ok
+}
+
 // wordsFile is the owner's words, beside the settings.
 func wordsFile() string { return filepath.Join(settings.Dir(), "claude-words.json") }
 
@@ -114,16 +122,24 @@ var words struct {
 	own  map[int]string // the owner's words, by index; nil for none
 }
 
-// bridgeWord is word w's text: the owner's, else its own.
+// bridgeWord is word w's text: the owner's, else its own. The file is
+// read outside the lock, so a slow disk holds no other word; while the
+// brand is unknown its words are not checked against it, so they wait
+// (the bridge's own are said) and the file is read again next time.
 func bridgeWord(w int) string {
 	words.Lock()
-	if !words.read {
-		words.read = true
-		words.own = readWords(wordsFile())
-	}
-	t, ok := words.own[w]
+	read, own := words.read, words.own
 	words.Unlock()
-	if ok {
+	if !read {
+		var kept bool
+		own, kept = readWords(wordsFile())
+		words.Lock()
+		if !words.read && kept {
+			words.read, words.own = true, own
+		}
+		words.Unlock()
+	}
+	if t, ok := own[w]; ok {
 		return t
 	}
 	return claudeWords[w].text
@@ -138,14 +154,19 @@ func sayBridgeWord(w int, pairs ...string) string {
 
 // readWords is the owner's words in the file at path: none when there is
 // no file, or when it can't be read or holds a word refused (each logged).
-func readWords(path string) map[int]string {
+// kept is false while the brand is unknown (brand.Checked) and the file
+// has words: they are none for now, to be read again.
+func readWords(path string) (own map[int]string, kept bool) {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return nil, true
 	}
 	if err != nil {
 		log.Printf("claude words: %s can't be read (%v); the bridge's own words are used", path, err)
-		return nil
+		return nil, true
+	}
+	if !wordsBrandKnown() {
+		return nil, false
 	}
 	own, faults := parseWords(b)
 	for _, f := range faults {
@@ -153,9 +174,9 @@ func readWords(path string) map[int]string {
 	}
 	if len(faults) > 0 {
 		log.Printf("claude words: %s is not used; the bridge's own words are", path)
-		return nil
+		return nil, true
 	}
-	return own
+	return own, true
 }
 
 // parseWords is the words b gives, and why each one refused is.
@@ -183,7 +204,46 @@ func parseWords(b []byte) (map[int]string, []string) {
 		}
 		own[w] = in[n]
 	}
+	if len(faults) == 0 {
+		faults = apartFaults(own)
+	}
 	return own, faults
+}
+
+// apartFaults is why the words own and the bridge's together can't tell
+// a run's parts apart: two tags or the two labels the same, or a word that
+// writes a tag out, which would open or close a part where none is.
+func apartFaults(own map[int]string) []string {
+	say := func(w int) string {
+		if t, ok := own[w]; ok {
+			return t
+		}
+		return claudeWords[w].text
+	}
+	var faults []string
+	tags := []int{wInstructionsTag, wHistoryTag, wCurrentTurnTag}
+	for i, a := range tags {
+		for _, b := range tags[i+1:] {
+			if strings.EqualFold(say(a), say(b)) {
+				faults = append(faults, fmt.Sprintf("%s and %s are the same tag", claudeWords[a].name, claudeWords[b].name))
+			}
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(say(wHumanLabel)), strings.TrimSpace(say(wAssistantLabel))) {
+		faults = append(faults, "humanLabel and assistantLabel are the same")
+	}
+	for w := range wordCount {
+		t, ok := own[w]
+		if !ok || slices.Contains(tags, w) {
+			continue
+		}
+		for _, tag := range tags {
+			if low := strings.ToLower(t); strings.Contains(low, "<"+strings.ToLower(say(tag))+">") || strings.Contains(low, "</"+strings.ToLower(say(tag))+">") {
+				faults = append(faults, fmt.Sprintf("%s: it writes the tag %s out", claudeWords[w].name, say(tag)))
+			}
+		}
+	}
+	return faults
 }
 
 // wordFault is why t can't be word w's text, or "".
@@ -230,14 +290,17 @@ func tagName(t string) bool {
 
 // notNeutral is a name t says that it must not, or "": magpie's or a
 // vendor's in any word, a brand's as a word of its own (a brand may be a
-// common word, as tools, and "toolset" says none).
+// common word, as tools, and "toolset" says none). Characters with no
+// width are taken out and full-width letters read as ASCII first, so
+// neither hides a name.
 func notNeutral(t string) string {
+	t = plainLetters(t)
 	low := strings.ToLower(t)
 	if strings.Contains(low, brand.Default) {
 		return brand.Default
 	}
 	for _, b := range brand.Both() {
-		if saysWord(low, b) {
+		if saysWord(t, b) {
 			return b
 		}
 	}
@@ -249,22 +312,41 @@ func notNeutral(t string) string {
 	return ""
 }
 
-// saysWord says low has w with no letter, digit or _ on either side.
-func saysWord(low, w string) bool {
-	inWord := func(c byte) bool {
-		return c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_'
-	}
+// saysWord says t has the lower-case w, in any case, as a word of its
+// own: no letter goes on it on either side, unless at a change of case
+// (toolsHistory, myTools). A digit or _ beside it ends it too
+// (tools_history, tools2), as they are in a tag.
+func saysWord(t, w string) bool {
+	low := strings.ToLower(t)
+	letter := func(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+	upper := func(c byte) bool { return c >= 'A' && c <= 'Z' }
 	for i := 0; ; {
 		j := strings.Index(low[i:], w)
 		if j < 0 {
 			return false
 		}
 		at, end := i+j, i+j+len(w)
-		if (at == 0 || !inWord(low[at-1])) && (end == len(low) || !inWord(low[end])) {
+		starts := at == 0 || !letter(t[at-1]) || !upper(t[at-1]) && upper(t[at])
+		ends := end == len(t) || !letter(t[end]) || upper(t[end]) && !upper(t[end-1])
+		if starts && ends {
 			return true
 		}
 		i = at + 1
 	}
+}
+
+// plainLetters is t with its characters of no width (format characters,
+// as a zero-width space) taken out, and its full-width ASCII as ASCII.
+func plainLetters(t string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case unicode.Is(unicode.Cf, r):
+			return -1
+		case r >= 0xFF01 && r <= 0xFF5E:
+			return r - 0xFEE0
+		}
+		return r
+	}, t)
 }
 
 // setWordsForTest makes own (by name) the owner's words until the test
