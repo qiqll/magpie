@@ -145,7 +145,7 @@ Every `magpie` above that Anthropic sees is the brand: `"brand"` in
 neither sends nor drops it, `settingsapi.Apply`). Unset, or not a lower-case
 letter followed by lower-case letters or digits (16 at most, `brand.Valid`;
 refused with a log line), it is `magpie`, and every byte is what it was
-before brand (`TestClaudeBridgeUnbrandedAsBefore`). It is read once per
+before brand (`TestClaudeBridgeNoBrandAsBefore`). It is read once per
 process, the first time `settings.json` reads whole (`brand.Checked`): a
 change takes effect at the next start, and while the file is there but
 unreadable the brand is unknown, `magpie` for now and asked again, never
@@ -199,7 +199,7 @@ answer without it.` under any brand (`bridgeSearchFailed`); why it failed
 (a Settings path, magpie's own words, a searcher's URL) goes to the log,
 never into the tool result, which reaches Anthropic, and the log has it as
 a search's record does, the query and a GET API's URL left out
-(`searchErrSaid`, `TestClaudeBridgeSearchFailureSaysNoWhy`). The other
+(`searchErrSaid`, `TestClaudeBridgeSearchFailureSaysNoWhyUnderAnyBrand`). The other
 routes' search tool (`searchRounds`) still tells the model why, its
 words through `ownWords`.
 

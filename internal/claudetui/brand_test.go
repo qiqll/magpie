@@ -24,7 +24,7 @@ func pargsFor(server string, extra ...string) []string {
 // each call, since mcp__magpie allowed none of mcp__tools__…. Its images
 // go in a folder of the brand's name, and its listed file is read as
 // before, the server's name argument after it.
-func TestInteractiveAllowsTheServerAsNamed(t *testing.T) {
+func TestInteractiveAllowsTheBrandsServer(t *testing.T) {
 	allowed := func(args []string) []string {
 		for i, a := range args {
 			if a == "--allowedTools" && i+1 < len(args) {

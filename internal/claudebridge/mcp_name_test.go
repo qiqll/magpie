@@ -12,7 +12,7 @@ import (
 // The helper answers initialize under the name the run's --mcp-config
 // gives its server: magpie, or a brand's, told last (T-301); the rest of
 // its arguments are read as before.
-func TestHelperNamedByItsServer(t *testing.T) {
+func TestHelperNamedByItsBrand(t *testing.T) {
 	for _, tc := range []struct {
 		extra []string
 		want  string

@@ -134,7 +134,7 @@ func readLines(t *testing.T, path string) []string {
 // With brand unset, what a run shows Anthropic is magpie's, as before
 // brand: the server, its tools' prefix, the tool choice, the working
 // folder and the helper's arguments (T-301).
-func TestClaudeBridgeUnbrandedAsBefore(t *testing.T) {
+func TestClaudeBridgeNoBrandAsBefore(t *testing.T) {
 	withBrand(t, "")
 	dir := fakeClaudeBranded(t)
 	s := New()
@@ -285,7 +285,7 @@ func TestClaudeBridgeSweepsBothBrandsFolders(t *testing.T) {
 // go to Anthropic in the tool result (T-300 review M2). The log says why,
 // with neither the query nor a GET API's URL, as a search's record keeps
 // it (searchErrSaid).
-func TestClaudeBridgeSearchFailureSaysNoWhy(t *testing.T) {
+func TestClaudeBridgeSearchFailureSaysNoWhyUnderAnyBrand(t *testing.T) {
 	logged := logsOf(t)
 	for _, b := range []string{"", "tools"} {
 		withBrand(t, b)
