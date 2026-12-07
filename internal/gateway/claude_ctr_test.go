@@ -1,0 +1,376 @@
+package gateway
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/yetone/magpie/internal/brand"
+	"github.com/yetone/magpie/internal/claudectr"
+	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/testenv"
+)
+
+// fakeCtrShim stands in for the shim (claude-ctr-exec) and the Claude Code
+// it runs in the container: it writes its arguments, environment and
+// folder to dir, then answers as Claude Code's -p does.
+const fakeCtrShim = `#!/bin/sh
+dir=@DIR@
+printf '%s\n' "$@" > "$dir/args"
+env > "$dir/env"
+pwd -P > "$dir/pwd"
+case " $* " in
+*" stream-json "*)
+  while read -r line; do
+    echo '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m","model":"claude-sonnet-5","usage":{"input_tokens":1}}}}'
+    echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"in the box"}}}'
+    echo '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}}'
+    echo '{"type":"stream_event","event":{"type":"message_stop"}}'
+    echo '{"type":"result","subtype":"success","is_error":false,"result":""}'
+  done ;;
+*)
+  cat > /dev/null
+  echo '{"type":"result","subtype":"success","is_error":false,"result":"boxed"}' ;;
+esac
+`
+
+// ctrBox is a saved account's container for a test: ctrFor gives it for
+// every run, and the shim is fakeCtrShim, which writes to dir.
+func ctrBox(t *testing.T) (*ctrTarget, string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("a shell script stands in for the shim")
+	}
+	for _, p := range []string{filepath.Join(claudectr.ToolsDir(), "claude", "2.1.300", "claude"), filepath.Join(claudectr.ToolsDir(), "bin", "1.2.3", brand.Name())} {
+		testenv.Program(t, p, "#!/bin/sh\n")
+	}
+	configDir := filepath.Join(t.TempDir(), claudectr.AccountKey("a@x.io"))
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	work, err := claudeWorkDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	tg, err := claudectr.NewTarget(claudectr.Config{Enabled: true, Accounts: map[string]claudectr.Spec{"a@x.io": {Enabled: &on}}}, configDir, work, "1.2.3")
+	if err != nil || tg == nil {
+		t.Fatalf("%v %v", tg, err)
+	}
+	if err := os.MkdirAll(tg.RunRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tg.Callback = "http://host.docker.internal:4242"
+	dir := t.TempDir()
+	shim := filepath.Join(dir, "shim")
+	testenv.Program(t, shim, strings.ReplaceAll(fakeCtrShim, "@DIR@", dir))
+	wasFor, wasShim := ctrFor, ctrShim
+	ctrFor = func(string) (*ctrTarget, error) { return tg, nil }
+	ctrShim = shim
+	t.Cleanup(func() { ctrFor, ctrShim = wasFor, wasShim })
+	runsEndWithTest(t, dir)
+	return tg, dir
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// A turn on an account in a container runs through the shim: Claude Code
+// and the MCP helper are the container's, the run's folder the account's
+// own run folder, its callback the containers' listener, its session kept
+// under the project of the container's work folder, and a caller's own
+// folder named in its prompt is not where it runs (the container has no
+// such folder).
+func TestCtrTurnRunsInTheAccountsContainer(t *testing.T) {
+	tg, dir := ctrBox(t)
+	s := New()
+	t.Cleanup(s.subscription.abortAll)
+	p := provider.Provider{ID: "claude", Account: &provider.Account{Agent: "claude", User: "u"}}
+	caller := t.TempDir()
+	body := `{"model":"claude-sonnet-5","max_tokens":100,"system":"Primary working directory: ` + caller + `","tools":[{"name":"read","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"hi"}]}`
+	rec := httptest.NewRecorder()
+	var u Usage
+	if code, msg := s.serveClaudeSubscription(rec, httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body)), provider.Anthropic, p, "claude-sonnet-5", []byte(body), &u); code != 200 {
+		t.Fatalf("%d %s", code, msg)
+	}
+	if !strings.Contains(rec.Body.String(), "in the box") {
+		t.Fatalf("answer: %s", rec.Body)
+	}
+	args := strings.Split(readFile(t, filepath.Join(dir, "args")), "\n")
+	if len(args) < 3 || args[0] != claudectr.ExecCommand || args[1] != "--" || args[2] != tg.Claude {
+		t.Fatalf("not the shim running the container's Claude Code: %q", args[:min(3, len(args))])
+	}
+	i := slices.Index(args, "--mcp-config")
+	if i < 0 || !strings.Contains(args[i+1], `"command":"`+tg.Helper+`"`) {
+		t.Fatalf("the MCP helper isn't the container's magpie: %v", args)
+	}
+	if env := readFile(t, filepath.Join(dir, "env")); !strings.Contains(env, claudectr.ShimEnv+"=") || !strings.Contains(env, `"name":"`+tg.Name+`"`) {
+		t.Fatalf("the shim isn't told its container:\n%s", env)
+	}
+	work, _ := claudeWorkDir()
+	if got, want := strings.TrimSpace(readFile(t, filepath.Join(dir, "pwd"))), evalSymlinks(work); got != want {
+		t.Fatalf("the run went to %s, not magpie's folder %s (the caller's %s)", got, want, caller)
+	}
+	callbacks, _ := filepath.Glob(filepath.Join(tg.RunRoot, "*", "callback"))
+	if len(callbacks) != 1 {
+		t.Fatalf("the run's folder isn't in the account's run folder: %v", callbacks)
+	}
+	if cb := readFile(t, callbacks[0]); !strings.HasPrefix(cb, tg.Callback+claudeMCPPath) {
+		t.Fatalf("callback %q", cb)
+	}
+	want := filepath.Join(claudeConfigDir(), "projects", claudeProjectName("/home/dev/work"))
+	found := false
+	s.subscription.mu.Lock()
+	for _, run := range s.subscription.runs {
+		found = found || slices.Contains(run.sessions, want)
+	}
+	for _, run := range s.subscription.idle {
+		found = found || slices.Contains(run.sessions, want)
+	}
+	s.subscription.mu.Unlock()
+	if !found {
+		t.Fatalf("no run keeps its session under %s", want)
+	}
+}
+
+// A test, a warm-up and a /usage read of an account in a container run
+// there too, in the account's run folder.
+func TestCtrOneOffsRunInTheContainer(t *testing.T) {
+	tg, dir := ctrBox(t)
+	if err := askClaude(context.Background(), tg.ConfigDir, "haiku"); err != nil {
+		t.Fatal(err)
+	}
+	args := readFile(t, filepath.Join(dir, "args"))
+	if !strings.HasPrefix(args, claudectr.ExecCommand+"\n--\n"+tg.Claude+"\n") {
+		t.Fatalf("the test didn't run in the container: %q", args)
+	}
+	pwd := strings.TrimSpace(readFile(t, filepath.Join(dir, "pwd")))
+	if root := evalSymlinks(tg.RunRoot); !strings.HasPrefix(pwd, root+string(filepath.Separator)) {
+		t.Fatalf("the test worked in %s, not under %s", pwd, root)
+	}
+	_ = os.Remove(filepath.Join(dir, "args"))
+	got, err := claudeUsage(context.Background(), tg.ConfigDir)
+	if err != nil || !strings.HasPrefix(got, "boxed") {
+		t.Fatalf("%q %v", got, err)
+	}
+	if args := readFile(t, filepath.Join(dir, "args")); !strings.HasPrefix(args, claudectr.ExecCommand+"\n") {
+		t.Fatalf("/usage didn't run in the container: %q", args)
+	}
+}
+
+// A container that can't be made or doesn't answer is the run's error:
+// nothing runs on this machine's Claude Code instead.
+func TestCtrFailureNeverFallsBackToThisMachine(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a shell script stands in for Claude Code")
+	}
+	dir := t.TempDir()
+	testenv.Program(t, filepath.Join(dir, "claude"), "#!/bin/sh\ntouch "+dir+"/ran\necho '{\"type\":\"result\",\"is_error\":false,\"result\":\"here\"}'\n")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	was := ctrFor
+	ctrFor = func(string) (*ctrTarget, error) { return nil, errors.New("the container is down") }
+	t.Cleanup(func() { ctrFor = was })
+	if err := askClaude(context.Background(), "/acct", "haiku"); err == nil || !strings.Contains(err.Error(), "container is down") {
+		t.Fatalf("test: %v", err)
+	}
+	if _, err := claudeUsage(context.Background(), "/acct"); err == nil || !strings.Contains(err.Error(), "container is down") {
+		t.Fatalf("usage: %v", err)
+	}
+	s := New()
+	t.Cleanup(s.subscription.abortAll)
+	p := provider.Provider{ID: "claude", Account: &provider.Account{Agent: "claude", User: "u"}}
+	body := `{"model":"claude-sonnet-5","max_tokens":100,"messages":[{"role":"user","content":"hi"}]}`
+	var u Usage
+	if code, msg := s.serveClaudeSubscription(httptest.NewRecorder(), httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body)), provider.Anthropic, p, "claude-sonnet-5", []byte(body), &u); code == 200 || !strings.Contains(msg, "container is down") {
+		t.Fatalf("turn: %d %s", code, msg)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ran")); err == nil {
+		t.Fatal("this machine's Claude Code ran")
+	}
+}
+
+// Claude Code in a container keys a trusted folder, and names a session's
+// project, by the container's work folder; a one-off's session is removed
+// from there.
+func TestCtrTrustAndSessionsByTheContainersFolder(t *testing.T) {
+	tg, _ := ctrBox(t)
+	binary := claudeCLI{path: tg.Claude, ctr: tg}
+	if got := claudeTrustKeys(binary, tg.HostWork); !slices.Equal(got, []string{"/home/dev/work"}) {
+		t.Fatalf("trust keys %v", got)
+	}
+	project := filepath.Join(tg.ConfigDir, "projects", claudeProjectName("/home/dev/work"))
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sid := "5f0c3a52-0000-4000-8000-000000000001"
+	session := filepath.Join(project, sid+".jsonl")
+	if err := os.WriteFile(session, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropOneOff(binary, tg.ConfigDir, tg.HostWork, sid)
+	if _, err := os.Stat(session); err == nil {
+		t.Fatal("the one-off's session was left in the container's project")
+	}
+	if got := binary.file(filepath.Join(tg.RunRoot, "r", "append.md")); got != "/var/tmp/run/r/append.md" {
+		t.Fatalf("file %s", got)
+	}
+}
+
+// The interactive mode's helper is the container's magpie, running the
+// container's Claude Code; as root only with uid 0.
+func TestCtrTUICommand(t *testing.T) {
+	tg, _ := ctrBox(t)
+	binary := claudeCLI{path: tg.Claude, ctr: tg}
+	cmd, err := binary.tuiCommand(context.Background(), "-p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{claudectr.ExecCommand, "--", tg.Helper, "claude-tui-helper", tg.Claude, "-p"}; !slices.Equal(cmd.Args[1:], want) {
+		t.Fatalf("%q", cmd.Args)
+	}
+	if binary.root() {
+		t.Fatal("uid 1000 is root")
+	}
+	if exe, _ := binary.exe(); exe != tg.Helper {
+		t.Fatalf("exe %s", exe)
+	}
+}
+
+// A proxy on this computer's loopback is reached from the container as
+// host.docker.internal, which never goes through it.
+func TestCtrProxyAddressRewritten(t *testing.T) {
+	tg, _ := ctrBox(t)
+	binary := claudeCLI{path: tg.Claude, ctr: tg}
+	env, err := binary.proxied(context.Background(), []string{"HTTPS_PROXY=http://127.0.0.1:7890", "http_proxy=http://localhost:7891", "PATH=/bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"HTTPS_PROXY=http://host.docker.internal:7890", "http_proxy=http://host.docker.internal:7891"} {
+		if !slices.Contains(env, want) {
+			t.Errorf("no %s in %v", want, env)
+		}
+	}
+	if !slices.ContainsFunc(env, func(e string) bool {
+		k, v, _ := strings.Cut(e, "=")
+		return strings.EqualFold(k, "NO_PROXY") && strings.Contains(v, "host.docker.internal")
+	}) {
+		t.Errorf("host.docker.internal goes through the proxy: %v", env)
+	}
+	if got := ctrHostAddr("http://user:pw@10.0.0.2:3128"); got != "http://user:pw@10.0.0.2:3128" {
+		t.Errorf("a proxy elsewhere became %s", got)
+	}
+}
+
+// A run's MCP helper calls back on the containers' listener, which serves
+// that path alone and only a run's token; this machine's runs call the
+// gateway.
+func TestCtrCallbackListener(t *testing.T) {
+	if got := (claudeCLI{path: "claude"}).callbackBase(); got != callbackBaseURL() {
+		t.Fatalf("this machine's run calls back on %s", got)
+	}
+	if _, err := ctrCallback("0.0.0.0:0", ""); err == nil {
+		t.Fatal("a listener on every address")
+	}
+	base, err := ctrCallback("127.0.0.1:0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := ctrCallback("127.0.0.1:0", ""); again != base {
+		t.Fatalf("a second listener: %s, %s", base, again)
+	}
+	if !regexp.MustCompile(`^http://host\.docker\.internal:\d+$`).MatchString(base) {
+		t.Fatalf("base %s", base)
+	}
+	port := strings.TrimPrefix(base, "http://host.docker.internal:")
+	local := "http://127.0.0.1:" + port
+	b := newSubscriptionBridge()
+	token := randomToken()
+	b.mu.Lock()
+	b.runs[token] = &subscriptionRun{bridge: b, token: token, pending: map[string]chan mcpToolResult{}}
+	b.mu.Unlock()
+	t.Cleanup(func() { b.mu.Lock(); delete(b.runs, token); b.mu.Unlock() })
+	post := func(path string) int {
+		t.Helper()
+		res, err := http.Post(local+path, "application/json", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	if code := post(claudeMCPPath + token); code != http.StatusBadRequest {
+		t.Fatalf("a run's call: %d, want the bridge's 400 for an empty call", code)
+	}
+	if code := post(claudeMCPPath + "nope"); code != http.StatusNotFound {
+		t.Fatalf("an unknown token: %d", code)
+	}
+	if code := post("/v1/messages"); code != http.StatusNotFound {
+		t.Fatalf("the gateway's route: %d", code)
+	}
+}
+
+// Every hook in the bridge's files is there, each marked, so a merge from
+// upstream that drops one fails here rather than running an account's
+// Claude Code on this machine.
+func TestCtrHooksPresent(t *testing.T) {
+	const mark = "// flyingfish: claudectr"
+	want := map[string][]string{
+		"claude_subscription.go": {
+			"ctr  *ctrTarget " + mark, "binary, err := claudeBinaryIn(configDir) " + mark,
+			"os.MkdirTemp(binary.tempRoot(), claudeTempPrefix()) " + mark, "binary.callbackBase()+claudeMCPPath+token",
+			"claudeSessions(configDir, binary.inCtr(work)) " + mark, "replaySession(sessions, binary.inCtr(work), model, req)",
+		},
+		"claude_warmup.go": {
+			"claudeBinaryIn(configDir) " + mark, "os.MkdirTemp(binary.tempRoot(), claudeTempPrefix()) " + mark,
+			"if binary.wsl != nil || binary.ctr != nil { " + mark, "claudeSessions(configDir, binary.inCtr(work)), sid) " + mark,
+		},
+		"claude_compact.go":  {"claudeBinaryIn(configDir) " + mark, "claudeSessions(configDir, binary.inCtr(work)) " + mark},
+		"../cli/main.go":     {"claudectr.Main(os.Args[1:]); ok { " + mark, `case "claude-ctr": ` + mark},
+		"../cli/help_cli.go": {`case "claude-ctr": ` + mark},
+	}
+	count := map[string]int{"claude_subscription.go": 14, "claude_warmup.go": 6, "claude_compact.go": 2, "../cli/main.go": 5, "../cli/help_cli.go": 2}
+	for file, lines := range want {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := string(b)
+		for _, l := range lines {
+			if !strings.Contains(src, l) {
+				t.Errorf("%s: no %q", file, l)
+			}
+		}
+		n := 0
+		sc := bufio.NewScanner(strings.NewReader(src))
+		for sc.Scan() {
+			if strings.Contains(sc.Text(), mark) {
+				n++
+			}
+		}
+		if n != count[file] {
+			t.Errorf("%s: %d lines marked, want %d", file, n, count[file])
+		}
+	}
+	src := readFile(t, "claude_subscription.go")
+	for _, fn := range []string{"command", "root", "proxied", "file", "exe", "tuiCommand"} {
+		re := regexp.MustCompile(`func \(c claudeCLI\) ` + fn + `\([^\n]*\n\tif c\.ctr != nil \{ ` + regexp.QuoteMeta(mark))
+		if !re.MatchString(src) {
+			t.Errorf("claudeCLI.%s doesn't start with its container's branch", fn)
+		}
+	}
+}

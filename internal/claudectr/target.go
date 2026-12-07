@@ -69,10 +69,12 @@ type Target struct {
 	// Callback is the base URL a run's MCP helper calls back on, set
 	// once the listener is up
 	Callback string
-	maps     []Map
-	Every    int // lease touch, ms
-	TTL      int // lease time to live, ms
-	Pids     string
+	maps     []Map // mountList and the work folder, each host path's real path too
+	// mountList are the mounts as given
+	mountList []Map
+	Every     int // lease touch, ms
+	TTL       int // lease time to live, ms
+	Pids      string
 }
 
 // Prefix starts every container's name: the brand's, then -claude-.
@@ -132,11 +134,12 @@ func NewTarget(c Config, configDir, hostWork, version string) (*Target, error) {
 	}
 	t.Claude = ctrTools() + "/claude/" + claude + "/claude"
 	t.Helper = ctrTools() + "/bin/" + version + "/" + brand.Name()
-	t.maps = mapsOf([]Map{
+	t.mountList = []Map{
 		{Host: t.ConfigDir, Ctr: spec.ctrConfig(), Mount: true},
 		{Host: t.RunRoot, Ctr: ctrRunRoot, Mount: true},
 		{Host: t.Tools, Ctr: ctrTools(), Mount: true},
-	})
+	}
+	t.maps = mapsOf(t.mountList)
 	if hostWork != "" {
 		t.maps = append(t.maps, mapsOf([]Map{{Host: filepath.Clean(hostWork), Ctr: spec.WorkDir}})...)
 	}
@@ -239,13 +242,9 @@ func (t *Target) Hash() string {
 	return hex.EncodeToString(sum[:])[:12]
 }
 
+// mounts are the container's mounts, by the paths magpie gave them.
 func (t *Target) mounts() []Map {
-	var out []Map
-	for _, m := range t.maps {
-		if m.Mount && !slices.ContainsFunc(out, func(o Map) bool { return o.Ctr == m.Ctr }) {
-			out = append(out, Map{Host: m.Host, Ctr: m.Ctr, Mount: true})
-		}
-	}
+	out := slices.Clone(t.mountList)
 	slices.SortFunc(out, func(a, b Map) int { return strings.Compare(a.Ctr, b.Ctr) })
 	return out
 }

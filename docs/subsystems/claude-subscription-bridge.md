@@ -2701,3 +2701,6 @@ isn't found) replays the conversation once as one message, with a cache
 miss. The remote Claude Code adds its own system prompt (about 1K tokens,
 cached) beside the caller's, which the Short Claude system prompt setting
 (`claudeLeanPrompt`) removes (Tossipe on X).
+
+A saved account turned on in `claude-containers.json` runs all of this in a
+container of its own: see [Claude accounts in containers](claude-containers.md).

@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/proc"
 )
 
 var runIDRe = lazyre.New(`^[0-9a-f]{1,32}$`)
@@ -55,7 +55,7 @@ func wrapper(args []string) int {
 		return 125
 	}
 	time.Sleep(time.Duration(*delay) * time.Millisecond)
-	c := exec.Command(rest[0], rest[1:]...)
+	c := proc.Command(rest[0], rest[1:]...)
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if *cwd != "" {
@@ -175,7 +175,7 @@ func checkHealth(args []string) int {
 	if i+1 >= len(args) {
 		return 0
 	}
-	c := exec.Command(args[i+1], args[i+2:]...)
+	c := proc.Command(args[i+1], args[i+2:]...)
 	c.Stdout, c.Stderr = os.Stdout, os.Stderr
 	return exitOf(c.Run())
 }

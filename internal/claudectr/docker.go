@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yetone/magpie/internal/proc"
 )
 
 // HostOK is whether this machine runs accounts' containers: a Linux host
@@ -36,7 +38,7 @@ func (d Docker) command(ctx context.Context, args ...string) *exec.Cmd {
 	if d.Host != "" {
 		pre = append(pre, "-H", d.Host)
 	}
-	return exec.CommandContext(ctx, name, append(pre, args...)...)
+	return proc.CommandContext(ctx, name, append(pre, args...)...)
 }
 
 // out runs the CLI, its output trimmed; its error says what it printed.

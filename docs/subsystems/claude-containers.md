@@ -1,0 +1,178 @@
+# Claude accounts in containers (claudectr)
+
+A saved Claude account can run its Claude Code in a container of its own
+instead of on this machine: one long-running container per account, on a
+Linux host with rootless docker. Its turns (`-p` and the interactive mode),
+its warm-ups and model tests, and its `/usage` reads all run there. Sign-in
+stays on the host; the account's config folder is mounted into the
+container, and Claude Code inside keeps the sign-in fresh as it does on the
+host. The user's own account (Claude Code's own `~/.claude`) never runs in a
+container.
+
+Phase 1 of the design is what this page describes. Phase 2 (reconciling
+containers with accounts, per-container room and memory, sign-in inside the
+container, the SOCKS bridge on the containers' network) is not done yet.
+
+## Source of truth
+
+- `claude-containers.json`, beside `settings.json` (`claudectr.Path`), never
+  `settings.json` itself. `enabled` turns the feature on; an account runs in
+  a container only when its own entry under `accounts` (by email) has
+  `"enabled": true` too. `defaults` and each account's entry set `cpus`,
+  `memoryMiB`, `pidsLimit`, `user`, `uid`, `gid`, `home`, `workDir`,
+  `hostname` and `env` (TZ, LANG, SHELL…), field by field
+  (`Spec.over`). Unset, the box is a plain developer's: user `dev`, uid
+  1000, `/home/dev`, `/home/dev/work`, hostname `devbox`, 1 CPU, 1 GiB,
+  512 pids, `SHELL=/bin/bash`, `LANG=en_US.UTF-8`, TZ the host's.
+  `image`, `network`, `docker` (`cli`, `context`, `host`) and `callback`
+  (`auto` or `host:port`) apply to all.
+- A file that can't be read or parsed is an error for every saved
+  account's run, never "off" (`claudectr.Load`).
+- `magpie claude-ctr status|enable <email>|disable [<email>]|recreate
+  <email>|image build|tools update [--magpie <file>]` edits and reads it
+  (`internal/cli/claude_ctr_cli.go`).
+
+## Runtime path
+
+`claudeBinaryIn(configDir)` (`internal/gateway/claude_ctr.go`) is where a
+run in a saved account's folder picks its Claude Code. With a container,
+`ctrFor` builds the account's `claudectr.Target`, has it running and
+answering (`Target.Ensure`) and its callback listener up, and the run's
+`claudeCLI` carries it (`ctr`). Every `claudeCLI` method starts with that
+branch. An error there is the run's: **a run never goes to this machine's
+Claude Code instead** (the owner's call, 2026-12-07).
+
+`Ensure` (`internal/claudectr/docker.go`), one at a time per container:
+
+1. refuses anything but a Linux host (`HostOK`, see Security);
+2. makes the network when missing and reads its gateway address;
+3. inspects the container: none → `docker run` (`createArgs`); stopped →
+   started, or made again when its `magpie.spec` label differs; running
+   with another spec → kept, logged, until `magpie claude-ctr recreate`;
+4. runs `claude-ctr-run --health <config> <run root> -- <claude>
+   --version` inside: the folders must be writable by the container's
+   user, and Claude Code must start. A pass is kept 60s.
+
+The container is made with no token and nothing of the account's: `--init`,
+`--pull never`, `--user uid:gid`, `--cap-drop ALL`, `no-new-privileges`,
+`--read-only`, tmpfs `/tmp`, `/run/runs` and the home folder (owned by the
+user), CPU, memory and pid limits, `sleep infinity`.
+
+### A run: the shim and the wrapper
+
+`claudeCLI.command` / `tuiCommand` run `magpie claude-ctr-exec -- <cmd>
+<args>` on the host. That shim (`internal/claudectr/shim_unix.go`) is the
+run's `proc.Tree` root, and starts `docker exec -i --user U -e NAME…
+<container> <magpie> claude-ctr-run --id … --lease … --cwd … -- <cmd>
+<args>`. The wrapper (`wrapper_unix.go`) starts the command in a session
+of its own and writes its pid in `/run/runs`.
+
+- docker exec passes no signal, and a killed docker CLI leaves the run
+  going inside (T-304 spike). A SIGTERM to the shim, which is all
+  `proc.Tree` sends the root, is passed in by a second `docker exec …
+  claude-ctr-run --signal TERM`, tried again every 200ms until it lands
+  (it can come before the wrapper wrote its pid). The docker CLI stays in
+  the shim's group, so the tree's SIGKILL takes it too.
+- The shim touches a lease file every 2s. The wrapper judges it by its own
+  clock (how long the mtime has gone unchanged; the mtime is the host's)
+  and ends the session with SIGTERM after 15s, SIGKILL 3s on. A failed
+  read is unknown; only two misses running count as gone.
+- When the command exits, the wrapper SIGKILLs what it left in its session.
+
+The interactive mode's helper runs in the container too
+(`<magpie> claude-tui-helper <claude> …`), with its own pty.
+
+### Environment and paths
+
+Only an allow-list goes in (`claudectr.allowed`): `CLAUDE_*`, `DISABLE_*`,
+`MAGPIE_CLAUDE_*`, `ANTHROPIC_BETAS`, `DO_NOT_TRACK`,
+`ENABLE_CLAUDEAI_MCP_SERVERS`, `IS_SANDBOX` and the proxy variables. Each is
+passed as `-e NAME`, its value in the docker CLI's own environment: no
+value, the setup-token included, is ever on a command line (docker events
+show an exec's whole argv). HOME, USER, PATH, LANG, TZ and SHELL are the
+container's own; nothing else of the host's (TERM_PROGRAM, TMPDIR, SSH_*)
+goes in.
+
+| Host | Container | |
+| --- | --- | --- |
+| the account's config folder | `<home>/.claude` | mounted rw |
+| `<cache>/claude-ctr-runs/<account>` | `/var/tmp/run` | mounted rw; each run's folder (`tempRoot`) |
+| `<cache>/claude-ctr-tools` | `/opt/<brand>` | mounted ro: `claude/<ver>/claude`, `bin/<magpie ver>/<brand>` |
+| magpie's work folder (`claudeWorkDir`) | `workDir` | the container's own, not mounted |
+
+None of the container's paths names the host or magpie: Claude Code sends
+its config folder's path upstream in auto permission mode (spike 5f). The
+shim rewrites every host path in a value or an argument (`CLAUDE_CONFIG_DIR`,
+`--mcp-config`'s JSON, `--append-system-prompt-file`, the guard file) and
+the run's folder. A caller's own folder is never used (`callerWork` is
+""): the run works in `workDir`, told the caller's. Claude Code names a
+session's project and keys a trusted folder by `workDir`, so
+`claudeSessions`, `replaySession`'s cwd, `claudeTrustKeys` and `dropOneOff`
+go through `claudeCLI.inCtr`.
+
+### MCP callback and proxy
+
+A run's MCP helper calls back on a listener of the containers' own
+(`ctrCallback`), which serves `POST /_magpie/claude-mcp/{token}` alone and
+only for a live run's token: no other route of the gateway is behind it.
+On Linux it binds the containers' network gateway address, and the
+container's `host.docker.internal` is that address (`--add-host`); a
+`callback` of `host:port` binds there instead. An unspecified address
+(`0.0.0.0`) is refused.
+
+A proxy on the host's loopback is named `host.docker.internal` in the
+container, and `NO_PROXY` gets `host.docker.internal`. A SOCKS proxy is
+refused on Linux: its HTTP bridge listens on loopback, which the
+containers don't reach (Phase 2).
+
+## Tools and image
+
+`magpie claude-ctr tools update` downloads the newest Claude Code for
+Linux (`claudecode.LatestFor`, `InstallTo`; checked against Anthropic's
+manifest) and copies this magpie, or `--magpie <Linux build>` on another
+system, by its version; two versions of each are kept. A run uses the
+newest Claude Code and the magpie of the host's own version.
+
+`magpie claude-ctr image build` builds `<brand>-claude-base:<Dockerfile
+hash>` from `internal/claudectr/Dockerfile` (Debian trixie-slim pinned by
+digest; bash, ca-certificates, git, locales, tzdata; the default user).
+
+## Security
+
+- The docker socket is the host's root, unless rootless (the owner's
+  platform). The containers' settings come from the user's own file.
+- Docker Desktop is refused (`HostOK`): it hands a container's connection
+  to `host.docker.internal` to the host as from 127.0.0.1, so a container
+  reaches the gateway without a key (spike 3). A Mac needs an internal
+  network and a sidecar first (T-312).
+- Each container mounts only its own account's folder and run folder.
+- Labels (`magpie.claude.account`, `magpie.spec`) stay on the host.
+
+## Known limits (Phase 1)
+
+- Rootless docker maps the container's uid 0 to the host user and other
+  uids to subordinate ids, which can't write the account's folder (0700).
+  The health check says so; set `"uid": 0` there (Claude Code then runs as
+  root with `IS_SANDBOX=1`), or grant the subordinate uid by ACL. Checked
+  on a real host in H-012.
+- A proxy listening on the host's 127.0.0.1 only is not reachable from a
+  Linux container; give one that listens on the gateway address.
+- A `DOCKER_HOST` over TCP sends the docker CLI through the run's proxy
+  variables, which it also carries.
+- Not done yet: removing containers of removed accounts, rebuilding on a
+  spec change when idle, per-container room and memory, `claude-runs`
+  pids, sign-in in the container (all Phase 2).
+
+## Verification
+
+```
+go test ./internal/claudectr ./internal/gateway -run 'Ctr|Shim|Wrapper|Ensure|Config|Create|Rewrite|Health'
+GOCACHE=$(go env GOCACHE) DOCKER_HOST=$(docker context inspect -f '{{.Endpoints.docker.Host}}') \
+  go test -tags ctrreal -run CtrReal ./internal/claudectr
+```
+
+The unit tests use a fake docker on PATH that runs the wrapper on this
+machine, with only the `-e` names' values; `TestCtrHooksPresent` fails when
+a hook line in the bridge's files is gone. The `ctrreal` tests make a real
+container (debian:trixie-slim, a stand-in Claude Code) and check the
+environment, the work folder, the uid, a SIGTERM's end and a lease's.

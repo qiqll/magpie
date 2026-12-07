@@ -1,0 +1,174 @@
+//go:build ctrreal && unix
+
+package claudectr
+
+// The ctrreal tests run a real container, on this machine's docker, with
+// a stand-in for Claude Code:
+//
+//	GOCACHE=$(go env GOCACHE) DOCKER_HOST=$(docker context inspect -f '{{.Endpoints.docker.Host}}') \
+//	  go test -tags ctrreal -run CtrReal ./internal/claudectr
+//
+// The test's HOME is its own, so the docker CLI finds no context: give it
+// DOCKER_HOST. They need the debian:trixie-slim image already pulled
+// (nothing is pulled); GOCACHE builds the container's magpie quickly. Docker Desktop is let through for them
+// (HostOK): they reach nothing on the host but their own files.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/yetone/magpie/internal/brand"
+	"github.com/yetone/magpie/internal/testenv"
+)
+
+// realClaude stands in for Claude Code in the container: --version, a
+// "hang" that writes got-term on SIGTERM, else its input echoed; each
+// run writes its environment, folder and uid to $CLAUDE_FC_OUT.
+const realClaude = `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "2.1.999 (Claude Code)"; exit 0; fi
+out=$CLAUDE_FC_OUT
+env > "$out/env"
+pwd > "$out/pwd"
+id -u > "$out/uid"
+trap 'echo term > "$out/got-term"; exit 143' TERM
+echo started > "$out/started"
+if [ "$1" = "hang" ]; then while :; do sleep 0.05; done; fi
+cat
+`
+
+func realTarget(t *testing.T) *Target {
+	t.Helper()
+	if out, err := exec.Command("docker", "run", "--rm", "--pull", "never", "debian:trixie-slim", "true").CombinedOutput(); err != nil {
+		t.Skipf("no docker, or no debian:trixie-slim image (the test's HOME is its own: pass DOCKER_HOST): %v %.300s", err, out)
+	}
+	was := HostOK
+	HostOK = true
+	t.Cleanup(func() { HostOK = was })
+	helper := filepath.Join(ToolsDir(), "bin", "1.2.3", brand.Name())
+	build := exec.Command("go", "build", "-o", helper, "./testdata/ctrhelper")
+	build.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("building the container's magpie: %v\n%s", err, out)
+	}
+	testenv.Program(t, filepath.Join(ToolsDir(), "claude", "2.1.999", "claude"), realClaude)
+	email := fmt.Sprintf("ctrreal-%d@example.com", time.Now().UnixNano())
+	c := Config{Enabled: true, Image: "debian:trixie-slim", Network: fmt.Sprintf("magpie-ctrreal-%d", time.Now().UnixNano()),
+		Accounts: map[string]Spec{email: {Enabled: on()}}}
+	configDir := filepath.Join(os.Getenv("HOME"), "claude-accounts", AccountKey(email))
+	work := filepath.Join(os.Getenv("HOME"), "magpie-claude-work")
+	for _, d := range []string{configDir, work} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tg, err := NewTarget(c, configDir, work, "1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tg.TTL = 3000
+	t.Cleanup(func() {
+		_ = exec.Command("docker", "rm", "-f", tg.Name).Run()
+		_ = exec.Command("docker", "network", "rm", tg.Network).Run()
+		Forget(tg.Name)
+	})
+	if err := tg.Ensure(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return tg
+}
+
+func realShim(t *testing.T, tg *Target, out string, args ...string) *exec.Cmd {
+	t.Helper()
+	self, _ := os.Executable()
+	spec, _ := json.Marshal(tg.ShimSpec())
+	cmd := exec.Command(self, append([]string{ExecCommand, "--", tg.Claude}, args...)...)
+	cmd.Env = append(os.Environ(), ShimEnv+"="+string(spec), "CLAUDE_FC_OUT="+out,
+		"CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-CTRREAL", "CLAUDE_CONFIG_DIR="+tg.ConfigDir, "TERM_PROGRAM=iTerm.app")
+	cmd.Dir = tg.HostWork
+	return cmd
+}
+
+func outDir(t *testing.T, tg *Target) string {
+	t.Helper()
+	out, err := os.MkdirTemp(tg.RunRoot, "out-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(out, 0o777)
+	return out
+}
+
+func TestCtrRealRun(t *testing.T) {
+	tg := realTarget(t)
+	out := outDir(t, tg)
+	cmd := realShim(t, tg, out)
+	cmd.Stdin = strings.NewReader("hello\n")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil || stdout.String() != "hello\n" {
+		t.Fatalf("%v %q %s", err, stdout.String(), stderr.String())
+	}
+	env := read(t, filepath.Join(out, "env"))
+	for _, want := range []string{"CLAUDE_CONFIG_DIR=/home/dev/.claude\n", "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-CTRREAL\n", "HOME=/home/dev\n", "SHELL=/bin/bash\n"} {
+		if !strings.Contains(env, want) {
+			t.Errorf("no %q in\n%s", want, env)
+		}
+	}
+	if strings.Contains(env, "TERM_PROGRAM") || strings.Contains(env, os.Getenv("HOME")) {
+		t.Errorf("this machine's environment went in:\n%s", env)
+	}
+	if pwd := strings.TrimSpace(read(t, filepath.Join(out, "pwd"))); pwd != "/home/dev/work" {
+		t.Errorf("pwd %s", pwd)
+	}
+	if uid := strings.TrimSpace(read(t, filepath.Join(out, "uid"))); uid != "1000" {
+		t.Errorf("uid %s", uid)
+	}
+}
+
+func TestCtrRealTermEndsTheRun(t *testing.T) {
+	tg := realTarget(t)
+	out := outDir(t, tg)
+	cmd := realShim(t, tg, out, "hang")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitFile(t, filepath.Join(out, "started"))
+	start := time.Now()
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	waitFile(t, filepath.Join(out, "got-term"))
+	if code := exitCode(t, cmd); code != 143 {
+		t.Fatalf("exit %d", code)
+	}
+	t.Logf("ended %s after the SIGTERM", time.Since(start).Round(time.Millisecond))
+	if left, _ := exec.Command("docker", "exec", tg.Name, "ls", "-A", tg.Pids).Output(); len(bytes.TrimSpace(left)) > 0 {
+		t.Fatalf("pid files left: %s", left)
+	}
+}
+
+func TestCtrRealLeaseEndsAnOrphanedRun(t *testing.T) {
+	tg := realTarget(t)
+	out := outDir(t, tg)
+	cmd := realShim(t, tg, out, "hang")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitFile(t, filepath.Join(out, "started"))
+	// magpie gone without a word: the shim killed, its docker CLI left
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
+	start := time.Now()
+	waitFile(t, filepath.Join(out, "got-term"))
+	t.Logf("the lease ended the run %s after magpie went", time.Since(start).Round(time.Millisecond))
+}
