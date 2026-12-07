@@ -337,8 +337,11 @@ func TestClaudeShelfKeptUnderItsBrand(t *testing.T) {
 			rules := "rules A\\n - Primary working directory: " + t.TempDir()
 			h.ask(rules, "a1")
 			var sid string
-			for pid := range h.runs() {
-				sid = "s" + pid
+			for pid, log := range h.runs() {
+				// the run, not a look at which Claude Code is newest
+				if !strings.HasPrefix(log, "args --version") {
+					sid = "s" + pid
+				}
 			}
 			h.s.subscription.abortAll() // magpie stops
 			undo()
