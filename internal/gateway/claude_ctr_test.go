@@ -286,11 +286,38 @@ func TestCtrCallbackListener(t *testing.T) {
 	if _, err := ctrCallback("0.0.0.0:0", ""); err == nil {
 		t.Fatal("a listener on every address")
 	}
-	base, err := ctrCallback("127.0.0.1:0", "")
+	t.Cleanup(func() {
+		ctrListeners.Lock()
+		for k, srv := range ctrListeners.srv {
+			_ = srv.Close()
+			delete(ctrListeners.srv, k)
+			delete(ctrListeners.m, k)
+		}
+		ctrListeners.Unlock()
+	})
+	if runtime.GOOS == "linux" {
+		if _, err := ctrCallback("auto", "172.31.255.1"); err == nil || !strings.Contains(err.Error(), "no address of this computer's") {
+			t.Fatalf("a gateway that isn't this computer's: %v", err)
+		}
+	}
+	explicit, err := ctrCallback("127.0.0.2:0", "")
+	if err == nil && !strings.HasPrefix(explicit, "http://127.0.0.2:") {
+		t.Fatalf("a callback the file names is reached at %s", explicit)
+	}
+	base, err := ctrCallback("auto", "")
+	if runtime.GOOS == "linux" {
+		was := ctrLocalAddr
+		ctrLocalAddr = func(string) bool { return true }
+		base, err = ctrCallback("auto", "127.0.0.1")
+		ctrLocalAddr = was
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again, _ := ctrCallback("127.0.0.1:0", ""); again != base {
+	if again, _ := ctrCallback("127.0.0.1:0", ""); again == base {
+		t.Fatalf("an address the file names shares auto's listener: %s", again)
+	}
+	if again, _ := ctrCallback("auto", "127.0.0.1"); runtime.GOOS != "linux" && again != base {
 		t.Fatalf("a second listener: %s, %s", base, again)
 	}
 	if !regexp.MustCompile(`^http://host\.docker\.internal:\d+$`).MatchString(base) {

@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/yetone/magpie/internal/claudectr"
@@ -81,7 +82,12 @@ func (c claudeCLI) ctrCommand(ctx context.Context, name string, args ...string) 
 			exe = os.Args[0]
 		}
 	}
-	return proc.CommandContext(ctx, exe, append([]string{claudectr.ExecCommand, "--", name}, args...)...)
+	cmd := proc.CommandContext(ctx, exe, append([]string{claudectr.ExecCommand, "--", name}, args...)...)
+	// a one-off's context ending (its caller gone) stops the run as an
+	// abort does: the shim passes the SIGTERM in, where a SIGKILL of the
+	// shim alone left the run going until its lease went stale
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	return cmd
 }
 
 // ctrEnv is env with the shim told the container; the shim passes on into
@@ -187,7 +193,8 @@ func (c claudeCLI) inCtr(p string) string {
 // from a container, by the address it binds.
 var ctrListeners struct {
 	sync.Mutex
-	m map[string]string
+	m   map[string]string
+	srv map[string]*http.Server
 }
 
 // ctrCallback is the base URL a container's run calls back on: a listener
@@ -196,11 +203,14 @@ var ctrListeners struct {
 // binds bind ("" or "auto": the containers' network's gateway address,
 // gw, on Linux; loopback elsewhere), never every address.
 func ctrCallback(bind, gw string) (string, error) {
-	if bind == "" || bind == "auto" {
+	auto := bind == "" || bind == "auto"
+	if auto {
 		host := "127.0.0.1"
 		if runtime.GOOS == "linux" {
-			if gw == "" {
-				return "", errors.New("the containers' network has no gateway address to listen on for their tool calls: set \"callback\" to host:port in claude-containers.json")
+			if gw == "" || !ctrLocalAddr(gw) {
+				// rootless docker's networks are in RootlessKit's own
+				// namespace, a remote daemon's on another computer
+				return "", fmt.Errorf("the containers' network gateway %q is no address of this computer's (rootless or remote docker), so their tool calls can't reach magpie there: set \"callback\" to an address of this computer's the containers reach, host:port, in claude-containers.json", gw)
 			}
 			host = gw
 		}
@@ -213,9 +223,13 @@ func ctrCallback(bind, gw string) (string, error) {
 	if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() {
 		return "", fmt.Errorf("claude-containers.json's callback %q is not one address of this computer's", bind)
 	}
+	key := bind
+	if auto {
+		key = "auto " + bind
+	}
 	ctrListeners.Lock()
 	defer ctrListeners.Unlock()
-	if u, ok := ctrListeners.m[bind]; ok {
+	if u, ok := ctrListeners.m[key]; ok {
 		return u, nil
 	}
 	ln, err := net.Listen("tcp", bind)
@@ -227,12 +241,31 @@ func ctrCallback(bind, gw string) (string, error) {
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	// the containers reach the network's gateway as host.docker.internal
+	// (--add-host); an address the file names, by itself
 	u := "http://host.docker.internal:" + port
-	if ctrListeners.m == nil {
-		ctrListeners.m = map[string]string{}
+	if !auto {
+		u = "http://" + net.JoinHostPort(host, port)
 	}
-	ctrListeners.m[bind] = u
+	if ctrListeners.m == nil {
+		ctrListeners.m, ctrListeners.srv = map[string]string{}, map[string]*http.Server{}
+	}
+	ctrListeners.m[key], ctrListeners.srv[key] = u, srv
 	return u, nil
+}
+
+// ctrLocalAddr is whether ip is one of this computer's own addresses.
+var ctrLocalAddr = func(ip string) bool {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.String() == ip {
+			return true
+		}
+	}
+	return false
 }
 
 // ctrMCPCall is a container's run's tool call: answered by the bridge

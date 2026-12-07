@@ -44,14 +44,24 @@ Claude Code instead** (the owner's call, 2026-12-07).
 
 `Ensure` (`internal/claudectr/docker.go`), one at a time per container:
 
-1. refuses anything but a Linux host (`HostOK`, see Security);
-2. makes the network when missing and reads its gateway address;
+1. refuses anything but a Linux host (`HostOK`), a daemon that is Docker
+   Desktop's on any host (`docker info` names Docker Desktop or
+   linuxkit), and one reached over `tcp://` without TLS (see Security);
+2. makes the network when missing (inter-container traffic off) and reads
+   its gateway address;
 3. inspects the container: none → `docker run` (`createArgs`); stopped →
    started, or made again when its `magpie.spec` label differs; running
    with another spec → kept, logged, until `magpie claude-ctr recreate`;
+   containers restart unless stopped;
 4. runs `claude-ctr-run --health <config> <run root> -- <claude>
    --version` inside: the folders must be writable by the container's
-   user, and Claude Code must start. A pass is kept 60s.
+   user, and Claude Code must start. A pass is kept 60s, unless a run's
+   docker exec failed as docker does (exit 125–127: the shim leaves
+   `.recheck` in the run folder) or `recreate` ran, from any process.
+
+On a Linux host the container's magpie is this magpie, copied into the
+tools folder by its version the first time a run needs it
+(`helperFor`), so an update doesn't stop every account's runs.
 
 The container is made with no token and nothing of the account's: `--init`,
 `--pull never`, `--user uid:gid`, `--cap-drop ALL`, `no-new-privileges`,
@@ -78,6 +88,12 @@ of its own and writes its pid in `/run/runs`.
   and ends the session with SIGTERM after 15s, SIGKILL 3s on. A failed
   read is unknown; only two misses running count as gone.
 - When the command exits, the wrapper SIGKILLs what it left in its session.
+- A one-off whose context ends (its caller gone) is stopped with a SIGTERM
+  to the shim (`cmd.Cancel`), as an abort is, not a SIGKILL of the shim
+  alone.
+- The lease is made new (`O_EXCL|O_NOFOLLOW`) and touched by its
+  descriptor: the run folder is the container's to write, and a link put
+  there would have the host touch whatever it names.
 
 The interactive mode's helper runs in the container too
 (`<magpie> claude-tui-helper <claude> …`), with its own pty.
@@ -91,7 +107,11 @@ passed as `-e NAME`, its value in the docker CLI's own environment: no
 value, the setup-token included, is ever on a command line (docker events
 show an exec's whole argv). HOME, USER, PATH, LANG, TZ and SHELL are the
 container's own; nothing else of the host's (TERM_PROGRAM, TMPDIR, SSH_*)
-goes in.
+goes in, and an allowed variable whose value is a host path the
+container hasn't (`CLAUDE_CODE_TMPDIR` set on the host) is left out. The
+spec's own `env` is on `docker run`'s command line and in `docker
+inspect`: a name that says secret (TOKEN, KEY, SECRET, PASSWORD, AUTH…) is
+refused.
 
 | Host | Container | |
 | --- | --- | --- |
@@ -104,7 +124,8 @@ None of the container's paths names the host or magpie: Claude Code sends
 its config folder's path upstream in auto permission mode (spike 5f). The
 shim rewrites every host path in a value or an argument (`CLAUDE_CONFIG_DIR`,
 `--mcp-config`'s JSON, `--append-system-prompt-file`, the guard file) and
-the run's folder. A caller's own folder is never used (`callerWork` is
+the run's folder; JSON is rewritten only in `--mcp-config`, magpie's
+own (a caller's `--json-schema` is passed as it is). A caller's own folder is never used (`callerWork` is
 ""): the run works in `workDir`, told the caller's. Claude Code names a
 session's project and keys a trusted folder by `workDir`, so
 `claudeSessions`, `replaySession`'s cwd, `claudeTrustKeys` and `dropOneOff`
@@ -116,9 +137,12 @@ A run's MCP helper calls back on a listener of the containers' own
 (`ctrCallback`), which serves `POST /_magpie/claude-mcp/{token}` alone and
 only for a live run's token: no other route of the gateway is behind it.
 On Linux it binds the containers' network gateway address, and the
-container's `host.docker.internal` is that address (`--add-host`); a
-`callback` of `host:port` binds there instead. An unspecified address
-(`0.0.0.0`) is refused.
+container's `host.docker.internal` is that address (`--add-host`). A
+gateway address that is none of this computer's (rootless docker, whose
+networks are in RootlessKit's namespace; a remote daemon) is an error
+that asks for `callback`. A `callback` of `host:port` binds there and is
+reached at that address itself. An unspecified address (`0.0.0.0`) is
+refused.
 
 A proxy on the host's loopback is named `host.docker.internal` in the
 container, and `NO_PROXY` gets `host.docker.internal`. A SOCKS proxy is
@@ -145,7 +169,10 @@ digest; bash, ca-certificates, git, locales, tzdata; the default user).
   to `host.docker.internal` to the host as from 127.0.0.1, so a container
   reaches the gateway without a key (spike 3). A Mac needs an internal
   network and a sidecar first (T-312).
-- Each container mounts only its own account's folder and run folder.
+- Each container mounts only its own account's folder and run folder; the
+  network keeps containers from talking to each other.
+- `image` and `network` are checked as docker names, never a flag; the
+  `host`, `none`, `bridge` and `default` networks are refused.
 - Labels (`magpie.claude.account`, `magpie.spec`) stay on the host.
 
 ## Known limits (Phase 1)
@@ -157,8 +184,12 @@ digest; bash, ca-certificates, git, locales, tzdata; the default user).
   on a real host in H-012.
 - A proxy listening on the host's 127.0.0.1 only is not reachable from a
   Linux container; give one that listens on the gateway address.
-- A `DOCKER_HOST` over TCP sends the docker CLI through the run's proxy
-  variables, which it also carries.
+- The host still reads the account's folder as written in it (the sign-in
+  file, `.claude.json`, the sessions): a link the container put there is
+  followed. Claude Code in the container has no tools of its own, so this
+  needs code run in it first; hardening those readers is a follow-up.
+- Rootless docker's callback: the default `auto` refuses (see above)
+  until H-012 finds the address a rootless container reaches the host by.
 - Not done yet: removing containers of removed accounts, rebuilding on a
   spec change when idle, per-container room and memory, `claude-runs`
   pids, sign-in in the container (all Phase 2).

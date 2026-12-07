@@ -22,10 +22,11 @@ import (
 // arguments to dir/log. Its exec runs the command on this machine, as a
 // child of its own, given only the -e names' values, as a container's
 // process is; it ignores SIGTERM, as a run inside is untouched by one sent
-// to the docker CLI. dir/exec-delay holds a sleep before an exec with a
-// lease starts (the wrapper not up yet); a health check is answered as
+// to the docker CLI. While dir/hold is there, an exec with a lease waits
+// before its command starts (the wrapper not up yet); a health check is answered as
 // a healthy container's. Its other commands answer from
-// files: dir/state is the container's inspect, dir/run-fails fails run.
+// files: dir/state is the container's inspect, dir/run-fails fails run,
+// dir/desktop makes info Docker Desktop's.
 const fakeDockerScript = `#!/bin/bash
 dir=@DIR@
 { printf 'ARGV'; for a in "$@"; do printf ' %s' "$a"; done; printf '\n'; } >> "$dir/log"
@@ -44,7 +45,7 @@ exec)
   done
   shift # the container
   case " $* " in *" --health "*) echo 2.1.10; exit 0 ;; esac
-  case " $* " in *" --lease "*) [ -f "$dir/exec-delay" ] && sleep "$(cat "$dir/exec-delay")" ;; esac
+  case " $* " in *" --lease "*) while [ -f "$dir/hold" ]; do sleep 0.02; done ;; esac
   exec 3<&0
   ( exec env -i "${envs[@]}" "$@" <&3 ) &
   child=$!
@@ -66,6 +67,8 @@ run)
   echo "true $spec" > "$dir/state"
   echo cafe ;;
 start|rm) rm -f "$dir/state"; exit 0 ;;
+info)
+  if [ -f "$dir/desktop" ]; then echo "Docker Desktop 6.10.14-linuxkit"; else echo "Debian GNU/Linux 13 (trixie) 6.12.43+deb13-amd64"; fi ;;
 *) echo "fake docker: $cmd" >&2; exit 1 ;;
 esac
 `
@@ -274,7 +277,8 @@ func TestShimPassesTermIntoTheContainer(t *testing.T) {
 // came early.
 func TestShimTermBeforeTheRunStartsLands(t *testing.T) {
 	dockerDir := fakeDocker(t)
-	if err := os.WriteFile(filepath.Join(dockerDir, "exec-delay"), []byte("0.6"), 0o600); err != nil {
+	hold := filepath.Join(dockerDir, "hold")
+	if err := os.WriteFile(hold, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	b := newBox(t)
@@ -282,15 +286,22 @@ func TestShimTermBeforeTheRunStartsLands(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	// the exec is called: its command waits out the delay
+	// the exec is called, its command held
 	waitFile(t, filepath.Join(dockerDir, "log"))
 	_ = cmd.Process.Signal(syscall.SIGTERM)
+	// a second try started: the first found no run and failed
+	deadline := time.Now().Add(15 * time.Second)
+	for strings.Count(read(t, filepath.Join(dockerDir, "log")), "--signal TERM") < 2 {
+		if time.Now().After(deadline) {
+			_ = cmd.Process.Kill()
+			t.Fatalf("the signal wasn't tried again:\n%s", read(t, filepath.Join(dockerDir, "log")))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	_ = os.Remove(hold)
 	waitFile(t, filepath.Join(b.out, "got-term"))
 	if code := exitCode(t, cmd); code != 143 {
 		t.Fatalf("exit %d", code)
-	}
-	if n := strings.Count(read(t, filepath.Join(dockerDir, "log")), "--signal TERM"); n < 2 {
-		t.Fatalf("the signal was sent %d times; the first can't have landed", n)
 	}
 }
 

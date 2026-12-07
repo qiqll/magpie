@@ -1,6 +1,7 @@
 package claudectr
 
 import (
+	"path/filepath"
 	"strings"
 )
 
@@ -29,7 +30,7 @@ func allowed(name string) bool {
 
 // dockerOwn are the variables the docker CLI itself reads, kept in its
 // own environment and never passed into the container.
-var dockerOwn = []string{"PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME",
+var dockerOwn = []string{"PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "SSH_AUTH_SOCK",
 	"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "DOCKER_API_VERSION"}
 
 // split is env as the run's docker exec takes it: the names to pass with
@@ -45,8 +46,17 @@ func split(env []string, ms []Map) (names, cli []string) {
 		}
 		switch {
 		case allowed(k):
+			c, ok := mapPath(ms, v)
+			if !ok && filepath.IsAbs(v) {
+				// a path of this machine's that the container hasn't
+				// (CLAUDE_CODE_TMPDIR set on the host): left out
+				continue
+			}
+			if !ok {
+				c = v
+			}
 			names = append(names, k)
-			cli = append(cli, k+"="+rewrite(v, ms))
+			cli = append(cli, k+"="+c)
 		case isDockerOwn(k):
 			own = append(own, e)
 		}
@@ -63,15 +73,10 @@ func isDockerOwn(k string) bool {
 	return false
 }
 
-// rewrite is v with the host paths in it as the container sees them: a
-// path, or JSON naming paths (a --mcp-config).
-func rewrite(v string, ms []Map) string {
-	if c, ok := mapPath(ms, v); ok {
-		return c
-	}
-	if !strings.HasPrefix(strings.TrimSpace(v), "{") && !strings.HasPrefix(strings.TrimSpace(v), "[") {
-		return v
-	}
+// rewriteJSON is a --mcp-config's JSON with the host paths in it as the
+// container sees them. Only magpie's own JSON is: a caller's (a
+// --json-schema) is passed as it is.
+func rewriteJSON(v string, ms []Map) string {
 	for _, m := range ms {
 		// quoted, a whole path or one inside the folder
 		v = strings.ReplaceAll(v, `"`+m.Host+`"`, `"`+m.Ctr+`"`)

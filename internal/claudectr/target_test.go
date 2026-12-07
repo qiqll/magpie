@@ -1,8 +1,12 @@
+//go:build unix
+
 package claudectr
 
 import (
 	"context"
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -69,6 +73,14 @@ func TestSpecCheck(t *testing.T) {
 	}
 	if err := builtin().check(); err != nil {
 		t.Fatal(err)
+	}
+	if err := builtin().over(Spec{Env: map[string]string{"GH_TOKEN": "x"}}).check(); err == nil {
+		t.Error("a secret in the container's env passed")
+	}
+	for _, bad := range [][2]string{{"-v=/:/h", "n"}, {"img:1", "--x"}, {"img:1", "host"}, {"img:1", "none"}} {
+		if err := (Config{}).checkShared(bad[0], bad[1]); err == nil {
+			t.Errorf("%v passed", bad)
+		}
 	}
 }
 
@@ -189,6 +201,31 @@ func TestEnsureFailsWithoutTheImage(t *testing.T) {
 	}
 }
 
+// Docker Desktop, on any host: refused, its containers reaching the
+// gateway without a key; and a daemon over TCP without TLS.
+func TestEnsureRefusesDockerDesktop(t *testing.T) {
+	dir := fakeDocker(t)
+	if err := os.WriteFile(filepath.Join(dir, "desktop"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	was := HostOK
+	HostOK = true
+	t.Cleanup(func() { HostOK = was })
+	tg := target(t, Config{})
+	tg.Docker.CLI = filepath.Join(dir, "docker") // a key of its own among the daemons known
+	if err := tg.Ensure(context.Background()); err == nil || !strings.Contains(err.Error(), "Docker Desktop") {
+		t.Fatalf("%v", err)
+	}
+	if strings.Contains(read(t, filepath.Join(dir, "log")), "ARGV run ") {
+		t.Fatal("a container was made")
+	}
+	tg.Docker = Docker{Host: "tcp://10.0.0.9:2375"}
+	t.Setenv("DOCKER_TLS_VERIFY", "")
+	if err := tg.Ensure(context.Background()); err == nil || !strings.Contains(err.Error(), "without TLS") {
+		t.Fatalf("%v", err)
+	}
+}
+
 // Not a Linux host: refused, before docker is asked anything.
 func TestEnsureRefusedOffLinux(t *testing.T) {
 	dir := fakeDocker(t)
@@ -206,15 +243,17 @@ func TestEnsureRefusedOffLinux(t *testing.T) {
 
 func TestRewriteJSON(t *testing.T) {
 	ms := []Map{{Host: "/h/run", Ctr: "/var/tmp/run"}}
-	got := rewrite(`{"a":["/h/run/r1/cb","/h/run","/h/running"]}`, ms)
+	got := rewriteJSON(`{"a":["/h/run/r1/cb","/h/run","/h/running"]}`, ms)
 	if got != `{"a":["/var/tmp/run/r1/cb","/var/tmp/run","/h/running"]}` {
 		t.Fatal(got)
 	}
-	if got := rewrite("/h/running", ms); got != "/h/running" {
+	if got := mapOr(ms, "/h/running"); got != "/h/running" {
 		t.Fatal(got)
 	}
-	names, cli := split([]string{"CLAUDE_X=/h/run/y", "HOME=/Users/me", "TERM_PROGRAM=x", "https_proxy=http://h:1"}, ms)
-	if !slices.Equal(names, []string{"CLAUDE_X", "https_proxy"}) || !slices.Contains(cli, "CLAUDE_X=/var/tmp/run/y") || !slices.Contains(cli, "HOME=/Users/me") || slices.Contains(cli, "TERM_PROGRAM=x") {
+	// a host path the container hasn't is left out, not passed as it is
+	names, cli := split([]string{"CLAUDE_X=/h/run/y", "HOME=/Users/me", "TERM_PROGRAM=x", "https_proxy=http://h:1", "CLAUDE_CODE_TMPDIR=/Users/me/tmp", "SSH_AUTH_SOCK=/tmp/a"}, ms)
+	if !slices.Equal(names, []string{"CLAUDE_X", "https_proxy"}) || !slices.Contains(cli, "CLAUDE_X=/var/tmp/run/y") || !slices.Contains(cli, "HOME=/Users/me") ||
+		!slices.Contains(cli, "SSH_AUTH_SOCK=/tmp/a") || slices.Contains(cli, "TERM_PROGRAM=x") {
 		t.Fatalf("%v %v", names, cli)
 	}
 }
@@ -238,5 +277,36 @@ func TestHealthNeedsWritableFolders(t *testing.T) {
 	}
 	if code := checkHealth([]string{ok, "--", "/bin/sh", "-c", "exit 3"}); code != 3 {
 		t.Fatalf("a failing command: %d", code)
+	}
+}
+
+// A run whose docker exec fails as docker does (the container removed
+// under a gateway that last found it healthy) has the next Ensure ask the
+// container again instead of trusting its answer for a minute.
+func TestDockerFailureAsksTheContainerAgain(t *testing.T) {
+	dir := fakeDocker(t)
+	was := HostOK
+	HostOK = true
+	t.Cleanup(func() { HostOK = was })
+	tg := target(t, Config{})
+	self, _ := os.Executable()
+	tg.Helper, tg.Claude = self, "/bin/echo"
+	t.Cleanup(func() { Forget(tg.Name) })
+	if err := tg.Ensure(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	spec := tg.ShimSpec()
+	spec.Helper = filepath.Join(t.TempDir(), "gone")
+	b, _ := json.Marshal(spec)
+	cmd := exec.Command(self, ExecCommand, "--", tg.Claude)
+	cmd.Env = append(os.Environ(), ShimEnv+"="+string(b))
+	if err := cmd.Run(); err == nil {
+		t.Fatal("a run with no helper passed")
+	}
+	if err := tg.Ensure(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(read(t, filepath.Join(dir, "log")), "--health"); n != 2 {
+		t.Fatalf("health asked %d times, want again after the failed exec", n)
 	}
 }

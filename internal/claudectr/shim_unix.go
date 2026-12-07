@@ -44,10 +44,15 @@ func shim(args []string) int {
 	}
 	id := runID()
 	lease := filepath.Join(spec.RunRoot, ".lease-"+id)
-	if err := os.WriteFile(lease, nil, 0o600); err != nil {
+	// made new, never through a link, and touched by its descriptor: the
+	// folder is the container's to write, and a link put in its place
+	// would have this machine touch whatever it names
+	lf, err := os.OpenFile(lease, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
 		fmt.Fprintln(os.Stderr, ExecCommand+": lease:", err)
 		return 125
 	}
+	defer lf.Close()
 	defer os.Remove(lease)
 	cwd := spec.Work
 	if wd, err := os.Getwd(); err == nil {
@@ -62,8 +67,12 @@ func shim(args []string) int {
 	}
 	ex = append(ex, spec.Name, spec.Helper, RunCommand, "--id", id, "--lease", mapOr(spec.Maps, lease),
 		"--ttl", strconv.Itoa(spec.TTL), "--pids", spec.Pids, "--cwd", cwd, "--")
-	for _, a := range args {
-		ex = append(ex, rewrite(a, spec.Maps))
+	for i, a := range args {
+		if i > 0 && args[i-1] == "--mcp-config" {
+			ex = append(ex, rewriteJSON(a, spec.Maps))
+		} else {
+			ex = append(ex, mapOr(spec.Maps, a))
+		}
 	}
 	c := spec.Docker.command(context.Background(), ex...)
 	c.Env = cliEnv
@@ -80,14 +89,21 @@ func shim(args []string) int {
 	for {
 		select {
 		case <-tick.C:
-			now := time.Now()
-			_ = os.Chtimes(lease, now, now)
+			now := syscall.NsecToTimeval(time.Now().UnixNano())
+			_ = syscall.Futimes(int(lf.Fd()), []syscall.Timeval{now, now})
 		case s := <-sigs:
 			// off the loop, so the lease is still touched, and tried until
 			// it lands: a TERM can come before the wrapper wrote its pid
 			go forward(spec, id, signalName(s), cliEnv, finished)
 		case err := <-done:
-			return exitOf(err)
+			code := exitOf(err)
+			if code == 125 || code == 126 || code == 127 {
+				// docker's own failures (no such container, not running,
+				// the command not there): the next run asks the container
+				// again rather than trusting its last answer
+				_ = os.WriteFile(filepath.Join(spec.RunRoot, recheck), nil, 0o600)
+			}
+			return code
 		}
 	}
 }

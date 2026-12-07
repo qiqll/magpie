@@ -122,10 +122,9 @@ func claudeCtrRecreate(email string) error {
 	if err != nil {
 		return err
 	}
-	t, err := claudeCtrTarget(c, email)
-	if err != nil {
-		return err
-	}
+	// by its name alone: a container is removed whatever the tools or
+	// the settings are now
+	t := claudectr.ContainerOf(c, email)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	if err := t.Recreate(ctx); err != nil {
@@ -133,19 +132,6 @@ func claudeCtrRecreate(email string) error {
 	}
 	fmt.Println(green.Render("✓"), "removed", t.Name, muted.Render("(made again by "+email+"'s next run)"))
 	return nil
-}
-
-// claudeCtrTarget is email's container, which must be turned on.
-func claudeCtrTarget(c claudectr.Config, email string) (*claudectr.Target, error) {
-	dir := filepath.Join("claude-accounts", claudectr.AccountKey(email))
-	t, err := claudectr.NewTarget(c, dir, "", gateway.Version)
-	if err != nil {
-		return nil, err
-	}
-	if t == nil {
-		return nil, fmt.Errorf("%s doesn't run in a container (magpie claude-ctr enable %s)", email, email)
-	}
-	return t, nil
 }
 
 func claudeCtrTools(args []string) error {
@@ -193,14 +179,15 @@ func claudeCtrStatus() error {
 	}
 	slices.Sort(emails)
 	for _, e := range emails {
-		t, err := claudeCtrTarget(c, e)
-		switch {
-		case err != nil:
-			fmt.Printf("  %s  %s\n", e, err)
-		case t == nil:
-			fmt.Printf("  %s  %s\n", e, muted.Render("on this machine"))
-		default:
-			fmt.Printf("  %s  %s  %s\n", e, t.Name, claudeCtrState(t))
+		t := claudectr.ContainerOf(c, e)
+		dir := filepath.Join("claude-accounts", claudectr.AccountKey(e))
+		if _, _, on := c.For(dir); !on {
+			fmt.Printf("  %s  %s  %s\n", e, muted.Render("on this machine"), claudeCtrState(t))
+			continue
+		}
+		fmt.Printf("  %s  %s  %s\n", e, t.Name, claudeCtrState(t))
+		if _, err := claudectr.NewTarget(c, dir, "", gateway.Version); err != nil {
+			fmt.Printf("    %s\n", err)
 		}
 	}
 	return nil

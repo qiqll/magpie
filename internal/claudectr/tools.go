@@ -1,8 +1,8 @@
 package claudectr
 
 import (
-	"bytes"
 	"context"
+	"debug/elf"
 	"fmt"
 	"io"
 	"os"
@@ -55,9 +55,12 @@ func copyHelper(from, dir string) error {
 		return err
 	}
 	defer f.Close()
-	head := make([]byte, 4)
-	if _, err := io.ReadFull(f, head); err != nil || !bytes.Equal(head, []byte("\x7fELF")) {
+	e, err := elf.NewFile(f)
+	if err != nil || e.OSABI != elf.ELFOSABI_NONE && e.OSABI != elf.ELFOSABI_LINUX {
 		return fmt.Errorf("%s is not a Linux build of magpie", from)
+	}
+	if want := map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64}[runtime.GOARCH]; e.Machine != want {
+		return fmt.Errorf("%s is built for %s, not this machine's containers (%s)", from, e.Machine, runtime.GOARCH)
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return err

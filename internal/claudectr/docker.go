@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -105,6 +106,10 @@ func (t *Target) Ensure(ctx context.Context) error {
 	defer mu.(*sync.Mutex).Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	if err := t.daemonOK(ctx); err != nil {
+		return err
+	}
+	t.dropStale()
 	healthy.Lock()
 	gw := healthy.gw[t.Name]
 	healthy.Unlock()
@@ -122,6 +127,11 @@ func (t *Target) Ensure(ctx context.Context) error {
 		t.AddHost = gw
 	}
 	key := t.Name + "\x00" + t.Hash()
+	if os.Remove(filepath.Join(t.RunRoot, recheck)) == nil {
+		// a run's docker exec failed as docker does (the container
+		// removed, stopped, or recreate run from the CLI): asked again
+		Forget(t.Name)
+	}
 	healthy.Lock()
 	ok := time.Now().Before(healthy.until[key])
 	healthy.Unlock()
@@ -129,10 +139,12 @@ func (t *Target) Ensure(ctx context.Context) error {
 		return nil
 	}
 	if err := t.up(ctx); err != nil {
-		return fmt.Errorf("Claude account %s's container %s: %w", t.Email, t.Name, err)
+		log.Printf("claudectr: %s: %v", t.Name, err)
+		return fmt.Errorf("the Claude account's container %s isn't up: %w", t.Name, err)
 	}
 	if err := t.health(ctx); err != nil {
-		return fmt.Errorf("Claude account %s's container %s doesn't answer: %w", t.Email, t.Name, err)
+		log.Printf("claudectr: %s doesn't answer: %v", t.Name, err)
+		return fmt.Errorf("the Claude account's container %s doesn't answer: %w", t.Name, err)
 	}
 	healthy.Lock()
 	if healthy.until == nil {
@@ -144,6 +156,57 @@ func (t *Target) Ensure(ctx context.Context) error {
 	return nil
 }
 
+// recheck, in an account's run folder, is a shim's word that its docker
+// exec failed as docker does: the next Ensure asks the container again.
+const recheck = ".recheck"
+
+// desktopOK lets a test run on Docker Desktop (ctrreal).
+var desktopOK = false
+
+// daemons are the docker daemons found fit, by how they are reached.
+var daemons sync.Map
+
+// daemonOK is whether the docker daemon is one containers may run on:
+// not Docker Desktop's VM (linuxkit), whatever the host (Linux has a
+// Docker Desktop too), and not reached over TCP without TLS, which would
+// carry each run's token in the clear.
+func (t *Target) daemonOK(ctx context.Context) error {
+	host := t.Docker.Host
+	if host == "" && t.Docker.Context == "" {
+		host = os.Getenv("DOCKER_HOST")
+	}
+	if strings.HasPrefix(host, "tcp://") && os.Getenv("DOCKER_TLS_VERIFY") == "" {
+		return fmt.Errorf("docker at %s is reached over TCP without TLS, which would carry each run's token in the clear", host)
+	}
+	key := t.Docker.CLI + "\x00" + t.Docker.Context + "\x00" + host
+	if _, ok := daemons.Load(key); ok {
+		return nil
+	}
+	out, err := t.Docker.out(ctx, "info", "-f", "{{.OperatingSystem}} {{.KernelVersion}}")
+	if err != nil {
+		return err
+	}
+	if !desktopOK && (strings.Contains(out, "Docker Desktop") || strings.Contains(out, "linuxkit")) {
+		return errors.New("docker here is Docker Desktop, whose containers reach this computer's loopback, magpie's gateway included, without a key: Claude accounts run in containers on a Linux host's own docker only")
+	}
+	daemons.Store(key, true)
+	return nil
+}
+
+// dropStale removes the leases magpie left in the run folder when it was
+// killed: the wrapper ended their runs long ago.
+func (t *Target) dropStale() {
+	ents, _ := os.ReadDir(t.RunRoot)
+	for _, e := range ents {
+		if !strings.HasPrefix(e.Name(), ".lease-") {
+			continue
+		}
+		if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > 10*time.Minute {
+			_ = os.Remove(filepath.Join(t.RunRoot, e.Name()))
+		}
+	}
+}
+
 // network has the containers' network made, and is its gateway address.
 func (t *Target) network(ctx context.Context) (string, error) {
 	format := "{{range .IPAM.Config}}{{.Gateway}} {{end}}"
@@ -152,7 +215,8 @@ func (t *Target) network(ctx context.Context) (string, error) {
 		if !strings.Contains(strings.ToLower(err.Error()), "not found") && !strings.Contains(strings.ToLower(err.Error()), "no such") {
 			return "", err
 		}
-		if _, err := t.Docker.out(ctx, "network", "create", "--driver", "bridge", t.Network); err != nil {
+		// no container of one account talks to another's
+		if _, err := t.Docker.out(ctx, "network", "create", "--driver", "bridge", "--opt", "com.docker.network.bridge.enable_icc=false", t.Network); err != nil {
 			return "", err
 		}
 		if out, err = t.Docker.out(ctx, "network", "inspect", "-f", format, t.Network); err != nil {
@@ -212,9 +276,12 @@ func (t *Target) health(ctx context.Context) error {
 }
 
 // Recreate removes the account's container: the next run makes it again
-// from the settings.
+// from the settings, in the gateway too (recheck).
 func (t *Target) Recreate(ctx context.Context) error {
 	Forget(t.Name)
+	if t.RunRoot != "" {
+		_ = os.WriteFile(filepath.Join(t.RunRoot, recheck), nil, 0o600)
+	}
 	_, err := t.Docker.out(ctx, "rm", "-f", t.Name)
 	if err != nil && strings.Contains(strings.ToLower(err.Error()), "no such") {
 		return nil

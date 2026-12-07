@@ -51,9 +51,9 @@ func realTarget(t *testing.T) *Target {
 	if out, err := exec.Command("docker", "run", "--rm", "--pull", "never", "debian:trixie-slim", "true").CombinedOutput(); err != nil {
 		t.Skipf("no docker, or no debian:trixie-slim image (the test's HOME is its own: pass DOCKER_HOST): %v %.300s", err, out)
 	}
-	was := HostOK
-	HostOK = true
-	t.Cleanup(func() { HostOK = was })
+	was, wasDesktop := HostOK, desktopOK
+	HostOK, desktopOK = true, true
+	t.Cleanup(func() { HostOK, desktopOK = was, wasDesktop })
 	helper := filepath.Join(ToolsDir(), "bin", "1.2.3", brand.Name())
 	build := exec.Command("go", "build", "-o", helper, "./testdata/ctrhelper")
 	build.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")

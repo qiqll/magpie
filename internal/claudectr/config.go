@@ -197,7 +197,28 @@ var (
 	userName = lazyre.New(`^[a-z_][a-z0-9_-]{0,31}$`)
 	hostName = lazyre.New(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
 	envName  = lazyre.New(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	// secretName is a variable's name that says it holds a secret
+	secretName = lazyre.New(`(?i)(TOKEN|KEY|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)`)
+	// imageRef and networkName are what docker takes as one, never a flag
+	imageRef    = lazyre.New(`^[a-z0-9][a-z0-9._/:@-]*$`)
+	networkName = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 )
+
+// checkShared is whether c's settings that every container shares can
+// be given to docker: an image and a network docker reads as such, never
+// as a flag, and a network of the containers' own (host, none or another
+// container's would share this computer's or another's loopback).
+func (c Config) checkShared(image, network string) error {
+	switch {
+	case !imageRef.MatchString(image):
+		return fmt.Errorf("image %q is not an image reference", image)
+	case !networkName.MatchString(network):
+		return fmt.Errorf("network %q is not a network name", network)
+	case network == "host" || network == "none" || network == "bridge" || network == "default":
+		return fmt.Errorf("network %q is not one of the containers' own", network)
+	}
+	return nil
+}
 
 // check is whether s can make a container: every path absolute and
 // clean, names a shell would take, no variable magpie sets for a run.
@@ -227,6 +248,11 @@ func (s Spec) check() error {
 		switch strings.ToUpper(k) {
 		case "HOME", "USER", "PATH", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN":
 			return fmt.Errorf("env %s is the container's own, not one to set", k)
+		}
+		if secretName.MatchString(k) {
+			// the container's env is on docker run's command line and in
+			// docker inspect: no place for a secret
+			return fmt.Errorf("env %s looks like a secret, which the container's settings don't carry", k)
 		}
 	}
 	return nil

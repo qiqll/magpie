@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -125,12 +126,15 @@ func NewTarget(c Config, configDir, hostWork, version string) (*Target, error) {
 	if t.Network == "" {
 		t.Network = DefaultNetwork()
 	}
+	if err := c.checkShared(t.Image, t.Network); err != nil {
+		return nil, fmt.Errorf("%s: %w", Path(), err)
+	}
 	claude, err := newestClaude(t.Tools)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(filepath.Join(t.Tools, "bin", version, brand.Name())); err != nil {
-		return nil, fmt.Errorf("no Linux magpie %s for the containers in %s: run `magpie claude-ctr tools update`", version, t.Tools)
+	if err := helperFor(t.Tools, version); err != nil {
+		return nil, err
 	}
 	t.Claude = ctrTools() + "/claude/" + claude + "/claude"
 	t.Helper = ctrTools() + "/bin/" + version + "/" + brand.Name()
@@ -159,6 +163,30 @@ func mapsOf(ms []Map) []Map {
 	}
 	slices.SortStableFunc(out, func(a, b Map) int { return len(b.Host) - len(a.Host) })
 	return out
+}
+
+// helperFor has the Linux magpie of version in the tools folder: this
+// magpie itself on a Linux host, copied there when it updated (a run of
+// every account in a container failed until someone ran tools update);
+// elsewhere tools update puts it there.
+func helperFor(tools, version string) error {
+	p := filepath.Join(tools, "bin", version, brand.Name())
+	if _, err := os.Stat(p); err == nil {
+		return nil
+	}
+	if runtime.GOOS == "linux" {
+		if self, err := os.Executable(); err == nil && copyHelper(self, filepath.Dir(p)) == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("no Linux magpie %s for the containers in %s: run `magpie claude-ctr tools update`", version, tools)
+}
+
+// ContainerOf is email's container as docker knows it, for status and
+// recreate: its name and how docker is reached, with nothing checked.
+func ContainerOf(c Config, email string) *Target {
+	key := AccountKey(email)
+	return &Target{Name: Prefix() + key, Account: key, Email: email, Docker: c.Docker, RunRoot: filepath.Join(runsDir(), key)}
 }
 
 // newestClaude is the newest Claude Code build in the tools folder.
@@ -253,7 +281,7 @@ func (t *Target) mounts() []Map {
 // account's secret; every run's are given to its exec alone.
 func (t *Target) createArgs() []string {
 	s := t.Spec
-	args := []string{"run", "-d", "--pull", "never", "--init", "--name", t.Name, "--hostname", s.Hostname,
+	args := []string{"run", "-d", "--pull", "never", "--init", "--restart", "unless-stopped", "--name", t.Name, "--hostname", s.Hostname,
 		"--user", s.user(),
 		"--cpus", strconv.FormatFloat(s.CPUs, 'f', -1, 64),
 		"--memory", strconv.Itoa(s.MemoryMiB) + "m", "--memory-swap", strconv.Itoa(s.MemoryMiB) + "m",
