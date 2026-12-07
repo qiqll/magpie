@@ -49,14 +49,14 @@ func warmClaude(ctx context.Context, configDir string) error {
 // it is how a Claude account's model test runs (provider.ProbeClaudeVia),
 // so the test asks Anthropic as Claude Code does, through Claude Code.
 func askClaude(ctx context.Context, configDir, model string) error {
-	binary, err := claudeBinary()
+	binary, err := claudeBinaryIn(configDir) // flyingfish: claudectr
 	if err != nil {
 		return err
 	}
 	if claudeTUIOn() {
 		return askClaudeTUI(ctx, binary, configDir, model)
 	}
-	tmp, err := os.MkdirTemp("", claudeTempPrefix())
+	tmp, err := os.MkdirTemp(binary.tempRoot(), claudeTempPrefix()) // flyingfish: claudectr
 	if err != nil {
 		return err
 	}
@@ -196,11 +196,11 @@ func init() {
 // subscription's sign-in (one with the user:profile scope; a setup-token
 // account has none, and provider never reads one).
 func claudeUsage(ctx context.Context, configDir string) (string, error) {
-	binary, err := claudeBinary()
+	binary, err := claudeBinaryIn(configDir) // flyingfish: claudectr
 	if err != nil {
 		return "", err
 	}
-	tmp, err := os.MkdirTemp("", claudeTempPrefix())
+	tmp, err := os.MkdirTemp(binary.tempRoot(), claudeTempPrefix()) // flyingfish: claudectr
 	if err != nil {
 		return "", err
 	}
@@ -435,7 +435,7 @@ var trustGOOS = runtime.GOOS
 // one a Mac's getcwd says (/private/var/… for /var/…). One in WSL runs in
 // the distro's mount of it.
 func claudeTrustKeys(binary claudeCLI, work string) []string {
-	if binary.wsl != nil {
+	if binary.wsl != nil || binary.ctr != nil { // flyingfish: claudectr
 		return []string{binary.file(work)}
 	}
 	var keys []string
@@ -464,7 +464,7 @@ func dropOneOff(binary claudeCLI, configDir, work, sid string) {
 	if binary.wsl != nil || sid == "" {
 		return
 	}
-	removeSession(claudeSessions(configDir, work), sid)
+	removeSession(claudeSessions(configDir, binary.inCtr(work)), sid) // flyingfish: claudectr
 }
 
 // oneOffMargin is how long before its caller's deadline a one-off

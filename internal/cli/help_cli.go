@@ -98,6 +98,8 @@ func helpFor(args []string) string {
 		return githubUsage
 	case "claude-code":
 		return claudeCodeUsage
+	case "claude-ctr": // flyingfish: claudectr
+		return claudeCtrUsage // flyingfish: claudectr
 	case "settings":
 		return settingsUsage
 	case "list":

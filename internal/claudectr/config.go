@@ -1,0 +1,237 @@
+// Package claudectr runs a saved Claude account's Claude Code in a
+// container of its own (docs/subsystems/claude-containers.md): one
+// long-running container an account, each run a `docker exec` through a
+// host shim (claude-ctr-exec) and an in-container wrapper (claude-ctr-run)
+// that end the run's processes inside, which killing the docker CLI
+// doesn't.
+//
+// The settings are a file of their own, claude-containers.json beside
+// settings.json, never settings.json itself: an account runs in a
+// container only when the file turns it on.
+package claudectr
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+
+	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/settings"
+)
+
+// Config is claude-containers.json.
+type Config struct {
+	// Enabled turns the whole feature on; an account runs in a container
+	// only when this is on and its own entry is too
+	Enabled bool   `json:"enabled"`
+	Docker  Docker `json:"docker"`
+	// Image is the image every account's container is made from: the one
+	// `magpie claude-ctr image build` makes when "" (DefaultImage)
+	Image string `json:"image,omitempty"`
+	// Network is the docker network the containers are on (DefaultNetwork
+	// when "")
+	Network string `json:"network,omitempty"`
+	// Callback is where the MCP callback listener binds: "" or "auto" for
+	// the network's gateway address (Linux), else host:port
+	Callback string `json:"callback,omitempty"`
+	Defaults Spec   `json:"defaults"`
+	// Accounts are by the account's email, each over Defaults
+	Accounts map[string]Spec `json:"accounts,omitempty"`
+}
+
+// Docker is how the docker CLI is run.
+type Docker struct {
+	CLI     string `json:"cli,omitempty"`     // "docker" when ""
+	Context string `json:"context,omitempty"` // --context
+	Host    string `json:"host,omitempty"`    // -H
+}
+
+// Spec is what an account's container is: Defaults, an account's entry
+// over them field by field.
+type Spec struct {
+	Enabled   *bool             `json:"enabled,omitempty"`
+	CPUs      float64           `json:"cpus,omitempty"`
+	MemoryMiB int               `json:"memoryMiB,omitempty"`
+	PidsLimit int               `json:"pidsLimit,omitempty"`
+	User      string            `json:"user,omitempty"`
+	UID       *int              `json:"uid,omitempty"`
+	GID       *int              `json:"gid,omitempty"`
+	Home      string            `json:"home,omitempty"`
+	WorkDir   string            `json:"workDir,omitempty"`
+	Hostname  string            `json:"hostname,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+}
+
+// builtin is what a Spec left unset is: a plain developer's box (the
+// design's §11), not magpie's.
+func builtin() Spec {
+	uid, gid := 1000, 1000
+	return Spec{CPUs: 1, MemoryMiB: 1024, PidsLimit: 512, User: "dev", UID: &uid, GID: &gid,
+		Home: "/home/dev", WorkDir: "/home/dev/work", Hostname: "devbox",
+		Env: map[string]string{"LANG": "en_US.UTF-8", "SHELL": "/bin/bash"}}
+}
+
+// over is s with o's set fields over it.
+func (s Spec) over(o Spec) Spec {
+	if o.Enabled != nil {
+		s.Enabled = o.Enabled
+	}
+	if o.CPUs > 0 {
+		s.CPUs = o.CPUs
+	}
+	if o.MemoryMiB > 0 {
+		s.MemoryMiB = o.MemoryMiB
+	}
+	if o.PidsLimit > 0 {
+		s.PidsLimit = o.PidsLimit
+	}
+	if o.User != "" {
+		s.User = o.User
+	}
+	if o.UID != nil {
+		s.UID = o.UID
+	}
+	if o.GID != nil {
+		s.GID = o.GID
+	}
+	if o.Home != "" {
+		s.Home = o.Home
+	}
+	if o.WorkDir != "" {
+		s.WorkDir = o.WorkDir
+	}
+	if o.Hostname != "" {
+		s.Hostname = o.Hostname
+	}
+	if len(o.Env) > 0 {
+		env := maps.Clone(s.Env)
+		if env == nil {
+			env = map[string]string{}
+		}
+		maps.Copy(env, o.Env)
+		s.Env = env
+	}
+	return s
+}
+
+// Path is claude-containers.json's.
+func Path() string { return filepath.Join(settings.Dir(), "claude-containers.json") }
+
+// Load reads the file: a Config with nothing on when there is none. A
+// file that can't be read or parsed is an error, never "off": which
+// accounts run in a container is then unknown, and their runs are refused
+// rather than started on this machine.
+func Load() (Config, error) {
+	b, err := os.ReadFile(Path())
+	if errors.Is(err, os.ErrNotExist) {
+		return Config{}, nil
+	}
+	if err != nil {
+		return Config{}, fmt.Errorf("%s: %w", Path(), err)
+	}
+	var c Config
+	if err := json.Unmarshal(b, &c); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", Path(), err)
+	}
+	return c, nil
+}
+
+// Save writes c, through a temp file renamed over the old.
+func Save(c Config) error {
+	b, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(Path()), 0o700); err != nil {
+		return err
+	}
+	tmp := Path() + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, Path()); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// AccountKey is the name of a saved account's config directory
+// (provider's claudeAccountDir): its email's SHA-256, lower-cased and
+// trimmed, the first 16 hex digits.
+func AccountKey(email string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(email))))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// For is the spec of the account whose config directory is configDir,
+// and whether it runs in a container: the feature on, and its entry there
+// with enabled not false. The user's own account (configDir "") never does.
+func (c Config) For(configDir string) (Spec, string, bool) {
+	if !c.Enabled || configDir == "" {
+		return Spec{}, "", false
+	}
+	key := filepath.Base(filepath.Clean(configDir))
+	for email, s := range c.Accounts {
+		if AccountKey(email) != key {
+			continue
+		}
+		spec := builtin().over(c.Defaults).over(s)
+		if spec.Enabled == nil || !*spec.Enabled {
+			// an entry for an override alone runs nothing
+			return Spec{}, "", false
+		}
+		return spec, email, true
+	}
+	return Spec{}, "", false
+}
+
+var (
+	userName = lazyre.New(`^[a-z_][a-z0-9_-]{0,31}$`)
+	hostName = lazyre.New(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+	envName  = lazyre.New(`^[A-Za-z_][A-Za-z0-9_]*$`)
+)
+
+// check is whether s can make a container: every path absolute and
+// clean, names a shell would take, no variable magpie sets for a run.
+func (s Spec) check() error {
+	switch {
+	case !userName.MatchString(s.User):
+		return fmt.Errorf("user %q is not a user name", s.User)
+	case s.UID == nil || s.GID == nil || *s.UID < 0 || *s.GID < 0:
+		return errors.New("uid and gid are numbers from 0")
+	case !hostName.MatchString(s.Hostname):
+		return fmt.Errorf("hostname %q is not a host name", s.Hostname)
+	case !cleanAbs(s.Home):
+		return fmt.Errorf("home %q is not an absolute path", s.Home)
+	case !cleanAbs(s.WorkDir):
+		return fmt.Errorf("workDir %q is not an absolute path", s.WorkDir)
+	case s.WorkDir == s.Home || !strings.HasPrefix(s.WorkDir, s.Home+"/"):
+		return fmt.Errorf("workDir %q is not a folder inside home %q", s.WorkDir, s.Home)
+	case strings.HasPrefix(s.WorkDir+"/", s.Home+"/.claude/"):
+		return fmt.Errorf("workDir %q is inside the account's folder", s.WorkDir)
+	case s.CPUs <= 0 || s.MemoryMiB < 128 || s.PidsLimit < 32:
+		return errors.New("cpus, memoryMiB (128 at least) and pidsLimit (32 at least) are needed")
+	}
+	for k, v := range s.Env {
+		if !envName.MatchString(k) || strings.ContainsAny(v, "\x00\n") {
+			return fmt.Errorf("env %q is not a variable", k)
+		}
+		switch strings.ToUpper(k) {
+		case "HOME", "USER", "PATH", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN":
+			return fmt.Errorf("env %s is the container's own, not one to set", k)
+		}
+	}
+	return nil
+}
+
+func cleanAbs(p string) bool {
+	return strings.HasPrefix(p, "/") && path.Clean(p) == p && p != "/" && !strings.ContainsAny(p, ":\x00\n")
+}

@@ -1,0 +1,221 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/yetone/magpie/internal/claudectr"
+	"github.com/yetone/magpie/internal/gateway"
+)
+
+const claudeCtrUsage = "usage: magpie claude-ctr [status]                   the Claude accounts that run in containers of their own, and their containers\n" +
+	"       magpie claude-ctr enable <email>             run a saved Claude account's Claude Code in its own container (turns the containers on)\n" +
+	"       magpie claude-ctr disable [<email>]          an account's runs back on this machine; with no email, every account's\n" +
+	"       magpie claude-ctr recreate <email>           remove the account's container; its next run makes it again from claude-containers.json\n" +
+	"       magpie claude-ctr image build                build the image the containers are made from\n" +
+	"       magpie claude-ctr tools update [--magpie <file>]   download the newest Claude Code for Linux, and put a Linux magpie of this version beside it\n" +
+	"The settings are in claude-containers.json beside settings.json (docs/subsystems/claude-containers.md)."
+
+// claudeCtrCmd: magpie claude-ctr. A saved Claude account's runs in a
+// container of its own (claudectr): a Linux host with rootless docker,
+// the owner's call of 2026-12-07.
+func claudeCtrCmd(args []string) error {
+	if len(args) == 0 {
+		return claudeCtrStatus()
+	}
+	switch args[0] {
+	case "status":
+		if len(args) > 1 {
+			return fmt.Errorf("magpie claude-ctr status takes nothing\n%s", claudeCtrUsage)
+		}
+		return claudeCtrStatus()
+	case "enable":
+		if len(args) != 2 || !strings.Contains(args[1], "@") || strings.HasPrefix(args[1], "-") {
+			return fmt.Errorf("magpie claude-ctr enable takes the account's email\n%s", claudeCtrUsage)
+		}
+		return claudeCtrSet(args[1], true)
+	case "disable":
+		switch {
+		case len(args) == 1:
+			return claudeCtrSet("", false)
+		case len(args) == 2 && strings.Contains(args[1], "@") && !strings.HasPrefix(args[1], "-"):
+			return claudeCtrSet(args[1], false)
+		}
+		return fmt.Errorf("magpie claude-ctr disable takes an account's email or nothing\n%s", claudeCtrUsage)
+	case "recreate":
+		if len(args) != 2 || !strings.Contains(args[1], "@") || strings.HasPrefix(args[1], "-") {
+			return fmt.Errorf("magpie claude-ctr recreate takes the account's email\n%s", claudeCtrUsage)
+		}
+		return claudeCtrRecreate(args[1])
+	case "image":
+		if len(args) != 2 || args[1] != "build" {
+			return fmt.Errorf("magpie claude-ctr image takes build\n%s", claudeCtrUsage)
+		}
+		c, err := claudectr.Load()
+		if err != nil {
+			return err
+		}
+		if err := claudectr.BuildImage(context.Background(), c); err != nil {
+			return err
+		}
+		fmt.Println(green.Render("✓"), "built", claudectr.DefaultImage())
+		return nil
+	case "tools":
+		return claudeCtrTools(args[1:])
+	case "-h", "--help", "help":
+		fmt.Println(claudeCtrUsage)
+		return nil
+	}
+	return fmt.Errorf("magpie claude-ctr: unknown %q\n%s", args[0], claudeCtrUsage)
+}
+
+// claudeCtrSet turns an account's container on or off (email "" with off:
+// all of them), keeping the file's other settings.
+func claudeCtrSet(email string, on bool) error {
+	c, err := claudectr.Load()
+	if err != nil {
+		return err
+	}
+	if email == "" {
+		c.Enabled = false
+	} else {
+		if on {
+			c.Enabled = true
+		}
+		key := ""
+		for k := range c.Accounts {
+			if strings.EqualFold(k, email) {
+				key = k
+			}
+		}
+		if key == "" {
+			key = strings.TrimSpace(email)
+		}
+		if c.Accounts == nil {
+			c.Accounts = map[string]claudectr.Spec{}
+		}
+		s := c.Accounts[key]
+		v := on
+		s.Enabled = &v
+		c.Accounts[key] = s
+	}
+	if err := claudectr.Save(c); err != nil {
+		return err
+	}
+	switch {
+	case email == "":
+		fmt.Println(green.Render("✓"), "every Claude account runs on this machine again", muted.Render("("+claudectr.Path()+")"))
+	case on:
+		fmt.Println(green.Render("✓"), email, "runs in its own container from its next run", muted.Render("("+claudectr.Path()+")"))
+	default:
+		fmt.Println(green.Render("✓"), email, "runs on this machine again", muted.Render("("+claudectr.Path()+")"))
+	}
+	return nil
+}
+
+func claudeCtrRecreate(email string) error {
+	c, err := claudectr.Load()
+	if err != nil {
+		return err
+	}
+	t, err := claudeCtrTarget(c, email)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := t.Recreate(ctx); err != nil {
+		return err
+	}
+	fmt.Println(green.Render("✓"), "removed", t.Name, muted.Render("(made again by "+email+"'s next run)"))
+	return nil
+}
+
+// claudeCtrTarget is email's container, which must be turned on.
+func claudeCtrTarget(c claudectr.Config, email string) (*claudectr.Target, error) {
+	dir := filepath.Join("claude-accounts", claudectr.AccountKey(email))
+	t, err := claudectr.NewTarget(c, dir, "", gateway.Version)
+	if err != nil {
+		return nil, err
+	}
+	if t == nil {
+		return nil, fmt.Errorf("%s doesn't run in a container (magpie claude-ctr enable %s)", email, email)
+	}
+	return t, nil
+}
+
+func claudeCtrTools(args []string) error {
+	if len(args) == 0 || args[0] != "update" {
+		return fmt.Errorf("magpie claude-ctr tools takes update\n%s", claudeCtrUsage)
+	}
+	from := ""
+	for rest := args[1:]; len(rest) > 0; rest = rest[1:] {
+		switch {
+		case rest[0] == "--magpie" && len(rest) > 1:
+			from, rest = rest[1], rest[1:]
+		default:
+			return fmt.Errorf("magpie claude-ctr tools update: unknown %q\n%s", rest[0], claudeCtrUsage)
+		}
+	}
+	fmt.Println("downloading the newest Claude Code for Linux into", claudectr.ToolsDir(), "…")
+	v, err := claudectr.UpdateTools(context.Background(), gateway.Version, from, nil)
+	if err != nil {
+		return err
+	}
+	fmt.Println(green.Render("✓"), "Claude Code", v, "and magpie", gateway.Version, "for the containers", muted.Render("("+claudectr.ToolsDir()+")"))
+	return nil
+}
+
+func claudeCtrStatus() error {
+	c, err := claudectr.Load()
+	if err != nil {
+		return err
+	}
+	on := "off"
+	if c.Enabled {
+		on = "on"
+	}
+	fmt.Println("Claude accounts in containers:", on, muted.Render("("+claudectr.Path()+")"))
+	if !claudectr.HostOK {
+		fmt.Println(muted.Render("  this machine runs none: a Linux host only"))
+	}
+	if len(c.Accounts) == 0 {
+		fmt.Println(muted.Render("  no account (magpie claude-ctr enable <email>)"))
+		return nil
+	}
+	emails := make([]string, 0, len(c.Accounts))
+	for e := range c.Accounts {
+		emails = append(emails, e)
+	}
+	slices.Sort(emails)
+	for _, e := range emails {
+		t, err := claudeCtrTarget(c, e)
+		switch {
+		case err != nil:
+			fmt.Printf("  %s  %s\n", e, err)
+		case t == nil:
+			fmt.Printf("  %s  %s\n", e, muted.Render("on this machine"))
+		default:
+			fmt.Printf("  %s  %s  %s\n", e, t.Name, claudeCtrState(t))
+		}
+	}
+	return nil
+}
+
+// claudeCtrState is docker's word for the container's state.
+func claudeCtrState(t *claudectr.Target) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st, err := t.State(ctx)
+	switch {
+	case err != nil:
+		return err.Error()
+	case st == "":
+		return muted.Render("not made yet")
+	}
+	return st
+}

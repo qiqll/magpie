@@ -1,0 +1,231 @@
+package claudectr
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+)
+
+// HostOK is whether this machine runs accounts' containers: a Linux host
+// only. Docker Desktop (a Mac's, Windows') hands a container's connection
+// to host.docker.internal to the host as from 127.0.0.1, so a container
+// reaches every loopback service, magpie's gateway without a key among
+// them (T-304 spike, 3); there it waits for a network of the containers'
+// own (T-312). A var for tests.
+var HostOK = runtime.GOOS == "linux"
+
+// cli is the docker CLI's command, with the file's context or host.
+func (d Docker) command(ctx context.Context, args ...string) *exec.Cmd {
+	name := d.CLI
+	if name == "" {
+		name = "docker"
+	}
+	var pre []string
+	if d.Context != "" {
+		pre = append(pre, "--context", d.Context)
+	}
+	if d.Host != "" {
+		pre = append(pre, "-H", d.Host)
+	}
+	return exec.CommandContext(ctx, name, append(pre, args...)...)
+}
+
+// out runs the CLI, its output trimmed; its error says what it printed.
+func (d Docker) out(ctx context.Context, args ...string) (string, error) {
+	cmd := d.command(ctx, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	if err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return strings.TrimSpace(stdout.String()), fmt.Errorf("docker %s: %s", args[0], clip(msg))
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
+
+func clip(s string) string {
+	if len(s) > 400 {
+		return s[:400] + "…"
+	}
+	return s
+}
+
+// healthyFor is how long a container that answered is taken to be up
+// without asking again.
+const healthyFor = 60 * time.Second
+
+var ensuring sync.Map // a *sync.Mutex by container
+
+var healthy struct {
+	sync.Mutex
+	until map[string]time.Time // by container and spec
+	gw    map[string]string    // the network's gateway, by container
+}
+
+// Forget drops what is known of a container's health: the next run asks
+// again (recreate, disable).
+func Forget(name string) {
+	healthy.Lock()
+	for k := range healthy.until {
+		if strings.HasPrefix(k, name+"\x00") {
+			delete(healthy.until, k)
+		}
+	}
+	healthy.Unlock()
+}
+
+// Ensure has the account's container running and answering: made when
+// there is none, started when stopped, and Claude Code asked its version
+// in it. An error is the run's: the run never goes to this machine's
+// Claude Code instead (the owner's call, 2026-12-07).
+func (t *Target) Ensure(ctx context.Context) error {
+	if !HostOK {
+		return errors.New("Claude accounts run in containers on a Linux host only: on Docker Desktop a container reaches this computer's loopback, magpie's gateway included, without a key")
+	}
+	if err := os.MkdirAll(t.RunRoot, 0o700); err != nil {
+		return err
+	}
+	// one at a time a container: two runs finding none made it twice
+	mu, _ := ensuring.LoadOrStore(t.Name, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	defer mu.(*sync.Mutex).Unlock()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	healthy.Lock()
+	gw := healthy.gw[t.Name]
+	healthy.Unlock()
+	if gw == "" {
+		var err error
+		if gw, err = t.network(ctx); err != nil {
+			return err
+		}
+	}
+	t.Gateway = gw
+	t.AddHost = "host-gateway"
+	if runtime.GOOS == "linux" && gw != "" {
+		// the network's own gateway, where the callback listener is: the
+		// default host-gateway is docker0's, another network's
+		t.AddHost = gw
+	}
+	key := t.Name + "\x00" + t.Hash()
+	healthy.Lock()
+	ok := time.Now().Before(healthy.until[key])
+	healthy.Unlock()
+	if ok {
+		return nil
+	}
+	if err := t.up(ctx); err != nil {
+		return fmt.Errorf("Claude account %s's container %s: %w", t.Email, t.Name, err)
+	}
+	if err := t.health(ctx); err != nil {
+		return fmt.Errorf("Claude account %s's container %s doesn't answer: %w", t.Email, t.Name, err)
+	}
+	healthy.Lock()
+	if healthy.until == nil {
+		healthy.until, healthy.gw = map[string]time.Time{}, map[string]string{}
+	}
+	healthy.until[key] = time.Now().Add(healthyFor)
+	healthy.gw[t.Name] = gw
+	healthy.Unlock()
+	return nil
+}
+
+// network has the containers' network made, and is its gateway address.
+func (t *Target) network(ctx context.Context) (string, error) {
+	format := "{{range .IPAM.Config}}{{.Gateway}} {{end}}"
+	out, err := t.Docker.out(ctx, "network", "inspect", "-f", format, t.Network)
+	if err != nil {
+		if !strings.Contains(strings.ToLower(err.Error()), "not found") && !strings.Contains(strings.ToLower(err.Error()), "no such") {
+			return "", err
+		}
+		if _, err := t.Docker.out(ctx, "network", "create", "--driver", "bridge", t.Network); err != nil {
+			return "", err
+		}
+		if out, err = t.Docker.out(ctx, "network", "inspect", "-f", format, t.Network); err != nil {
+			return "", err
+		}
+	}
+	for _, f := range strings.Fields(out) {
+		if ip := net.ParseIP(f); ip != nil && ip.To4() != nil {
+			return f, nil
+		}
+	}
+	return "", nil
+}
+
+// up has the container running: made, started, or made again from the
+// settings when a stopped one was made from others. A running one made
+// from others is kept (a run may be in it), and said so.
+func (t *Target) up(ctx context.Context) error {
+	out, err := t.Docker.out(ctx, "inspect", "--type", "container", "-f", `{{.State.Running}} {{index .Config.Labels "magpie.spec"}}`, t.Name)
+	if err != nil {
+		if !strings.Contains(strings.ToLower(err.Error()), "no such") {
+			return err
+		}
+		return t.create(ctx)
+	}
+	running, spec, _ := strings.Cut(out, " ")
+	switch {
+	case running == "true" && spec != t.Hash():
+		log.Printf("claudectr: %s was made from other settings; it goes on as it is until `magpie claude-ctr recreate %s`", t.Name, t.Email)
+		return nil
+	case running == "true":
+		return nil
+	case spec != t.Hash():
+		if _, err := t.Docker.out(ctx, "rm", "-f", t.Name); err != nil {
+			return err
+		}
+		return t.create(ctx)
+	}
+	_, err = t.Docker.out(ctx, "start", t.Name)
+	return err
+}
+
+func (t *Target) create(ctx context.Context) error {
+	_, err := t.Docker.out(ctx, t.createArgs()...)
+	if err != nil && strings.Contains(err.Error(), t.Image) {
+		return fmt.Errorf("%w (build the image with `magpie claude-ctr image build`)", err)
+	}
+	return err
+}
+
+// health has the container's magpie check the account's folders are its
+// to write, and Claude Code say its version.
+func (t *Target) health(ctx context.Context) error {
+	_, err := t.Docker.out(ctx, "exec", "--user", t.Spec.user(), t.Name, t.Helper, RunCommand,
+		"--health", t.Spec.ctrConfig(), ctrRunRoot, "--", t.Claude, "--version")
+	return err
+}
+
+// Recreate removes the account's container: the next run makes it again
+// from the settings.
+func (t *Target) Recreate(ctx context.Context) error {
+	Forget(t.Name)
+	_, err := t.Docker.out(ctx, "rm", "-f", t.Name)
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "no such") {
+		return nil
+	}
+	return err
+}
+
+// State is docker's word for the container's state ("running",
+// "exited"), "" when there is none.
+func (t *Target) State(ctx context.Context) (string, error) {
+	out, err := t.Docker.out(ctx, "inspect", "--type", "container", "-f", "{{.State.Status}}", t.Name)
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "no such") {
+		return "", nil
+	}
+	return out, err
+}

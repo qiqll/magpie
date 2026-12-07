@@ -22,6 +22,7 @@ import (
 	"github.com/yetone/magpie/internal/ccswitchlink"
 	"github.com/yetone/magpie/internal/claudebridge"
 	"github.com/yetone/magpie/internal/claudecode"
+	"github.com/yetone/magpie/internal/claudectr" // flyingfish: claudectr
 	"github.com/yetone/magpie/internal/claudetui"
 	"github.com/yetone/magpie/internal/codexrelay"
 	"github.com/yetone/magpie/internal/davsync"
@@ -235,6 +236,9 @@ var (
 // Main runs magpie with os.Args, at the version the build was stamped with.
 func Main(v string) {
 	version = v
+	if ok, code := claudectr.Main(os.Args[1:]); ok { // flyingfish: claudectr
+		os.Exit(code) // flyingfish: claudectr
+	}
 	if coderun.Helping() {
 		// internal: a run_code script, in a process of its own; it reads
 		// and writes no file of magpie's
@@ -743,6 +747,8 @@ func run(args []string) error {
 		return githubCmd(args[1:])
 	case "claude-code":
 		return claudeCodeCmd(args[1:])
+	case "claude-ctr": // flyingfish: claudectr
+		return claudeCtrCmd(args[1:]) // flyingfish: claudectr
 	case "settings":
 		return settingsCmd(args[1:])
 	}

@@ -74,7 +74,7 @@ func (b *subscriptionBridge) compactAway(ctx context.Context, req *Request, owne
 		return b.unshelve(req, owner)
 	}
 	// where startRun put the conversation's session: the same folder
-	binary, binErr := claudeBinary()
+	binary, binErr := claudeBinaryIn(configDir) // flyingfish: claudectr
 	if binErr != nil {
 		return nil
 	}
@@ -90,7 +90,7 @@ func (b *subscriptionBridge) compactAway(ctx context.Context, req *Request, owne
 			return nil
 		}
 	}
-	to := claudeSessions(configDir, work)
+	to := claudeSessions(configDir, binary.inCtr(work)) // flyingfish: claudectr
 	// the runs waiting at this turn on another account of the provider,
 	// whose last prompt was large; whether their account is at its cap is
 	// read after, b.mu let go

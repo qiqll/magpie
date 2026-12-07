@@ -794,6 +794,7 @@ func randomToken() string {
 type claudeCLI struct {
 	path string
 	wsl  *wslrun.Tool
+	ctr  *ctrTarget // flyingfish: claudectr
 }
 
 // claudeBinary is this machine's Claude Code, or the one magpie downloaded
@@ -809,6 +810,9 @@ func claudeBinary() (claudeCLI, error) {
 }
 
 func (c claudeCLI) command(ctx context.Context, args ...string) *exec.Cmd {
+	if c.ctr != nil { // flyingfish: claudectr
+		return c.ctrCommand(ctx, c.path, args...)
+	}
 	if c.wsl != nil {
 		return c.wsl.Command(ctx, args...)
 	}
@@ -821,6 +825,9 @@ var claudeEuid = os.Geteuid
 // root is whether this Claude Code runs as root: magpie itself as root
 // (a server's or a container's), or a WSL distro's default user root.
 func (c claudeCLI) root() bool {
+	if c.ctr != nil { // flyingfish: claudectr
+		return *c.ctr.Spec.UID == 0
+	}
 	if c.wsl != nil {
 		return c.wsl.Root
 	}
@@ -865,6 +872,9 @@ var claudeEnvVars = []string{"ENABLE_CLAUDEAI_MCP_SERVERS", "DISABLE_AUTO_COMPAC
 // Claude Code is signed in to): for one in WSL, what of it goes in.
 func (c claudeCLI) env(env []string, configDir string) []string {
 	env = inClaudeDir(env, configDir)
+	if c.ctr != nil { // flyingfish: claudectr
+		return c.ctrEnv(env)
+	}
 	if c.wsl == nil {
 		return env
 	}
@@ -889,6 +899,9 @@ func (c claudeCLI) env(env []string, configDir string) []string {
 // A run the user's region hold keeps back (egress.Hold) gets its error,
 // and no Claude Code starts: a warm-up, a usage read or a turn alike.
 func (c claudeCLI) proxied(ctx context.Context, env []string) ([]string, error) {
+	if c.ctr != nil { // flyingfish: claudectr
+		return c.ctrProxied(ctx, env)
+	}
 	choice := claudeProxy(ctx)
 	if err := egress.Hold(ctx, choice); err != nil {
 		return nil, err
@@ -899,6 +912,9 @@ func (c claudeCLI) proxied(ctx context.Context, env []string) ([]string, error) 
 // file is where this Claude Code reads a file of magpie's at path: one in
 // WSL under the distro's mount of the drive.
 func (c claudeCLI) file(path string) string {
+	if c.ctr != nil { // flyingfish: claudectr
+		return c.ctr.Map(path)
+	}
 	if c.wsl != nil {
 		return c.wsl.Linux(path)
 	}
@@ -940,6 +956,9 @@ func (c claudeCLI) tuiWSLUnread() bool {
 
 // exe is magpie's own executable, as this Claude Code starts it.
 func (c claudeCLI) exe() (string, error) {
+	if c.ctr != nil { // flyingfish: claudectr
+		return c.ctr.Helper, nil
+	}
 	if c.wsl != nil {
 		return c.wsl.Exe()
 	}
@@ -1051,6 +1070,9 @@ func (b *subscriptionBridge) untrustedHere(req *Request, binary claudeCLI, confi
 // (clientWorkDir), "" when it names none here or its user hasn't trusted
 // it (untrustedHere): the run then works in magpie's (claudeWorkDir).
 func (b *subscriptionBridge) callerWork(req *Request, binary claudeCLI, configDir string) string {
+	if binary.ctr != nil { // flyingfish: claudectr
+		return ""
+	}
 	work := clientWorkDir(req)
 	if work != "" && b.untrustedHere(req, binary, configDir, work) {
 		return ""
@@ -1060,7 +1082,7 @@ func (b *subscriptionBridge) callerWork(req *Request, binary claudeCLI, configDi
 
 // startRun is start's Claude Code, from the saved session from when set.
 func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, configDir, owner string, from *savedSession) (*subscriptionRun, <-chan Event, error) {
-	binary, err := claudeBinary()
+	binary, err := claudeBinaryIn(configDir) // flyingfish: claudectr
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1087,7 +1109,7 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 			b.sweepRunSessions(claudeConfigDir())
 		}()
 	})
-	tmp, err := os.MkdirTemp("", claudeTempPrefix())
+	tmp, err := os.MkdirTemp(binary.tempRoot(), claudeTempPrefix()) // flyingfish: claudectr
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1107,7 +1129,7 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 	// user of the computer can list
 	token := randomToken()
 	callbackPath := filepath.Join(tmp, "callback")
-	if err := os.WriteFile(callbackPath, []byte(callbackBaseURL()+claudeMCPPath+token), 0o600); err != nil {
+	if err := os.WriteFile(callbackPath, []byte(binary.callbackBase()+claudeMCPPath+token), 0o600); err != nil { // flyingfish: claudectr
 		cleanup()
 		return nil, nil, err
 	}
@@ -1168,7 +1190,7 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 	case binary.wsl == nil:
 		// its session is kept on disk, for a turn after it is let go to
 		// go on with it (claudeSessions)
-		sessions = claudeSessions(configDir, work)
+		sessions = claudeSessions(configDir, binary.inCtr(work)) // flyingfish: claudectr
 		args = slices.DeleteFunc(args, func(a string) bool { return a == "--no-session-persistence" })
 		// a caller's folder keeps its own sessions beside the runs': only
 		// the runs' are swept there, known by their ids (bridgesid)
@@ -1237,7 +1259,7 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 	if from == nil && !req.told && sessions != nil && claudePrintWhy(req, binary) == "" {
 		// the interactive mode is given the conversation as Claude Code's
 		// own transcript, and typed its last turn (replaySession)
-		if from = replaySession(sessions, work, model, req); from != nil {
+		if from = replaySession(sessions, binary.inCtr(work), model, req); from != nil { // flyingfish: claudectr
 			req.replayed = true
 			defer from.discard() // unless the run took it
 		}
@@ -1955,6 +1977,9 @@ func writeGuard(path, body string) error {
 // tuiCommand is the interactive mode's helper (claudetui) running this
 // Claude Code with the -p arguments args; tuiEnv adds to its environment.
 func (c claudeCLI) tuiCommand(ctx context.Context, args ...string) (*exec.Cmd, error) {
+	if c.ctr != nil { // flyingfish: claudectr
+		return c.ctrCommand(ctx, c.ctr.Helper, append([]string{claudetui.Command, c.path}, args...)...), nil
+	}
 	// the helper runs here, on Windows for Claude Code in WSL too: magpie
 	// itself, not exe, which is magpie as the distro starts it (/mnt/c/…)
 	helper, err := os.Executable()
