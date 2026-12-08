@@ -48,6 +48,9 @@ func cliFor(agent string) (agentCLI, bool) {
 		// not put on PATH
 		return agentCLI{Name: "Claude Code", find: func() string {
 			c, ok := findClaudeCLI()
+			if ok && c.ctr != nil { // flyingfish: claudectr
+				return "a container's"
+			}
 			if ok && c.wsl != nil {
 				return "wsl:" + c.wsl.Distro
 			}

@@ -146,6 +146,7 @@ func printClaudeRuns() {
 		if r.RSS > 0 {
 			tail = append(tail, bytesSize(uint64(r.RSS)))
 		}
+		tail = append(tail, ctrRunSaid(r)...) // flyingfish: claudectr
 		if r.Account != "" {
 			tail = append(tail, r.Account)
 		}

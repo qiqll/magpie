@@ -41,6 +41,10 @@ type Config struct {
 	// Callback is where the MCP callback listener binds: "" or "auto" for
 	// the network's gateway address (Linux), else host:port
 	Callback string `json:"callback,omitempty"`
+	// SignIn is "container" for a new Claude account's sign-in in a
+	// one-off container of Defaults (the code its page shows pasted), ""
+	// for this machine's Claude Code (the owner's first version)
+	SignIn   string `json:"signIn,omitempty"`
 	Defaults Spec   `json:"defaults"`
 	// Accounts are by the account's email, each over Defaults
 	Accounts map[string]Spec `json:"accounts,omitempty"`
@@ -67,6 +71,9 @@ type Spec struct {
 	WorkDir   string            `json:"workDir,omitempty"`
 	Hostname  string            `json:"hostname,omitempty"`
 	Env       map[string]string `json:"env,omitempty"`
+	// IdleStopMinutes stops a container that has run nothing this long (0:
+	// never); the next run starts it again
+	IdleStopMinutes int `json:"idleStopMinutes,omitempty"`
 }
 
 // builtin is what a Spec left unset is: a plain developer's box (the
@@ -110,6 +117,9 @@ func (s Spec) over(o Spec) Spec {
 	if o.Hostname != "" {
 		s.Hostname = o.Hostname
 	}
+	if o.IdleStopMinutes > 0 {
+		s.IdleStopMinutes = o.IdleStopMinutes
+	}
 	if len(o.Env) > 0 {
 		env := maps.Clone(s.Env)
 		if env == nil {
@@ -123,6 +133,11 @@ func (s Spec) over(o Spec) Spec {
 
 // Path is claude-containers.json's.
 func Path() string { return filepath.Join(settings.Dir(), "claude-containers.json") }
+
+// AccountsDir holds the saved Claude accounts' config directories, each
+// named by AccountKey (provider's claudeDirsRoot): an account removed, or
+// handed over to Claude Code itself, has none there.
+func AccountsDir() string { return filepath.Join(settings.Dir(), "claude-accounts") }
 
 // Load reads the file: a Config with nothing on when there is none. A
 // file that can't be read or parsed is an error, never "off": which

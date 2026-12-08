@@ -11,7 +11,7 @@ import (
 // SSH_*, a Mac's __CF* and XPC_*), and HOME, USER, PATH, LANG, TZ and SHELL
 // are the container's own, set as it was made.
 func allowed(name string) bool {
-	if name == ShimEnv {
+	if name == ShimEnv || name == RunEnv || name == LoginEnv {
 		return false
 	}
 	for _, p := range []string{"CLAUDE_", "DISABLE_", "MAGPIE_CLAUDE_"} {

@@ -39,6 +39,9 @@ type ClaudeRun struct {
 	Ends time.Time `json:"ends,omitzero"`
 	// RSS is Claude Code's resident memory in bytes, 0 when not read.
 	RSS int64 `json:"rss,omitempty"`
+
+	Container string `json:"container,omitempty"` // flyingfish: claudectr
+	CtrPID    int    `json:"ctrPid,omitempty"`    // flyingfish: claudectr
 }
 
 // ClaudeRuns is what ClaudeRunsPath answers.
@@ -87,6 +90,7 @@ func (b *subscriptionBridge) claudeRunList() ClaudeRuns {
 		}
 		user, _ := ownerAccount(r.owned())
 		c := ClaudeRun{PID: r.pid(), Model: r.model, Account: user, Started: r.started, State: "answering", Since: active, Ends: ends}
+		c.Container, c.CtrPID = ctrRunOf(r) // flyingfish: claudectr
 		switch {
 		case !s.idle.IsZero():
 			c.State, c.Since = "idle", s.idle
@@ -97,15 +101,16 @@ func (b *subscriptionBridge) claudeRunList() ClaudeRuns {
 			c.Since = r.started
 		}
 		if tree != nil {
-			if rss, ok := claudeRunRSS(tree); ok {
+			if rss, ok := ctrRunRSS(r, tree); ok { // flyingfish: claudectr
 				c.RSS = rss
 			}
 		}
 		out.Runs = append(out.Runs, c)
 	}
 	slices.SortFunc(out.Runs, func(a, b ClaudeRun) int { return a.Started.Compare(b.Started) })
+	inCtrs := ctrLive() // flyingfish: claudectr
 	claudeRoom.mu.Lock()
-	out.Live = claudeRoom.live
+	out.Live = claudeRoom.live + inCtrs // flyingfish: claudectr
 	claudeRoom.mu.Unlock()
 	out.Most, out.MostWhy = claudeRunsMost()
 	return out

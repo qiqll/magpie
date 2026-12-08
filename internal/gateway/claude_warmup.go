@@ -555,7 +555,7 @@ func logSafe(s string) string {
 // left once the head is gone is ended with it, and on Windows when magpie
 // exits mid-run.
 func runClaudeTree(ctx context.Context, cmd *exec.Cmd, what string) error {
-	room, err := claudeRoom.take(ctx, what)
+	room, err := roomForCmd(cmd).take(ctx, what) // flyingfish: claudectr
 	if err != nil {
 		return err
 	}

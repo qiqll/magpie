@@ -261,11 +261,14 @@ func (t *Target) labels() []string {
 // Hash is what the container was made from: a container whose label
 // differs was made from other settings.
 func (t *Target) Hash() string {
+	spec := t.Spec
+	// when it stops is no setting of the container's own
+	spec.IdleStopMinutes = 0
 	b, _ := json.Marshal(struct {
 		Spec                    Spec
 		Image, Network, AddHost string
 		Maps                    []Map
-	}{t.Spec, t.Image, t.Network, t.AddHost, t.mounts()})
+	}{spec, t.Image, t.Network, t.AddHost, t.mounts()})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])[:12]
 }
@@ -281,19 +284,10 @@ func (t *Target) mounts() []Map {
 // account's secret; every run's are given to its exec alone.
 func (t *Target) createArgs() []string {
 	s := t.Spec
-	args := []string{"run", "-d", "--pull", "never", "--init", "--restart", "unless-stopped", "--name", t.Name, "--hostname", s.Hostname,
-		"--user", s.user(),
-		"--cpus", strconv.FormatFloat(s.CPUs, 'f', -1, 64),
-		"--memory", strconv.Itoa(s.MemoryMiB) + "m", "--memory-swap", strconv.Itoa(s.MemoryMiB) + "m",
-		"--pids-limit", strconv.Itoa(s.PidsLimit),
-		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
-		"--tmpfs", "/tmp:size=512m,mode=1777",
-		"--tmpfs", ctrPids + ":size=1m,mode=0700,uid=" + strconv.Itoa(*s.UID) + ",gid=" + strconv.Itoa(*s.GID),
-		// home is the container's own, gone with it: the account's state is
-		// in its config folder, mounted inside
-		"--tmpfs", s.Home + ":size=256m,mode=0700,uid=" + strconv.Itoa(*s.UID) + ",gid=" + strconv.Itoa(*s.GID),
-		"--network", t.Network,
-	}
+	args := append([]string{"run", "-d", "--pull", "never", "--init", "--restart", "unless-stopped", "--name", t.Name},
+		s.hardened()...)
+	args = append(args, "--tmpfs", ctrPids+":size=1m,mode=0700,uid="+strconv.Itoa(*s.UID)+",gid="+strconv.Itoa(*s.GID),
+		"--network", t.Network)
 	for _, m := range t.mounts() {
 		mode := "rw"
 		if m.Ctr == ctrTools() {
@@ -304,6 +298,32 @@ func (t *Target) createArgs() []string {
 	if t.AddHost != "" {
 		args = append(args, "--add-host", "host.docker.internal:"+t.AddHost)
 	}
+	args = append(args, s.envArgs()...)
+	for _, l := range t.labels() {
+		args = append(args, "--label", l)
+	}
+	return append(args, "-w", s.WorkDir, t.Image, "sleep", "infinity")
+}
+
+// hardened are the flags every container of s is made with, a sign-in's
+// too: its user, limits and a home of its own, nothing of the system
+// writable.
+func (s Spec) hardened() []string {
+	return []string{"--hostname", s.Hostname,
+		"--user", s.user(),
+		"--cpus", strconv.FormatFloat(s.CPUs, 'f', -1, 64),
+		"--memory", strconv.Itoa(s.MemoryMiB) + "m", "--memory-swap", strconv.Itoa(s.MemoryMiB) + "m",
+		"--pids-limit", strconv.Itoa(s.PidsLimit),
+		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
+		"--tmpfs", "/tmp:size=512m,mode=1777",
+		// home is the container's own, gone with it: the account's state is
+		// in its config folder, mounted inside
+		"--tmpfs", s.Home + ":size=256m,mode=0700,uid=" + strconv.Itoa(*s.UID) + ",gid=" + strconv.Itoa(*s.GID),
+	}
+}
+
+// envArgs are the container's own variables: its user's, and the spec's.
+func (s Spec) envArgs() []string {
 	env := map[string]string{"HOME": s.Home, "USER": s.User, "LOGNAME": s.User}
 	for k, v := range s.Env {
 		env[k] = v
@@ -313,14 +333,12 @@ func (t *Target) createArgs() []string {
 			env["TZ"] = tz
 		}
 	}
+	var args []string
 	for _, k := range sortedKeys(env) {
 		// the spec's values aren't secrets: the container's settings
 		args = append(args, "-e", k+"="+env[k])
 	}
-	for _, l := range t.labels() {
-		args = append(args, "--label", l)
-	}
-	return append(args, "-w", s.WorkDir, t.Image, "sleep", "infinity")
+	return args
 }
 
 func sortedKeys(m map[string]string) []string {
@@ -360,16 +378,23 @@ type ShimSpec struct {
 	Pids    string `json:"pids"`
 	Every   int    `json:"every"`
 	TTL     int    `json:"ttl"`
+	// MemoryMiB is the container's memory, which bounds how many of its
+	// runs it holds (the gateway's room for it)
+	MemoryMiB int `json:"memoryMiB,omitempty"`
 }
 
 // ShimEnv carries ShimSpec to the shim. It is not passed on into the
 // container (allowed).
 const ShimEnv = "MAGPIE_CTR_SPEC"
 
+// RunEnv names a run's id for the shim to use, so the gateway that set it
+// finds the run's pid in the container (RunPID). It is not passed on.
+const RunEnv = "MAGPIE_CTR_RUN"
+
 // ShimSpec is t's.
 func (t *Target) ShimSpec() ShimSpec {
 	return ShimSpec{Docker: t.Docker, Name: t.Name, User: t.Spec.user(), Helper: t.Helper, Maps: t.maps,
-		Work: t.Spec.WorkDir, RunRoot: t.RunRoot, Pids: t.Pids, Every: t.Every, TTL: t.TTL}
+		Work: t.Spec.WorkDir, RunRoot: t.RunRoot, Pids: t.Pids, Every: t.Every, TTL: t.TTL, MemoryMiB: t.Spec.MemoryMiB}
 }
 
 // ShimEnvValue is ShimEnv's entry for a run in t.
@@ -378,8 +403,10 @@ func (t *Target) ShimEnvValue() string {
 	return ShimEnv + "=" + string(b)
 }
 
-func readShimSpec() (ShimSpec, error) {
-	v := os.Getenv(ShimEnv)
+func readShimSpec() (ShimSpec, error) { return ParseShimSpec(os.Getenv(ShimEnv)) }
+
+// ParseShimSpec is ShimEnv's value v, as the shim reads it.
+func ParseShimSpec(v string) (ShimSpec, error) {
 	if v == "" {
 		return ShimSpec{}, errors.New(ShimEnv + " is not set")
 	}

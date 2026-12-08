@@ -35,12 +35,21 @@ func wrapper(args []string) int {
 	health := fs.Bool("health", false, "check the folders before -- are writable, then run the command")
 	killAfter := fs.Int("kill-after", 3000, "SIGKILL this long after a stale lease's SIGTERM, ms")
 	delay := fs.Int("start-delay", 0, "wait this long before starting, ms (tests)")
+	mem := fs.Bool("mem", false, "print the container's memory in use, in bytes")
+	cgroup := fs.String("cgroup", "/sys/fs/cgroup", "the container's cgroup folder (tests)")
+	sweepDir := fs.String("sweep", "", "remove what in this folder went unchanged --older seconds")
+	older := fs.Int("older", 3600, "--sweep's age, seconds")
 	if err := fs.Parse(args); err != nil {
 		return 125
 	}
 	rest := fs.Args()
-	if *health {
+	switch {
+	case *health:
 		return checkHealth(rest)
+	case *mem:
+		return printMemory(*cgroup)
+	case *sweepDir != "":
+		return sweepOld(*sweepDir, time.Duration(*older)*time.Second)
 	}
 	if !runIDRe.MatchString(*id) {
 		fmt.Fprintln(os.Stderr, RunCommand+": bad --id")
@@ -76,6 +85,16 @@ func wrapper(args []string) int {
 	sid := c.Process.Pid
 	_ = os.WriteFile(pidFile, []byte(strconv.Itoa(sid)), 0o600)
 	defer os.Remove(pidFile)
+	if *lease != "" {
+		// beside the lease, where the host reads it (RunPID): the pid in
+		// the container's own namespace, for the gateway's list of runs
+		at := filepath.Join(filepath.Dir(*lease), pidPrefix+*id)
+		if f, err := os.OpenFile(at, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600); err == nil {
+			_, _ = f.WriteString(strconv.Itoa(sid))
+			_ = f.Close()
+			defer os.Remove(at)
+		}
+	}
 	done := make(chan error, 1)
 	go func() { done <- c.Wait() }()
 	tick := time.NewTicker(leaseCheck)
@@ -178,4 +197,58 @@ func checkHealth(args []string) int {
 	c := proc.Command(args[i+1], args[i+2:]...)
 	c.Stdout, c.Stderr = os.Stdout, os.Stderr
 	return exitOf(c.Run())
+}
+
+// printMemory prints what the container's cgroup uses, in bytes: cgroup
+// v2's memory.current, else v1's memory.usage_in_bytes. Inside a container
+// the cgroup folder is the container's own.
+func printMemory(root string) int {
+	for _, f := range []string{filepath.Join(root, "memory.current"), filepath.Join(root, "memory", "memory.usage_in_bytes")} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		if n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); err == nil && n >= 0 {
+			fmt.Println(n)
+			return 0
+		}
+	}
+	fmt.Fprintln(os.Stderr, RunCommand+": no cgroup memory under", root)
+	return 1
+}
+
+// sweepOld removes what in dir went unchanged for older: what Claude
+// Code's runs left in the container's /tmp (claude-<uid> folders, their
+// task outputs), a tmpfs that holds memory until the container goes. A
+// link is removed as a link.
+func sweepOld(dir string, older time.Duration) int {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, RunCommand+":", err)
+		return 1
+	}
+	cut := time.Now().Add(-older)
+	for _, e := range ents {
+		p := filepath.Join(dir, e.Name())
+		if newest(p).After(cut) {
+			continue
+		}
+		_ = os.RemoveAll(p)
+	}
+	return 0
+}
+
+// newest is the latest change under p, links not followed.
+func newest(p string) time.Time {
+	var at time.Time
+	_ = filepath.WalkDir(p, func(_ string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if fi, err := d.Info(); err == nil && fi.ModTime().After(at) {
+			at = fi.ModTime()
+		}
+		return nil
+	})
+	return at
 }

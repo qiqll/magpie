@@ -169,6 +169,9 @@ func claudeCtrStatus() error {
 	if !claudectr.HostOK {
 		fmt.Println(muted.Render("  this machine runs none: a Linux host only"))
 	}
+	if c.SignIn == "container" {
+		fmt.Println(muted.Render("  a new account signs in in a container of its own (signIn), its page's code pasted"))
+	}
 	if len(c.Accounts) == 0 {
 		fmt.Println(muted.Render("  no account (magpie claude-ctr enable <email>)"))
 		return nil
@@ -205,4 +208,18 @@ func claudeCtrState(t *claudectr.Target) string {
 		return muted.Render("not made yet")
 	}
 	return st
+}
+
+// ctrRunSaid is what `magpie claude-code runs` says of a run in an
+// account's container: which one, and its Claude Code's pid there (the
+// pid before it is the shim's on this machine).
+func ctrRunSaid(r gateway.ClaudeRun) []string {
+	if r.Container == "" {
+		return nil
+	}
+	s := "in " + r.Container
+	if r.CtrPID > 0 {
+		s += fmt.Sprintf(", pid %d there", r.CtrPID)
+	}
+	return []string{s}
 }

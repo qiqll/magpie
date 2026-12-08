@@ -7,7 +7,6 @@ package gateway
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -22,7 +21,6 @@ import (
 
 	"github.com/yetone/magpie/internal/claudectr"
 	"github.com/yetone/magpie/internal/egress"
-	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/proc"
 )
 
@@ -90,75 +88,41 @@ func (c claudeCLI) ctrCommand(ctx context.Context, name string, args ...string) 
 	return cmd
 }
 
-// ctrEnv is env with the shim told the container; the shim passes on into
-// it what Claude Code's run reads, and nothing of this machine's.
+// ctrEnv is env with the shim told the container, and the run's id (so
+// the run's pid there is found, ctrRunOf); the shim passes on into it what
+// Claude Code's run reads, and nothing of this machine's.
 func (c claudeCLI) ctrEnv(env []string) []string {
-	env = slices.DeleteFunc(slices.Clone(env), func(e string) bool { return strings.HasPrefix(e, claudectr.ShimEnv+"=") })
-	return append(env, c.ctr.ShimEnvValue())
+	env = slices.DeleteFunc(slices.Clone(env), func(e string) bool {
+		return strings.HasPrefix(e, claudectr.ShimEnv+"=") || strings.HasPrefix(e, claudectr.RunEnv+"=")
+	})
+	return append(env, c.ctr.ShimEnvValue(), claudectr.RunEnv+"="+randomToken()[:16])
 }
+
+// ctrLinux is whether this is a Linux host, whose containers reach it at
+// their network's gateway address only; a var for tests.
+var ctrLinux = runtime.GOOS == "linux"
 
 // ctrProxied is proxied for a run in a container: the proxy on this
 // computer's loopback named by host.docker.internal, which the container
-// reaches it by. A SOCKS proxy's bridge listens on loopback, which a Linux
-// host's containers don't reach.
+// reaches it by, and a SOCKS proxy's HTTP bridge on the containers'
+// network's gateway address on a Linux host, where they reach it.
 func (c claudeCLI) ctrProxied(ctx context.Context, env []string) ([]string, error) {
 	choice := claudeProxy(ctx)
 	if err := egress.Hold(ctx, choice); err != nil {
 		return nil, err
 	}
-	out, err := netproxy.EnvForBunWith(choice, env, runtime.GOOS != "linux")
-	if err != nil {
-		if strings.Contains(err.Error(), "SOCKS") {
-			return nil, errors.New("the proxy for Claude is SOCKS, which Claude Code can't use, and magpie's HTTP bridge to it is on this computer's loopback, which an account's container doesn't reach: set an http:// proxy for it instead")
-		}
-		return nil, err
+	at := ""
+	if gw := c.ctr.Gateway; ctrLinux && gw != "" && ctrLocalAddr(gw) {
+		at = gw
 	}
-	return ctrProxyEnv(out), nil
+	return claudectr.Proxied(choice, env, ctrLinux, at)
 }
 
-// ctrProxyEnv is env's proxies as a container reaches them: a loopback
-// address is host.docker.internal, and that name never goes through one.
-func ctrProxyEnv(env []string) []string {
-	out := make([]string, 0, len(env)+1)
-	noProxy := false
-	for _, e := range env {
-		k, v, _ := strings.Cut(e, "=")
-		switch strings.ToUpper(k) {
-		case "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY":
-			e = k + "=" + ctrHostAddr(v)
-		case "NO_PROXY":
-			noProxy = true
-			if v == "" {
-				e = k + "=host.docker.internal"
-			} else {
-				e = k + "=" + v + ",host.docker.internal"
-			}
-		}
-		out = append(out, e)
-	}
-	if !noProxy {
-		out = append(out, "NO_PROXY=host.docker.internal")
-	}
-	return out
-}
-
-// ctrHostAddr is URL v with a loopback host named host.docker.internal.
-func ctrHostAddr(v string) string {
-	u, err := netproxy.Parse(v)
-	if err != nil || u.Host == "" {
-		return v
-	}
-	switch strings.ToLower(u.Hostname()) {
-	case "127.0.0.1", "localhost", "::1":
-		if p := u.Port(); p != "" {
-			u.Host = net.JoinHostPort("host.docker.internal", p)
-		} else {
-			u.Host = "host.docker.internal"
-		}
-		return u.String()
-	}
-	return v
-}
+// ctrProxyEnv and ctrHostAddr are claudectr's, a sign-in's container's too.
+var (
+	ctrProxyEnv = claudectr.ProxyEnv
+	ctrHostAddr = claudectr.HostAddr
+)
 
 // callbackBase is where a run's MCP helper hands a tool call back: the
 // containers' listener for a run in one, else the gateway.
@@ -254,19 +218,9 @@ func ctrCallback(bind, gw string) (string, error) {
 	return u, nil
 }
 
-// ctrLocalAddr is whether ip is one of this computer's own addresses.
-var ctrLocalAddr = func(ip string) bool {
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return false
-	}
-	for _, a := range addrs {
-		if n, ok := a.(*net.IPNet); ok && n.IP.String() == ip {
-			return true
-		}
-	}
-	return false
-}
+// ctrLocalAddr is whether ip is one of this computer's own addresses; a
+// var for tests.
+var ctrLocalAddr = claudectr.LocalAddr
 
 // ctrMCPCall is a container's run's tool call: answered by the bridge
 // whose run the token is, as the gateway's own path would; any other is

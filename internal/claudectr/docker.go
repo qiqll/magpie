@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -110,21 +111,10 @@ func (t *Target) Ensure(ctx context.Context) error {
 		return err
 	}
 	t.dropStale()
-	healthy.Lock()
-	gw := healthy.gw[t.Name]
-	healthy.Unlock()
-	if gw == "" {
-		var err error
-		if gw, err = t.network(ctx); err != nil {
-			return err
-		}
-	}
-	t.Gateway = gw
-	t.AddHost = "host-gateway"
-	if runtime.GOOS == "linux" && gw != "" {
-		// the network's own gateway, where the callback listener is: the
-		// default host-gateway is docker0's, another network's
-		t.AddHost = gw
+	used(t.Name)
+	gw, err := t.hostAddr(ctx)
+	if err != nil {
+		return err
 	}
 	key := t.Name + "\x00" + t.Hash()
 	if os.Remove(filepath.Join(t.RunRoot, recheck)) == nil {
@@ -154,6 +144,67 @@ func (t *Target) Ensure(ctx context.Context) error {
 	healthy.gw[t.Name] = gw
 	healthy.Unlock()
 	return nil
+}
+
+// hostAddr has the containers' network made, and sets Gateway and
+// AddHost from it, as the container is made; it is the gateway address.
+func (t *Target) hostAddr(ctx context.Context) (string, error) {
+	healthy.Lock()
+	gw := healthy.gw[t.Name]
+	healthy.Unlock()
+	if gw == "" {
+		var err error
+		if gw, err = t.network(ctx); err != nil {
+			return "", err
+		}
+	}
+	t.Gateway = gw
+	t.AddHost = "host-gateway"
+	if runtime.GOOS == "linux" && gw != "" {
+		// the network's own gateway, where the callback listener is: the
+		// default host-gateway is docker0's, another network's
+		t.AddHost = gw
+	}
+	return gw, nil
+}
+
+// lastUsed is when a run last asked for each container (Ensure), for
+// idleStopMinutes; a container not asked since magpie started counts from
+// then.
+var lastUsed struct {
+	sync.Mutex
+	at    map[string]time.Time
+	since time.Time
+}
+
+func init() { lastUsed.since = time.Now() }
+
+func used(name string) {
+	lastUsed.Lock()
+	if lastUsed.at == nil {
+		lastUsed.at = map[string]time.Time{}
+	}
+	lastUsed.at[name] = time.Now()
+	lastUsed.Unlock()
+}
+
+// usedLately is whether a run asked for the container in the last minute:
+// its run may be about to start in it, not counted yet (it takes its room
+// after Ensure).
+func usedLately(name string) bool {
+	lastUsed.Lock()
+	defer lastUsed.Unlock()
+	at, ok := lastUsed.at[name]
+	return ok && time.Since(at) < time.Minute
+}
+
+func usedAt(name string) time.Time {
+	lastUsed.Lock()
+	defer lastUsed.Unlock()
+	if at, ok := lastUsed.at[name]; ok {
+		return at
+	}
+	return lastUsed.since
 }
 
 // recheck, in an account's run folder, is a shim's word that its docker
@@ -198,7 +249,7 @@ func (t *Target) daemonOK(ctx context.Context) error {
 func (t *Target) dropStale() {
 	ents, _ := os.ReadDir(t.RunRoot)
 	for _, e := range ents {
-		if !strings.HasPrefix(e.Name(), ".lease-") {
+		if !strings.HasPrefix(e.Name(), ".lease-") && !strings.HasPrefix(e.Name(), pidPrefix) {
 			continue
 		}
 		if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > 10*time.Minute {
@@ -297,4 +348,31 @@ func (t *Target) State(ctx context.Context) (string, error) {
 		return "", nil
 	}
 	return out, err
+}
+
+// pidPrefix starts the file, beside a run's lease, that the wrapper writes
+// the run's pid in the container to.
+const pidPrefix = ".pid-"
+
+// memCgroup is the cgroup folder Memory has the container read, "" for
+// its own (tests).
+var memCgroup = ""
+
+// Memory is what the container of spec's runs uses, in bytes: its
+// cgroup's memory.current, asked of the container's magpie, as every run
+// there counts against the container's limit.
+func Memory(ctx context.Context, spec ShimSpec) (int64, error) {
+	args := []string{"exec", "--user", spec.User, spec.Name, spec.Helper, RunCommand, "--mem"}
+	if memCgroup != "" {
+		args = append(args, "--cgroup", memCgroup)
+	}
+	out, err := spec.Docker.out(ctx, args...)
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("the container's memory: %q", clip(out))
+	}
+	return n, nil
 }

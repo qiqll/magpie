@@ -9,9 +9,11 @@ container, and Claude Code inside keeps the sign-in fresh as it does on the
 host. The user's own account (Claude Code's own `~/.claude`) never runs in a
 container.
 
-Phase 1 of the design is what this page describes. Phase 2 (reconciling
-containers with accounts, per-container room and memory, sign-in inside the
-container, the SOCKS bridge on the containers' network) is not done yet.
+Phases 1 and 2 of the design are what this page describes: the runs in
+containers, and the containers kept in step with the accounts
+(Reconciling), each with its own room and memory, the runs' pids there,
+sign-in in a one-off container when asked, and a SOCKS proxy's bridge on
+the containers' network.
 
 ## Source of truth
 
@@ -20,12 +22,13 @@ container, the SOCKS bridge on the containers' network) is not done yet.
   a container only when its own entry under `accounts` (by email) has
   `"enabled": true` too. `defaults` and each account's entry set `cpus`,
   `memoryMiB`, `pidsLimit`, `user`, `uid`, `gid`, `home`, `workDir`,
-  `hostname` and `env` (TZ, LANG, SHELL…), field by field
-  (`Spec.over`). Unset, the box is a plain developer's: user `dev`, uid
+  `hostname`, `env` (TZ, LANG, SHELL…) and `idleStopMinutes`, field by
+  field (`Spec.over`). Unset, the box is a plain developer's: user `dev`, uid
   1000, `/home/dev`, `/home/dev/work`, hostname `devbox`, 1 CPU, 1 GiB,
   512 pids, `SHELL=/bin/bash`, `LANG=en_US.UTF-8`, TZ the host's.
-  `image`, `network`, `docker` (`cli`, `context`, `host`) and `callback`
-  (`auto` or `host:port`) apply to all.
+  `image`, `network`, `docker` (`cli`, `context`, `host`), `callback`
+  (`auto` or `host:port`) and `signIn` (`container`, or unset for this
+  machine) apply to all.
 - A file that can't be read or parsed is an error for every saved
   account's run, never "off" (`claudectr.Load`).
 - `magpie claude-ctr status|enable <email>|disable [<email>]|recreate
@@ -145,9 +148,73 @@ reached at that address itself. An unspecified address (`0.0.0.0`) is
 refused.
 
 A proxy on the host's loopback is named `host.docker.internal` in the
-container, and `NO_PROXY` gets `host.docker.internal`. A SOCKS proxy is
-refused on Linux: its HTTP bridge listens on loopback, which the
-containers don't reach (Phase 2).
+container, and `NO_PROXY` gets `host.docker.internal`. A SOCKS proxy's
+HTTP bridge (Claude Code takes http:// proxies only) listens on the
+containers' network's gateway address on Linux (`netproxy.BridgeOn`,
+`claudectr.Proxied`), where they reach this computer; anything that
+reaches that address can use the bridge, as the containers can the proxy.
+With a gateway that is none of this computer's (rootless docker), a SOCKS
+proxy is refused: set an http:// one.
+
+### Room, memory and pids
+
+A run in a container takes its place in its container's own room
+(`claudeCLI.room`, `roomForCmd` in `internal/gateway/claude_ctr_room.go`),
+never in this machine's `claudeRoom`: as many as its `memoryMiB` holds
+(`runsFor`, 1 GiB 6). A full room lets go of its own runs only
+(`claudeRoomT.holds`): one account's container full never lets go of
+another account's run, nor of one on this machine, and this machine's
+room full never lets go of a container's. The room a run took is found
+again from its command's environment (the shim's spec), for a one-off
+(`runClaudeTree`), an abort's `leave` and the list of runs.
+
+The shim's tree on this machine is a docker CLI, so what a run holds is
+its container's cgroup `memory.current`, asked of the container's magpie
+(`claude-ctr-run --mem`, `claudectr.Memory`, kept 5s). A run is kept for
+its next turn while the container holds less than three quarters of its
+memory (`ctrRunBudget`), every run there counted.
+
+The gateway names each run (`MAGPIE_CTR_RUN`, never passed in), and the
+wrapper writes the run's pid in the container beside its lease
+(`.pid-<id>`). `/v1/magpie/claude-runs` gives a run's `container` and
+`ctrPid` (read with `O_NOFOLLOW`, a number only), and `magpie claude-code
+runs` says them.
+
+### Reconciling
+
+`keepCtrsReconciled` runs `claudectr.Reconcile` as the gateway starts and
+every 10 minutes. A machine that never had `claude-containers.json` asks
+docker nothing, and a file that can't be read changes nothing. For each
+container named `<brand>-claude-<key>`:
+
+- its account removed or handed over to Claude Code itself (no folder in
+  `claude-accounts`), or no longer turned on: removed;
+- made from other settings (`magpie.spec`): removed, and made again at
+  once when it was running;
+- idle past its `idleStopMinutes` (since a run last asked for it, or since
+  magpie started): stopped; the next run starts it;
+- idle otherwise: what runs left in its `/tmp` (a tmpfs, the container's
+  memory) unchanged for an hour is removed (`claude-ctr-run --sweep`).
+
+A container with a run in it (its room not empty, or a lease touched in
+the last 30s: a run of another process) is left for the next look. A
+sign-in's container left over an hour (`<brand>-claude-signin-<unix
+time>-…`) is removed. The tools past the two newest Claude Codes and
+magpies go, never this magpie's version, and copies left half-made.
+
+### Sign-in in a container
+
+With `"signIn": "container"`, a new account's `claude auth login`, and the
+`auth status` after it, run in a one-off container (`claudectr.NewSignIn`,
+the `claude-ctr-login` shim, `internal/provider/claude_signin_ctr.go`):
+`docker run --rm -i`, made as an account's container is from `defaults`,
+the same image and network, the sign-in's folder mounted as its config
+folder, the tools read-only, variables by name only. Nothing there opens
+the page, so Claude Code prints it and the page shows a code to paste,
+which goes in as the run's input. A sign-in canceled sends the shim
+SIGTERM, which removes the container. A container that can't be had, or
+a file that can't be read, is the sign-in's error, never a sign-in on this
+machine. Unset, sign-ins stay on this machine (the owner's first version).
 
 ## Tools and image
 
@@ -189,21 +256,22 @@ digest; bash, ca-certificates, git, locales, tzdata; the default user).
   followed. Claude Code in the container has no tools of its own, so this
   needs code run in it first; hardening those readers is a follow-up.
 - Rootless docker's callback: the default `auto` refuses (see above)
-  until H-012 finds the address a rootless container reaches the host by.
-- Not done yet: removing containers of removed accounts, rebuilding on a
-  spec change when idle, per-container room and memory, `claude-runs`
-  pids, sign-in in the container (all Phase 2).
+  until H-012 finds the address a rootless container reaches the host by;
+  a SOCKS proxy's bridge there likewise.
+- A container's room is sized by its memory alone; `claudeRunsMost`
+  bounds this machine's runs only.
 
 ## Verification
 
 ```
 go test ./internal/claudectr ./internal/gateway -run 'Ctr|Shim|Wrapper|Ensure|Config|Create|Rewrite|Health'
+go test ./internal/provider ./internal/netproxy -run Ctr
 GOCACHE=$(go env GOCACHE) DOCKER_HOST=$(docker context inspect -f '{{.Endpoints.docker.Host}}') \
   go test -tags ctrreal -run CtrReal ./internal/claudectr
 ```
 
-The unit tests use a fake docker on PATH that runs the wrapper on this
-machine, with only the `-e` names' values; `TestCtrHooksPresent` fails when
+The unit tests use a fake docker on PATH that runs the wrapper (and a
+sign-in's Claude Code) on this machine, with only the `-e` names' values; `TestCtrHooksPresent` fails when
 a hook line in the bridge's files is gone. The `ctrreal` tests make a real
 container (debian:trixie-slim, a stand-in Claude Code) and check the
 environment, the work folder, the uid, a SIGTERM's end and a lease's.

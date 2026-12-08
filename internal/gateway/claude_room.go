@@ -37,6 +37,7 @@ type claudeRoomT struct {
 	// freed is closed, and made anew, each time one ends, or a run comes
 	// to wait for its next turn (nudge), which may be let go for room
 	freed chan struct{}
+	own   *ctrRoomOf // flyingfish: claudectr
 }
 
 var claudeRoom = &claudeRoomT{freed: make(chan struct{})}
@@ -233,7 +234,7 @@ func (c *claudeRoomT) take(ctx context.Context, what string) (func(left bool), e
 		}
 	}()
 	for {
-		most, why := claudeRunsMost()
+		most, why := c.runsMost() // flyingfish: claudectr
 		c.mu.Lock()
 		if most <= 0 || c.live < most {
 			c.live++
@@ -251,7 +252,7 @@ func (c *claudeRoomT) take(ctx context.Context, what string) (func(left bool), e
 		freed, live := c.freed, c.live
 		evict := c.live-c.leaving >= most && c.leaving < c.waiting
 		c.mu.Unlock()
-		if evict && letGoForRoom(most) {
+		if evict && letGoForRoom(most, c) { // flyingfish: claudectr
 			continue // what it let go ends soon: waited for below
 		}
 		if timer == nil {
@@ -325,7 +326,7 @@ func (c *claudeRoomT) release(left bool) {
 // past roomParkLongest (parkLongest when that is shorter). It says whether
 // it found one. Busy runs, and those waiting on tool calls made recently,
 // are kept.
-func letGoForRoom(most int) bool {
+func letGoForRoom(most int, room *claudeRoomT) bool { // flyingfish: claudectr
 	var idle, parked *subscriptionRun
 	var parkedAt time.Time
 	var idleBridge *subscriptionBridge
@@ -336,11 +337,17 @@ func letGoForRoom(most int) bool {
 		b := k.(*subscriptionBridge)
 		b.mu.Lock()
 		for key, run := range b.idle {
+			if !room.holds(run) { // flyingfish: claudectr
+				continue // flyingfish: claudectr
+			} // flyingfish: claudectr
 			if idle == nil || run.idleAt.Before(idle.idleAt) {
 				idle, idleBridge, idleKey = run, b, key
 			}
 		}
 		for _, run := range b.runs {
+			if !room.holds(run) { // flyingfish: claudectr
+				continue // flyingfish: claudectr
+			} // flyingfish: claudectr
 			run.mu.Lock()
 			at, closed, killed := run.parkedAt, run.closed, run.killed
 			run.mu.Unlock()

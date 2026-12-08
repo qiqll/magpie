@@ -104,9 +104,13 @@ func claudeSignInEnv(env []string, dir string) []string {
 type claudeCLI struct {
 	path string
 	wsl  *wslrun.Tool
+	ctr  *claudeSignInCtr // flyingfish: claudectr
 }
 
 func findClaudeCLI() (claudeCLI, bool) {
+	if c, ok := ctrSignInCLI(); ok { // flyingfish: claudectr
+		return c, true
+	}
 	if p := claudeExecutable(); p != "" {
 		return claudeCLI{path: p}, true
 	}
@@ -138,6 +142,9 @@ func ClaudeInWSL() string {
 var lookingInWSL atomic.Bool
 
 func (c claudeCLI) command(ctx context.Context, args ...string) *exec.Cmd {
+	if c.ctr != nil { // flyingfish: claudectr
+		return c.ctr.command(ctx, args...)
+	}
 	if c.wsl != nil {
 		return c.wsl.Command(ctx, args...)
 	}
@@ -145,6 +152,9 @@ func (c claudeCLI) command(ctx context.Context, args ...string) *exec.Cmd {
 }
 
 func (c claudeCLI) probe(ctx context.Context, args ...string) *exec.Cmd {
+	if c.ctr != nil { // flyingfish: claudectr
+		return c.ctr.command(ctx, args...)
+	}
 	if c.wsl != nil {
 		return c.wsl.Probe(ctx, args...)
 	}
@@ -154,6 +164,9 @@ func (c claudeCLI) probe(ctx context.Context, args ...string) *exec.Cmd {
 // env is env for a sign-in's Claude Code: for one in WSL, what of it goes
 // in, its config directory and browser told by their paths there.
 func (c claudeCLI) env(env []string) []string {
+	if c.ctr != nil { // flyingfish: claudectr
+		return c.ctr.env(env)
+	}
 	if c.wsl == nil {
 		return env
 	}
@@ -165,6 +178,9 @@ func (c claudeCLI) env(env []string) []string {
 // https:// proxies (#2651). One in a WSL distro reaches the bridge only
 // when the distro shares Windows' loopback.
 func (c claudeCLI) proxied(choice string, env []string) ([]string, error) {
+	if c.ctr != nil { // flyingfish: claudectr
+		return c.ctr.proxied(choice, env)
+	}
 	return netproxy.EnvForBunWith(choice, env, c.wsl == nil || c.wsl.Host == "")
 }
 

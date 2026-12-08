@@ -18,6 +18,8 @@ func Main(args []string) (bool, int) {
 		return true, shim(args[1:])
 	case RunCommand:
 		return true, wrapper(args[1:])
+	case LoginCommand:
+		return true, login(args[1:])
 	}
 	return false, 0
 }

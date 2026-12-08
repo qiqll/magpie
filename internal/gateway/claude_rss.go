@@ -69,11 +69,11 @@ func (r *subscriptionRun) oversized(share int64) (string, bool) {
 	if t == nil {
 		return "", false
 	}
-	rss, ok := claudeRunRSS(t)
+	rss, ok := ctrRunRSS(r, t) // flyingfish: claudectr
 	if !ok {
 		return "", false
 	}
-	budget, why := claudeRunBudget()
+	budget, why := ctrRunBudget(r) // flyingfish: claudectr
 	budget = budget * share / 2
 	log.Printf("claude: Claude Code pid %d (%s) holds %d MiB after its turn; %d MiB may be kept (%s)", r.pid(), r.model, rss>>20, budget>>20, why)
 	if rss <= budget {

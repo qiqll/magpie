@@ -42,7 +42,10 @@ func shim(args []string) int {
 		fmt.Fprintln(os.Stderr, ExecCommand+":", err)
 		return 125
 	}
-	id := runID()
+	id := os.Getenv(RunEnv)
+	if !runIDRe.MatchString(id) {
+		id = runID()
+	}
 	lease := filepath.Join(spec.RunRoot, ".lease-"+id)
 	// made new, never through a link, and touched by its descriptor: the
 	// folder is the container's to write, and a link put in its place
@@ -54,6 +57,8 @@ func shim(args []string) int {
 	}
 	defer lf.Close()
 	defer os.Remove(lease)
+	// the wrapper writes the run's pid beside its lease (RunPID)
+	defer os.Remove(filepath.Join(spec.RunRoot, pidPrefix+id))
 	cwd := spec.Work
 	if wd, err := os.Getwd(); err == nil {
 		if c, ok := mapPath(spec.Maps, wd); ok {

@@ -1092,7 +1092,7 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 	}
 	// a place among the Claude Code processes this machine holds (#2956),
 	// freed as the process exits, or here if it never starts
-	room, err := claudeRoom.take(ctx, "a Claude Code run on "+model)
+	room, err := binary.room().take(ctx, "a Claude Code run on "+model) // flyingfish: claudectr
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2851,7 +2851,7 @@ func (b *subscriptionBridge) keepIdle(r *subscriptionRun, key, conv string) bool
 	for _, run := range drop {
 		run.abortFor("another run was kept in its place (" + strconv.Itoa(idleMost) + " wait at most)")
 	}
-	claudeRoom.nudge() // an ask waiting for room may let it go
+	nudgeRooms() // flyingfish: claudectr; an ask waiting for room may let it go
 	return true
 }
 
@@ -7238,7 +7238,7 @@ func (r *subscriptionRun) abort() <-chan struct{} {
 			if !r.killed && r.room != nil {
 				// asks waiting for room count it as ending
 				r.roomLeft = true
-				claudeRoom.leave()
+				roomForCmd(r.cmd).leave() // flyingfish: claudectr
 			}
 			r.killed = true
 		}
@@ -8683,6 +8683,6 @@ func (b *subscriptionBridge) letGoIdle(why string) []*subscriptionRun {
 	for _, s := range stops {
 		<-s
 	}
-	claudeRoom.nudge()
+	nudgeRooms() // flyingfish: claudectr
 	return drop
 }

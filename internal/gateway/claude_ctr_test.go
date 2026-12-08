@@ -369,8 +369,17 @@ func TestCtrHooksPresent(t *testing.T) {
 		"claude_compact.go":  {"claudeBinaryIn(configDir) " + mark, "claudeSessions(configDir, binary.inCtr(work)) " + mark},
 		"../cli/main.go":     {"claudectr.Main(os.Args[1:]); ok { " + mark, `case "claude-ctr": ` + mark},
 		"../cli/help_cli.go": {`case "claude-ctr": ` + mark},
+		// Phase 2: the containers' rooms, memory, pids and reconciling
+		"claude_room.go":               {"most, why := c.runsMost() " + mark, "letGoForRoom(most, c) { " + mark, "if !room.holds(run) { " + mark},
+		"claude_rss.go":                {"rss, ok := ctrRunRSS(r, t) " + mark, "budget, why := ctrRunBudget(r) " + mark},
+		"claude_runs.go":               {"c.Container, c.CtrPID = ctrRunOf(r) " + mark, "ctrRunRSS(r, tree); ok { " + mark},
+		"gateway.go":                   {`bg.Go("keepCtrsReconciled", func() { keepCtrsReconciled(ctx) }) ` + mark},
+		"../provider/claude_signin.go": {"if c, ok := ctrSignInCLI(); ok { " + mark},
+		"../cli/claude_code_cli.go":    {"tail = append(tail, ctrRunSaid(r)...) " + mark},
+		"../provider/install.go":       {"if ok && c.ctr != nil { " + mark},
 	}
-	count := map[string]int{"claude_subscription.go": 14, "claude_warmup.go": 6, "claude_compact.go": 2, "../cli/main.go": 5, "../cli/help_cli.go": 2}
+	count := map[string]int{"claude_subscription.go": 18, "claude_warmup.go": 7, "claude_compact.go": 2, "../cli/main.go": 5, "../cli/help_cli.go": 2,
+		"claude_room.go": 10, "claude_rss.go": 2, "claude_runs.go": 6, "gateway.go": 1, "../provider/claude_signin.go": 6, "../cli/claude_code_cli.go": 1, "../provider/install.go": 1}
 	for file, lines := range want {
 		b, err := os.ReadFile(file)
 		if err != nil {
@@ -398,6 +407,14 @@ func TestCtrHooksPresent(t *testing.T) {
 		re := regexp.MustCompile(`func \(c claudeCLI\) ` + fn + `\([^\n]*\n\tif c\.ctr != nil \{ ` + regexp.QuoteMeta(mark))
 		if !re.MatchString(src) {
 			t.Errorf("claudeCLI.%s doesn't start with its container's branch", fn)
+		}
+	}
+	// and a sign-in's Claude Code, in a container when the file says so
+	signin := readFile(t, "../provider/claude_signin.go")
+	for _, fn := range []string{"command", "probe", "env", "proxied"} {
+		re := regexp.MustCompile(`func \(c claudeCLI\) ` + fn + `\([^\n]*\n\tif c\.ctr != nil \{ ` + regexp.QuoteMeta(mark))
+		if !re.MatchString(signin) {
+			t.Errorf("the sign-in's claudeCLI.%s doesn't start with its container's branch", fn)
 		}
 	}
 }
