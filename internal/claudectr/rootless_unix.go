@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"strconv"
 	"syscall"
 	"time"
@@ -74,18 +75,25 @@ func (n NetNS) Listen(host string) (net.Listener, error) {
 	defer cancel()
 	// -U first: the network namespace is RootlessKit's user namespace's,
 	// whose root is this user
-	cmd := proc.CommandContext(ctx, nsenter, "-U", "--preserve-credentials", "-n", "-t", strconv.Itoa(n.PID), "--", self, ListenCommand, host)
+	// the helper checks it is in n (ID): RootlessKit's pid, read before,
+	// may be another process's by now
+	cmd := proc.CommandContext(ctx, nsenterPath(), "-U", "--preserve-credentials", "-n", "-t", strconv.Itoa(n.PID), "--", self, ListenCommand, host, n.ID)
 	cmd.ExtraFiles = []*os.File{theirs}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	err = cmd.Start()
 	theirs.Close()
 	if err != nil {
-		return nil, fmt.Errorf("entering RootlessKit's namespace (%s): %w", nsenter, err)
+		return nil, fmt.Errorf("entering RootlessKit's namespace (%s): %w", cmd.Path, err)
 	}
 	ln, rerr := receiveListener(mine)
 	if err := cmd.Wait(); err != nil && rerr == nil {
 		rerr = err
+	}
+	if rerr == nil {
+		if a, ok := ln.Addr().(*net.TCPAddr); !ok || !a.IP.Equal(net.ParseIP(host)) {
+			rerr = fmt.Errorf("the listener came back on %s", ln.Addr())
+		}
 	}
 	if rerr != nil {
 		if ln != nil {
@@ -141,11 +149,18 @@ func receiveListener(f *os.File) (net.Listener, error) {
 }
 
 // listenHelper is ListenCommand: a listener on args[0], one address and a
-// port of the system's choosing, sent on fd 3.
+// port of the system's choosing, sent on fd 3, once it is in the network
+// namespace args[1] names (Linux's /proc link).
 func listenHelper(args []string) int {
-	if len(args) != 1 {
-		fmt.Fprintln(os.Stderr, ListenCommand+": one address")
+	if len(args) != 2 {
+		fmt.Fprintln(os.Stderr, ListenCommand+": an address and a namespace")
 		return 2
+	}
+	if runtime.GOOS == "linux" {
+		if here, err := os.Readlink("/proc/self/ns/net"); err != nil || here != args[1] {
+			fmt.Fprintf(os.Stderr, "%s: in network namespace %q, not %q (%v)\n", ListenCommand, here, args[1], err)
+			return 1
+		}
 	}
 	ip := net.ParseIP(args[0])
 	if ip == nil || ip.IsUnspecified() {

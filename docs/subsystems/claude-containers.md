@@ -246,15 +246,20 @@ makes: an account's internal network reaches its gateway address there,
 none of this computer's. `hostAddr` (`internal/claudectr/docker.go`) then
 finds that namespace by the pid dockerd-rootless.sh keeps beside the
 daemon's socket (`<socket's folder>/dockerd-rootless/child_pid`; the socket
-is the guard's upstream), taken only when the process is this user's and
-in a namespace other than magpie's (`rootlessNS`, `nsOf`). Not found, the
+is the guard's upstream, the file's `docker` host or context included:
+`daemonSocket`), taken only when the process is this user's and in a
+namespace other than magpie's (`rootlessNS`, `nsOf`). Rootless is read
+from `docker info`'s security options as a list (`rootlessSaid`). Not found, the
 run is refused, never one whose callback and proxy no container reaches.
 
 - The callback listener and magpie's proxy are made in that namespace, on
   the gateway address, port 0 (`NetNS.Listen`): magpie's helper (`magpie
-  claude-ctr-listen <address>`) is started under `nsenter -U
-  --preserve-credentials -n -t <pid>`, makes the listener and hands it
-  back over a socket pair (SCM_RIGHTS), and the gateway serves it. A
+  claude-ctr-listen <address> <namespace>`) is started under the system's
+  `nsenter -U --preserve-credentials -n -t <pid>` (`/usr/bin`, `/bin`
+  before PATH), checks it is in the namespace found (the pid may be
+  another process's by then), makes the listener and hands it back over a
+  socket pair (SCM_RIGHTS); the gateway checks its address and serves it.
+  It is made with the listeners' locks let go, a helper taking seconds. A
   socket stays in the namespace it was made in, so nothing listens on
   this computer's addresses for the containers, the networks stay
   internal and the proxy (`netproxy.BridgeIn`) is still their one way
@@ -270,6 +275,13 @@ run is refused, never one whose callback and proxy no container reaches.
   stay as set. A `uid` or `gid` the file sets is kept, and the health
   check says when it can't write. A `callback` the file names is bound
   on this computer's own network, as it says.
+- That is a trade: a container escape (a runc bug) under uid 0 is this
+  user, who can read every account's sign-in, where a subordinate id
+  could read nothing of the user's; it is what a rootful daemon's uid
+  1000 usually is too. Keeping the subordinate id with an ACL on the
+  account's folder doesn't work: Claude Code writes its sign-in 0600,
+  and the ACL mask then shuts out every named user, this one included.
+  An idmapped mount, once docker gives one, would keep both.
 
 ### Room, memory and pids
 
@@ -425,6 +437,8 @@ digest; bash, ca-certificates, git, locales, tzdata; the default user).
 - A state folder dockerd-rootless.sh didn't make (RootlessKit started by
   hand with another `--state-dir`) isn't found: such a daemon's runs are
   refused, and `callback` alone doesn't stand in for it.
+- A rootless daemon restarted leaves its old namespace's listeners open
+  (and with them the namespace) until magpie restarts.
 - A shim's docker CLI reaches the daemon through the gateway's guard; a
   gateway that restarts mid-run takes the guard, and the run's stream,
   with it (the lease then ends the run inside).

@@ -67,10 +67,13 @@ func BridgeIn(up *url.URL, host, ns string, listen func(host string) (net.Listen
 		key = up.String() + "\x00" + ip.String() + "\x00" + ns
 	}
 	bridgesMu.Lock()
-	defer bridgesMu.Unlock()
-	if a, ok := bridges[key]; ok {
+	a, ok := bridges[key]
+	bridgesMu.Unlock()
+	if ok {
 		return a, nil
 	}
+	// made with the lock let go: a listener in another namespace is made
+	// by a helper (seconds), and Bridge's callers share the lock
 	var k [16]byte
 	if _, err := rand.Read(k[:]); err != nil {
 		return "", err
@@ -92,6 +95,13 @@ func BridgeIn(up *url.URL, host, ns string, listen func(host string) (net.Listen
 			return "", err
 		}
 	}
+	bridgesMu.Lock()
+	defer bridgesMu.Unlock()
+	if a, ok := bridges[key]; ok {
+		// another call made it meanwhile
+		ln.Close()
+		return a, nil
+	}
 	dial := bridgeDialer(up)
 	go func() {
 		for {
@@ -102,7 +112,7 @@ func BridgeIn(up *url.URL, host, ns string, listen func(host string) (net.Listen
 			go guardedConn(c, dial, secret)
 		}
 	}()
-	a := (&url.URL{Scheme: "http", User: url.UserPassword(bridgeUser, secret), Host: ln.Addr().String()}).String()
+	a = (&url.URL{Scheme: "http", User: url.UserPassword(bridgeUser, secret), Host: ln.Addr().String()}).String()
 	bridges[key] = a
 	return a, nil
 }

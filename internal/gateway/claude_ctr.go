@@ -221,7 +221,17 @@ func ctrCallbackIn(bind, gw string, ns claudectr.NetNS) (string, error) {
 	}
 	var ln net.Listener
 	if inNS {
+		// made by a helper in the namespace (seconds), with the lock let
+		// go: every run's ctrFor reads it; port 0, so two can't collide
+		ctrListeners.Unlock()
 		ln, err = ctrListenIn(ns)(host)
+		ctrListeners.Lock()
+		if u, ok := ctrListeners.m[key]; ok {
+			if ln != nil {
+				ln.Close()
+			}
+			return u, nil
+		}
 	} else {
 		ln, err = net.Listen("tcp", bind)
 	}

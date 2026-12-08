@@ -3,6 +3,7 @@ package claudectr
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -240,7 +242,7 @@ func (t *Target) hostAddr(ctx context.Context) (string, error) {
 
 // rootlessNS is the namespace of the rootless daemon t's docker reaches.
 func (t *Target) rootlessNS() (NetNS, error) {
-	sock, err := t.Docker.upstream()
+	sock, err := t.Docker.daemonSocket()
 	if err != nil {
 		return NetNS{}, err
 	}
@@ -329,16 +331,26 @@ func (t *Target) daemonOK(ctx context.Context) error {
 	if _, ok := daemons.Load(key); ok {
 		return nil
 	}
-	out, err := t.Docker.out(ctx, "info", "-f", "{{.OperatingSystem}} {{.KernelVersion}} {{json .SecurityOptions}}")
+	out, err := t.Docker.out(ctx, "info", "-f", "{{.OperatingSystem}} {{.KernelVersion}}\n{{json .SecurityOptions}}")
 	if err != nil {
 		return err
 	}
 	if !desktopOK && (strings.Contains(out, "Docker Desktop") || strings.Contains(out, "linuxkit")) {
 		return errors.New("docker here is Docker Desktop, whose containers reach this computer's loopback, magpie's gateway included, without a key: Claude accounts run in containers on a Linux host's own docker only")
 	}
-	// a rootless daemon says so in its security options
-	daemons.Store(key, strings.Contains(out, `"name=rootless"`))
+	daemons.Store(key, rootlessSaid(out))
 	return nil
+}
+
+// rootlessSaid is whether docker info's answer (daemonOK's format) names
+// rootless among its security options, read as the list they are.
+func rootlessSaid(out string) bool {
+	_, last, ok := strings.Cut(out, "\n")
+	var opts []string
+	if !ok || json.Unmarshal([]byte(strings.TrimSpace(last)), &opts) != nil {
+		return false
+	}
+	return slices.Contains(opts, "name=rootless")
 }
 
 // daemonKey is how the daemon is reached, host DOCKER_HOST's or the

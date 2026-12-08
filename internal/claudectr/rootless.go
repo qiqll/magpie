@@ -33,9 +33,23 @@ type NetNS struct {
 // Rootless is whether n is a rootless daemon's namespace.
 func (n NetNS) Rootless() bool { return n.PID != 0 }
 
-// nsenter is the program a listener is made in another namespace by; a
-// var for tests.
-var nsenter = "nsenter"
+// nsenter is the program a listener is made in another namespace by,
+// found by nsenterPath when ""; a var for tests.
+var nsenter = ""
+
+// nsenterPath is util-linux's nsenter where the system keeps it, before
+// PATH's: it is handed the socket a listener comes back on.
+func nsenterPath() string {
+	if nsenter != "" {
+		return nsenter
+	}
+	for _, p := range []string{"/usr/bin/nsenter", "/bin/nsenter", "/usr/sbin/nsenter", "/sbin/nsenter"} {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return "nsenter"
+}
 
 // rootlessNS is the network namespace of the rootless daemon behind
 // socket sock: RootlessKit's child, whose pid dockerd-rootless.sh's state
@@ -45,7 +59,7 @@ var rootlessNS = func(sock string) (NetNS, error) {
 	f := filepath.Join(filepath.Dir(sock), "dockerd-rootless", "child_pid")
 	b, err := os.ReadFile(f)
 	if err != nil {
-		return NetNS{}, fmt.Errorf("docker is rootless, and RootlessKit's namespace isn't found (%w): set \"callback\" in claude-containers.json", err)
+		return NetNS{}, fmt.Errorf("docker is rootless, and RootlessKit's namespace, where its networks are, isn't found beside its socket (%w): the containers' callback and magpie's proxy can only be made there", err)
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
 	if err != nil || pid <= 1 {

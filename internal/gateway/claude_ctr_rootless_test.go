@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yetone/magpie/internal/claudectr"
 )
@@ -103,4 +104,48 @@ func TestCtrProxyInRootlessNamespace(t *testing.T) {
 	if at != "" || !strings.Contains(strings.Join(env, " "), "@host.docker.internal:") {
 		t.Fatalf("the file's callback: proxy in the namespace %q, env %v", at, env)
 	}
+}
+
+// The listener in RootlessKit's namespace is made with the lock let go:
+// its helper takes seconds, and every run's ctrFor reads the listeners.
+func TestCtrCallbackInNamespaceMadeOutsideTheLock(t *testing.T) {
+	release, started := make(chan struct{}), make(chan struct{}, 1)
+	wasListen := ctrListenIn
+	ctrListenIn = func(claudectr.NetNS) func(string) (net.Listener, error) {
+		return func(string) (net.Listener, error) {
+			started <- struct{}{}
+			<-release
+			return net.Listen("tcp", "127.0.0.1:0")
+		}
+	}
+	t.Cleanup(func() {
+		ctrListenIn = wasListen
+		ctrListeners.Lock()
+		for k, srv := range ctrListeners.srv {
+			_ = srv.Close()
+			delete(ctrListeners.srv, k)
+			delete(ctrListeners.m, k)
+		}
+		ctrListeners.Unlock()
+	})
+	first := make(chan struct{})
+	go func() {
+		defer close(first)
+		_, _ = ctrCallbackIn("auto", "172.31.255.1", claudectr.NetNS{PID: 4242, ID: "net:[4026532999]"})
+	}()
+	<-started
+	done := make(chan error, 1)
+	go func() { _, err := ctrCallbackIn("127.0.0.1:0", "", claudectr.NetNS{}); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		close(release)
+		<-first
+		t.Fatal("another listener waited on the namespace's helper")
+	}
+	close(release)
+	<-first
 }

@@ -93,6 +93,22 @@ func (d Docker) guarded(pol policy) (Docker, error) {
 	return Docker{CLI: d.CLI, Via: g.sock}, nil
 }
 
+// daemonSocket is the socket of the daemon d's docker reaches: its
+// guard's upstream when it has one of this process's (a guarded Docker
+// keeps no host or context of the file's), else d's own (upstream).
+func (d Docker) daemonSocket() (string, error) {
+	if d.Via != "" {
+		guards.Lock()
+		defer guards.Unlock()
+		for _, g := range guards.m {
+			if g.sock == d.Via {
+				return g.upstream, nil
+			}
+		}
+	}
+	return d.upstream()
+}
+
 // CloseGuards removes this process's guards' sockets, as a command that
 // ran docker for the containers ends (an internal one, the CLI's).
 func CloseGuards() {

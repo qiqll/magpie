@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -42,13 +43,27 @@ func nsenterHere(t *testing.T) string {
 	return dir
 }
 
+// hereNS is a namespace's ID the fake nsenter's helper is in: this
+// process's own on Linux, where the helper checks it.
+func hereNS(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		return "net:[4026532999]"
+	}
+	id, err := os.Readlink("/proc/self/ns/net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 // A listener in rootless docker's namespace is made there, by magpie's
 // helper started under nsenter in RootlessKit's user and network
 // namespaces, and handed back to be served from here: connections to it
 // come to this process.
 func TestRootlessListenerIsMadeInTheNamespace(t *testing.T) {
 	dir := nsenterHere(t)
-	ns := NetNS{PID: 4242, ID: "net:[4026532999]"}
+	ns := NetNS{PID: 4242, ID: hereNS(t)}
 	ln, err := ns.Listen("127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +71,7 @@ func TestRootlessListenerIsMadeInTheNamespace(t *testing.T) {
 	defer ln.Close()
 	self, _ := os.Executable()
 	args := strings.Split(strings.TrimSpace(read(t, filepath.Join(dir, "nsenter-args"))), "\n")
-	if want := []string{"-U", "--preserve-credentials", "-n", "-t", "4242", "--", self, ListenCommand, "127.0.0.1"}; !slices.Equal(args, want) {
+	if want := []string{"-U", "--preserve-credentials", "-n", "-t", "4242", "--", self, ListenCommand, "127.0.0.1", ns.ID}; !slices.Equal(args, want) {
 		t.Fatalf("nsenter %q, want %q", args, want)
 	}
 	if h, _, _ := net.SplitHostPort(ln.Addr().String()); h != "127.0.0.1" {
@@ -106,7 +121,7 @@ func TestRootlessListenerIsMadeInTheNamespace(t *testing.T) {
 func TestRootlessNamespaceFoundBesideTheSocket(t *testing.T) {
 	run := t.TempDir()
 	sock := filepath.Join(run, "docker.sock")
-	if _, err := rootlessNS(sock); err == nil || !strings.Contains(err.Error(), `"callback"`) {
+	if _, err := rootlessNS(sock); err == nil || !strings.Contains(err.Error(), "beside its socket") {
 		t.Fatalf("no state folder: %v", err)
 	}
 	state := filepath.Join(run, "dockerd-rootless")
@@ -119,14 +134,19 @@ func TestRootlessNamespaceFoundBesideTheSocket(t *testing.T) {
 	if _, err := rootlessNS(sock); err == nil || !strings.Contains(err.Error(), "no pid") {
 		t.Fatalf("no pid: %v", err)
 	}
-	// magpie's own pid is in magpie's own namespace: not RootlessKit's
-	if err := os.WriteFile(filepath.Join(state, "child_pid"), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
+	// a process in magpie's own namespace is not RootlessKit's
+	child := exec.Command("sleep", "30")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
+	if err := os.WriteFile(filepath.Join(state, "child_pid"), []byte(strconv.Itoa(child.Process.Pid)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, err := rootlessNS(sock)
 	switch {
 	case runtime.GOOS == "linux" && (err == nil || !strings.Contains(err.Error(), "magpie's own network namespace")):
-		t.Fatalf("magpie's own pid: %v", err)
+		t.Fatalf("a process in magpie's namespace: %v", err)
 	case runtime.GOOS != "linux" && !errors.Is(err, errNoNS):
 		t.Fatalf("no /proc: %v", err)
 	}
@@ -240,7 +260,7 @@ func TestRootlessSignInRunsAsTheUser(t *testing.T) {
 // computer's own address, reached as the listener the helper made.
 func TestRootlessProxyListensInTheNamespace(t *testing.T) {
 	dir := nsenterHere(t)
-	ns := NetNS{PID: 4242, ID: "net:[4026532998]"}
+	ns := NetNS{PID: 4242, ID: hereNS(t)}
 	got, err := ProxiedIn("", []string{"PATH=/bin"}, true, "127.0.0.1", ns)
 	if err != nil {
 		t.Fatal(err)
@@ -265,5 +285,53 @@ func TestRootlessProxyListensInTheNamespace(t *testing.T) {
 	}
 	if slices.Contains(own, got[i]) {
 		t.Fatal("the namespace's bridge is this computer's own")
+	}
+}
+
+// The helper makes no listener in a namespace other than the one it was
+// sent for: RootlessKit's pid, read before, may be another process's by
+// the time nsenter enters it.
+func TestRootlessHelperChecksItsNamespace(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("network namespaces are Linux's")
+	}
+	nsenterHere(t)
+	if _, err := (NetNS{PID: 4242, ID: "net:[1]"}).Listen("127.0.0.1"); err == nil || !strings.Contains(err.Error(), "not \"net:[1]\"") {
+		t.Fatalf("another namespace: %v", err)
+	}
+}
+
+// docker info's security options are read as a list: rootless only when
+// one of them is name=rootless, not when a word elsewhere says it.
+func TestRootlessSaidByTheSecurityOptions(t *testing.T) {
+	for out, want := range map[string]bool{
+		"Debian GNU/Linux 13 6.12\n[\"name=seccomp,profile=builtin\",\"name=rootless\",\"name=cgroupns\"]": true,
+		"Debian GNU/Linux 13 6.12\n[\"name=seccomp,profile=builtin\",\"name=cgroupns\"]":                   false,
+		"rootless \"name=rootless\" 6.12\n[\"name=apparmor\"]":                                             false,
+		"Debian GNU/Linux 13 6.12":                     false,
+		"Debian GNU/Linux 13 6.12\n[\"name=rootless\"": false,
+	} {
+		if got := rootlessSaid(out); got != want {
+			t.Errorf("%q: %v", out, got)
+		}
+	}
+}
+
+// RootlessKit's namespace is looked for beside the daemon the guard is
+// in front of: the file's docker host, not DOCKER_HOST's.
+func TestRootlessNamespaceOfTheFilesDaemon(t *testing.T) {
+	rootlessDaemon(t, NetNS{PID: 4242, ID: "net:[4026532999]"})
+	var asked []string
+	rootlessNS = func(sock string) (NetNS, error) {
+		asked = append(asked, sock)
+		return NetNS{PID: 4242, ID: "net:[4026532999]"}, nil
+	}
+	sock := filepath.Join(t.TempDir(), "run", "docker.sock")
+	tg := target(t, Config{Docker: Docker{Host: "unix://" + sock}})
+	if _, err := tg.hostAddr(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 1 || asked[0] != sock {
+		t.Fatalf("looked beside %v, want the file's %s", asked, sock)
 	}
 }

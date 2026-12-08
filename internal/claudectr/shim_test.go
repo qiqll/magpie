@@ -70,7 +70,7 @@ run)
 start|rm) rm -f "$dir/state"; exit 0 ;;
 info)
   if [ -f "$dir/desktop" ]; then echo "Docker Desktop 6.10.14-linuxkit"
-  elif [ -f "$dir/rootless" ]; then echo 'Debian GNU/Linux 13 (trixie) 6.12.43+deb13-amd64 ["name=seccomp,profile=builtin","name=rootless","name=cgroupns"]'
+  elif [ -f "$dir/rootless" ]; then printf '%s\n' "Debian GNU/Linux 13 (trixie) 6.12.43+deb13-amd64" '["name=seccomp,profile=builtin","name=rootless","name=cgroupns"]'
   else echo "Debian GNU/Linux 13 (trixie) 6.12.43+deb13-amd64"; fi ;;
 *) echo "fake docker: $cmd" >&2; exit 1 ;;
 esac
