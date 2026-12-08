@@ -68,6 +68,9 @@ type Target struct {
 	// Gateway is the containers' network's gateway address, "" where
 	// docker names none
 	Gateway string
+	// NetNS is the rootless daemon's namespace the network is in, the
+	// zero NetNS for this computer's own (hostAddr)
+	NetNS NetNS
 	// Callback is the base URL a run's MCP helper calls back on, set
 	// once the listener is up
 	Callback string

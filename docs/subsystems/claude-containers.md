@@ -27,7 +27,9 @@ the containers' state in the window.
   `hostname`, `env` (TZ, LANG, SHELL…) and `idleStopMinutes`, field by
   field (`Spec.over`). Unset, the box is a plain developer's: user `dev`, uid
   1000, `/home/dev`, `/home/dev/work`, hostname `devbox`, 1 CPU, 1 GiB,
-  512 pids, `SHELL=/bin/bash`, `LANG=en_US.UTF-8`, TZ the host's.
+  512 pids, `SHELL=/bin/bash`, `LANG=en_US.UTF-8`, TZ the host's. On
+  rootless docker an unset `uid` or `gid` is 0 instead (see Rootless
+  docker).
   `image`, `network`, `docker` (`cli`, `context`, `host`), `callback`
   (`auto` or `host:port`) and `signIn` (`container`, or unset for this
   machine) apply to all.
@@ -207,12 +209,13 @@ A run's MCP helper calls back on a listener of the containers' own
 (`ctrCallback`), which serves `POST /_magpie/claude-mcp/{token}` alone and
 only for a live run's token: no other route of the gateway is behind it.
 On Linux it binds the containers' network gateway address, and the
-container's `host.docker.internal` is that address (`--add-host`). A
-gateway address that is none of this computer's (rootless docker, whose
-networks are in RootlessKit's namespace; a remote daemon) is an error
-that asks for `callback`. A `callback` of `host:port` binds there and is
-reached at that address itself. An unspecified address (`0.0.0.0`) is
-refused.
+container's `host.docker.internal` is that address (`--add-host`). On
+rootless docker that address is in RootlessKit's namespace, where the
+listener is made (see Rootless docker). A gateway address that is none of
+this computer's otherwise (a remote daemon) is an error that asks for
+`callback`. A `callback` of `host:port` binds there, on this computer's
+own network, and is reached at that address itself. An unspecified
+address (`0.0.0.0`) is refused.
 
 Each account's network is internal: its container reaches nothing but
 this computer at the gateway address. Its runs' only way out is magpie's
@@ -232,8 +235,41 @@ single label or an address spelled as a number, asked with its own key
 Through a proxy a name is passed on for it to resolve; straight out, a
 name is dialled at the addresses it resolves to only when every one is
 public (`dialPublic`). It listens on the gateway address when that is
-this computer's, else on the address `callback` names; with neither
-(rootless docker with `callback` auto) every run is refused.
+this computer's, or in RootlessKit's namespace with `callback` auto, else
+on the address `callback` names; with none every run is refused.
+
+### Rootless docker
+
+A rootless daemon (`docker info`'s security options name `rootless`) runs
+in RootlessKit's own user and network namespaces, with every network it
+makes: an account's internal network reaches its gateway address there,
+none of this computer's. `hostAddr` (`internal/claudectr/docker.go`) then
+finds that namespace by the pid dockerd-rootless.sh keeps beside the
+daemon's socket (`<socket's folder>/dockerd-rootless/child_pid`; the socket
+is the guard's upstream), taken only when the process is this user's and
+in a namespace other than magpie's (`rootlessNS`, `nsOf`). Not found, the
+run is refused, never one whose callback and proxy no container reaches.
+
+- The callback listener and magpie's proxy are made in that namespace, on
+  the gateway address, port 0 (`NetNS.Listen`): magpie's helper (`magpie
+  claude-ctr-listen <address>`) is started under `nsenter -U
+  --preserve-credentials -n -t <pid>`, makes the listener and hands it
+  back over a socket pair (SCM_RIGHTS), and the gateway serves it. A
+  socket stays in the namespace it was made in, so nothing listens on
+  this computer's addresses for the containers, the networks stay
+  internal and the proxy (`netproxy.BridgeIn`) is still their one way
+  out; its tunnels are dialled from this computer. A listener is kept by
+  namespace (its `/proc` link), so a daemon restarted, in a new
+  namespace, gets new ones.
+- The daemon maps the container's uid 0 to this user and every other uid
+  to a subordinate id, which can't write the account's folder (0700, this
+  user's) and whose files there this user couldn't read back. An unset
+  `uid` or `gid` is 0 then (`Spec.rootless`), so Claude Code runs as root
+  in the container (`IS_SANDBOX=1`, `asRoot`), which is this user, with
+  every capability dropped; `user`, `HOME` and the box's other settings
+  stay as set. A `uid` or `gid` the file sets is kept, and the health
+  check says when it can't write. A `callback` the file names is bound
+  on this computer's own network, as it says.
 
 ### Room, memory and pids
 
@@ -364,11 +400,11 @@ digest; bash, ca-certificates, git, locales, tzdata; the default user).
 
 ## Known limits
 
-- Rootless docker maps the container's uid 0 to the host user and other
-  uids to subordinate ids, which can't write the account's folder (0700).
-  The health check says so; set `"uid": 0` there (Claude Code then runs as
-  root with `IS_SANDBOX=1`), or grant the subordinate uid by ACL. Checked
-  on a real host in H-012.
+- Rootless docker (see Rootless docker) is tested with a fake docker and
+  nsenter only: that a container reaches the listener made in
+  RootlessKit's namespace at its internal network's gateway, and that
+  uid 0 writes the account's folder, are checked on a real host in
+  H-012. Under uid 0 the container's `id` says root, not `user`.
 - An internal network stops what a container sends past this computer,
   not what it sends to it: a service on this computer listening on every
   address (a proxy with allow-LAN, another account's network's gateway
@@ -386,10 +422,9 @@ digest; bash, ca-certificates, git, locales, tzdata; the default user).
   file, `.claude.json`, the sessions): a link the container put there is
   followed. Claude Code in the container has no tools of its own, so this
   needs code run in it first; hardening those readers is a follow-up.
-- Rootless docker's callback: the default `auto` refuses (see above)
-  until H-012 finds the address a rootless container reaches the host by;
-  magpie's proxy there likewise, and whether an internal network reaches
-  the host at all under RootlessKit is untried.
+- A state folder dockerd-rootless.sh didn't make (RootlessKit started by
+  hand with another `--state-dir`) isn't found: such a daemon's runs are
+  refused, and `callback` alone doesn't stand in for it.
 - A shim's docker CLI reaches the daemon through the gateway's guard; a
   gateway that restarts mid-run takes the guard, and the run's stream,
   with it (the lease then ends the run inside).
@@ -402,7 +437,7 @@ digest; bash, ca-certificates, git, locales, tzdata; the default user).
 ## Verification
 
 ```
-go test ./internal/claudectr ./internal/gateway -run 'Ctr|Shim|Wrapper|Ensure|Config|Create|Rewrite|Health'
+go test ./internal/claudectr ./internal/gateway -run 'Ctr|Shim|Wrapper|Ensure|Config|Create|Rewrite|Health|Rootless'
 go test ./internal/provider ./internal/netproxy -run Ctr
 go test ./internal/gui -run 'ClaudeCtr|EveryRouteIsNamed'
 BROWSER=chromium node --test internal/gui/tests/claude-containers.test.cjs

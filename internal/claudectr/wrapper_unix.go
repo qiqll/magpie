@@ -183,7 +183,7 @@ func checkHealth(args []string) int {
 	for ; i < len(args) && args[i] != "--"; i++ {
 		f, err := os.CreateTemp(args[i], ".health-*")
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "%s can't be written by uid %d: %v (on rootless docker, the container's uid 0 is your user: set \"uid\": 0)\n", args[i], os.Getuid(), err)
+			fmt.Fprintf(os.Stderr, "%s can't be written by uid %d: %v (on rootless docker only the container's uid 0 is your user, which magpie runs it as unless claude-containers.json sets \"uid\")\n", args[i], os.Getuid(), err)
 			return 1
 		}
 		_ = f.Close()

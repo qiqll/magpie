@@ -47,7 +47,7 @@ var ctrFor = func(configDir string) (*ctrTarget, error) {
 	if err := t.Ensure(context.Background()); err != nil {
 		return nil, err
 	}
-	if t.Callback, err = ctrCallback(c.Callback, t.Gateway); err != nil {
+	if t.Callback, err = ctrCallbackIn(c.Callback, t.Gateway, t.NetNS); err != nil {
 		return nil, err
 	}
 	return t, nil
@@ -107,17 +107,25 @@ var ctrLinux = runtime.GOOS == "linux"
 // network being internal, is magpie's proxy (claudectr.Proxied) carrying
 // through the proxy for Claude, or straight out. On a Linux host it
 // listens on the containers' network's gateway address when that is this
-// computer's, else on the address claude-containers.json's callback
-// names, which the containers reach this computer at.
+// computer's, or in rootless docker's namespace (with callback auto), else
+// on the address claude-containers.json's callback names, which the
+// containers reach this computer at.
 func (c claudeCLI) ctrProxied(ctx context.Context, env []string) ([]string, error) {
 	choice := claudeProxy(ctx)
 	if err := egress.Hold(ctx, choice); err != nil {
 		return nil, err
 	}
-	at := ""
-	if gw := c.ctr.Gateway; ctrLinux && gw != "" && ctrLocalAddr(gw) {
+	at, gw := "", c.ctr.Gateway
+	u, err := url.Parse(c.ctr.Callback)
+	auto := err == nil && u.Hostname() == "host.docker.internal"
+	if ctrLinux && gw != "" && auto && c.ctr.NetNS.Rootless() {
+		// rootless docker's gateway is in RootlessKit's namespace, where
+		// the proxy is made, beside the callback listener
+		return ctrProxiedIn(choice, env, true, gw, c.ctr.NetNS)
+	}
+	if ctrLinux && gw != "" && !c.ctr.NetNS.Rootless() && ctrLocalAddr(gw) {
 		at = gw
-	} else if u, err := url.Parse(c.ctr.Callback); ctrLinux && err == nil && u.Hostname() != "host.docker.internal" && ctrLocalAddr(u.Hostname()) {
+	} else if ctrLinux && err == nil && !auto && ctrLocalAddr(u.Hostname()) {
 		at = u.Hostname()
 	}
 	return claudectr.Proxied(choice, env, ctrLinux, at)
@@ -171,16 +179,26 @@ var ctrListeners struct {
 // which takes a call from the containers' network as a remote one. It
 // binds bind ("" or "auto": the containers' network's gateway address,
 // gw, on Linux; loopback elsewhere), never every address.
-func ctrCallback(bind, gw string) (string, error) {
+func ctrCallback(bind, gw string) (string, error) { return ctrCallbackIn(bind, gw, claudectr.NetNS{}) }
+
+// ctrCallbackIn is ctrCallback for a daemon whose networks are in ns:
+// with bind auto and a rootless daemon's namespace, the listener is made
+// there, on the gateway address (NetNS.Listen), and served from here.
+func ctrCallbackIn(bind, gw string, ns claudectr.NetNS) (string, error) {
 	auto := bind == "" || bind == "auto"
+	inNS := false
 	if auto {
 		host := "127.0.0.1"
-		if runtime.GOOS == "linux" {
-			if gw == "" || !ctrLocalAddr(gw) {
-				// rootless docker's networks are in RootlessKit's own
-				// namespace, a remote daemon's on another computer
-				return "", fmt.Errorf("the containers' network gateway %q is no address of this computer's (rootless or remote docker), so their tool calls can't reach magpie there: set \"callback\" to an address of this computer's the containers reach, host:port, in claude-containers.json", gw)
-			}
+		switch {
+		case ns.Rootless() && gw != "":
+			// rootless docker's networks are in RootlessKit's own
+			// namespace: the gateway is that namespace's address
+			host, inNS = gw, true
+		case runtime.GOOS != "linux":
+		case gw == "" || !ctrLocalAddr(gw):
+			// a remote daemon's are on another computer
+			return "", fmt.Errorf("the containers' network gateway %q is no address of this computer's (remote docker), so their tool calls can't reach magpie there: set \"callback\" to an address of this computer's the containers reach, host:port, in claude-containers.json", gw)
+		default:
 			host = gw
 		}
 		bind = net.JoinHostPort(host, "0")
@@ -194,14 +212,19 @@ func ctrCallback(bind, gw string) (string, error) {
 	}
 	key := bind
 	if auto {
-		key = "auto " + bind
+		key = "auto " + bind + " " + ns.ID
 	}
 	ctrListeners.Lock()
 	defer ctrListeners.Unlock()
 	if u, ok := ctrListeners.m[key]; ok {
 		return u, nil
 	}
-	ln, err := net.Listen("tcp", bind)
+	var ln net.Listener
+	if inNS {
+		ln, err = ctrListenIn(ns)(host)
+	} else {
+		ln, err = net.Listen("tcp", bind)
+	}
 	if err != nil {
 		return "", fmt.Errorf("the containers' callback listener: %w", err)
 	}
@@ -226,6 +249,12 @@ func ctrCallback(bind, gw string) (string, error) {
 // ctrLocalAddr is whether ip is one of this computer's own addresses; a
 // var for tests.
 var ctrLocalAddr = claudectr.LocalAddr
+
+// ctrProxiedIn is claudectr's, a var for tests.
+var ctrProxiedIn = claudectr.ProxiedIn
+
+// ctrListenIn is how a listener is made in ns; a var for tests.
+var ctrListenIn = func(ns claudectr.NetNS) func(string) (net.Listener, error) { return ns.Listen }
 
 // ctrMCPCall is a container's run's tool call: answered by the bridge
 // whose run the token is, as the gateway's own path would; any other is

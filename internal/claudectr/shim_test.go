@@ -26,7 +26,8 @@ import (
 // before its command starts (the wrapper not up yet); a health check is answered as
 // a healthy container's. Its other commands answer from
 // files: dir/state is the container's inspect, dir/run-fails fails run,
-// dir/desktop makes info Docker Desktop's.
+// dir/desktop makes info Docker Desktop's, dir/rootless a rootless
+// daemon's.
 const fakeDockerScript = `#!/bin/bash
 dir=@DIR@
 { printf 'ARGV'; for a in "$@"; do printf ' %s' "$a"; done; printf '\n'; } >> "$dir/log"
@@ -68,7 +69,9 @@ run)
   echo cafe ;;
 start|rm) rm -f "$dir/state"; exit 0 ;;
 info)
-  if [ -f "$dir/desktop" ]; then echo "Docker Desktop 6.10.14-linuxkit"; else echo "Debian GNU/Linux 13 (trixie) 6.12.43+deb13-amd64"; fi ;;
+  if [ -f "$dir/desktop" ]; then echo "Docker Desktop 6.10.14-linuxkit"
+  elif [ -f "$dir/rootless" ]; then echo 'Debian GNU/Linux 13 (trixie) 6.12.43+deb13-amd64 ["name=seccomp,profile=builtin","name=rootless","name=cgroupns"]'
+  else echo "Debian GNU/Linux 13 (trixie) 6.12.43+deb13-amd64"; fi ;;
 *) echo "fake docker: $cmd" >&2; exit 1 ;;
 esac
 `

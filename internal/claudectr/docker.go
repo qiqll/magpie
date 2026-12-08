@@ -221,7 +221,47 @@ func (t *Target) hostAddr(ctx context.Context) (string, error) {
 		// default host-gateway is docker0's, another network's
 		t.AddHost = gw
 	}
+	rootless, err := t.rootless(ctx)
+	if err != nil {
+		return "", err
+	}
+	t.NetNS = NetNS{}
+	if rootless {
+		// the gateway is in RootlessKit's namespace, where the callback
+		// listener and magpie's proxy are made (NetNS.Listen); and the
+		// container's uid 0 is this user, whose the account's folder is
+		if t.NetNS, err = t.rootlessNS(); err != nil {
+			return "", err
+		}
+		t.Spec = t.Spec.rootless()
+	}
 	return gw, nil
+}
+
+// rootlessNS is the namespace of the rootless daemon t's docker reaches.
+func (t *Target) rootlessNS() (NetNS, error) {
+	sock, err := t.Docker.upstream()
+	if err != nil {
+		return NetNS{}, err
+	}
+	return rootlessNS(sock)
+}
+
+// rootless is the spec as a rootless daemon runs it: uid and gid 0, which
+// it maps to this user, where the file sets none. Any other uid is a
+// subordinate id of this user's, which can't write the account's folder
+// (0700, this user's), nor be read back when it writes a file there; a
+// uid or gid the file sets is kept, and the health check says when it
+// can't write.
+func (s Spec) rootless() Spec {
+	zero := 0
+	if !s.uidSet {
+		s.UID = &zero
+	}
+	if !s.gidSet {
+		s.GID = &zero
+	}
+	return s
 }
 
 // lastUsed is when a run last asked for each container (Ensure), for
@@ -285,23 +325,45 @@ func (t *Target) daemonOK(ctx context.Context) error {
 	if strings.HasPrefix(host, "tcp://") && os.Getenv("DOCKER_TLS_VERIFY") == "" {
 		return fmt.Errorf("docker at %s is reached over TCP without TLS, which would carry each run's token in the clear", host)
 	}
-	key := t.Docker.CLI + "\x00" + t.Docker.Context + "\x00" + host
-	if t.Docker.Via != "" {
-		// the guard's socket names the daemon it is in front of
-		key = t.Docker.CLI + "\x00" + t.Docker.Via
-	}
+	key := t.daemonKey(host)
 	if _, ok := daemons.Load(key); ok {
 		return nil
 	}
-	out, err := t.Docker.out(ctx, "info", "-f", "{{.OperatingSystem}} {{.KernelVersion}}")
+	out, err := t.Docker.out(ctx, "info", "-f", "{{.OperatingSystem}} {{.KernelVersion}} {{json .SecurityOptions}}")
 	if err != nil {
 		return err
 	}
 	if !desktopOK && (strings.Contains(out, "Docker Desktop") || strings.Contains(out, "linuxkit")) {
 		return errors.New("docker here is Docker Desktop, whose containers reach this computer's loopback, magpie's gateway included, without a key: Claude accounts run in containers on a Linux host's own docker only")
 	}
-	daemons.Store(key, true)
+	// a rootless daemon says so in its security options
+	daemons.Store(key, strings.Contains(out, `"name=rootless"`))
 	return nil
+}
+
+// daemonKey is how the daemon is reached, host DOCKER_HOST's or the
+// file's, for daemons.
+func (t *Target) daemonKey(host string) string {
+	if t.Docker.Via != "" {
+		// the guard's socket names the daemon it is in front of
+		return t.Docker.CLI + "\x00" + t.Docker.Via
+	}
+	return t.Docker.CLI + "\x00" + t.Docker.Context + "\x00" + host
+}
+
+// rootless is whether the daemon is rootless (daemonOK's word), asked
+// when not known yet (Reconcile's look).
+func (t *Target) rootless(ctx context.Context) (bool, error) {
+	if err := t.daemonOK(ctx); err != nil {
+		return false, err
+	}
+	host := t.Docker.Host
+	if host == "" && t.Docker.Context == "" {
+		host = os.Getenv("DOCKER_HOST")
+	}
+	v, _ := daemons.Load(t.daemonKey(host))
+	r, _ := v.(bool)
+	return r, nil
 }
 
 // dropStale removes the leases magpie left in the run folder when it was

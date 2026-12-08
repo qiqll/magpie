@@ -1,6 +1,7 @@
 package claudectr
 
-// The internal commands: the shim on the host, the wrapper in a container.
+// The internal commands: the shim on the host, the wrapper in a container
+// (and ListenCommand, in rootless docker's namespace).
 const (
 	ExecCommand = "claude-ctr-exec"
 	RunCommand  = "claude-ctr-run"
@@ -22,6 +23,8 @@ func Main(args []string) (bool, int) {
 	case LoginCommand:
 		defer CloseGuards()
 		return true, login(args[1:])
+	case ListenCommand:
+		return true, listenHelper(args[1:])
 	}
 	return false, 0
 }

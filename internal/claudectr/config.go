@@ -91,6 +91,9 @@ type Spec struct {
 	// (0, or -1 over defaults: never), judged at each look (every 10
 	// minutes); the next run starts it again
 	IdleStopMinutes int `json:"idleStopMinutes,omitempty"`
+	// uidSet and gidSet are whether the file sets uid and gid: a rootless
+	// daemon runs a container as 0 otherwise (rootless)
+	uidSet, gidSet bool
 }
 
 // builtin is what a Spec left unset is: a plain developer's box (the
@@ -222,6 +225,7 @@ func (c Config) For(configDir string) (Spec, string, bool) {
 			continue
 		}
 		spec := builtin().over(c.Defaults).over(s)
+		spec.uidSet, spec.gidSet = c.Defaults.UID != nil || s.UID != nil, c.Defaults.GID != nil || s.GID != nil
 		if spec.Enabled == nil || !*spec.Enabled {
 			// an entry for an override alone runs nothing
 			return Spec{}, "", false

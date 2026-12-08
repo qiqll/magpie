@@ -97,14 +97,22 @@ func (s *claudeSignInCtr) env(env []string) []string {
 // ctrSignInLinux is whether this is a Linux host; a var for tests.
 var ctrSignInLinux = runtime.GOOS == "linux"
 
+// ctrSignInProxiedIn is claudectr's, a var for tests.
+var ctrSignInProxiedIn = claudectr.ProxiedIn
+
 // proxied is env told the proxy choice names as the container reaches it
 // (claudectr.Proxied).
 func (s *claudeSignInCtr) proxied(choice string, env []string) ([]string, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
-	at := ""
-	if gw := s.spec.Gateway; ctrSignInLinux && gw != "" && claudectr.LocalAddr(gw) {
+	at, gw := "", s.spec.Gateway
+	if ctrSignInLinux && gw != "" && s.spec.NetNS.Rootless() {
+		// rootless docker's gateway is in RootlessKit's namespace, where
+		// magpie's proxy is made
+		return ctrSignInProxiedIn(choice, env, true, gw, s.spec.NetNS)
+	}
+	if ctrSignInLinux && gw != "" && claudectr.LocalAddr(gw) {
 		at = gw
 	}
 	return claudectr.Proxied(choice, env, ctrSignInLinux, at)

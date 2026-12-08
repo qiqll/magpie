@@ -49,14 +49,22 @@ const bridgeUser = "u"
 // carries its key (http://u:<key>@host:port), which every tunnel is asked
 // for. An unspecified address, which would serve every network, is
 // refused.
-func BridgeOn(up *url.URL, host string) (string, error) {
+func BridgeOn(up *url.URL, host string) (string, error) { return BridgeIn(up, host, "", nil) }
+
+// BridgeIn is BridgeOn listening on host in another network namespace,
+// ns (a rootless docker's, RootlessKit's own), by listen; "" and nil are
+// this computer's own. Its tunnels are dialled from here.
+func BridgeIn(up *url.URL, host, ns string, listen func(host string) (net.Listener, error)) (string, error) {
 	ip := net.ParseIP(host)
 	if ip == nil || ip.IsUnspecified() {
 		return "", fmt.Errorf("a bridge listens on one address of this computer's, not %q", host)
 	}
-	key := "direct\x00" + ip.String()
+	if listen == nil {
+		listen = listenAt
+	}
+	key := "direct\x00" + ip.String() + "\x00" + ns
 	if up != nil {
-		key = up.String() + "\x00" + ip.String()
+		key = up.String() + "\x00" + ip.String() + "\x00" + ns
 	}
 	bridgesMu.Lock()
 	defer bridgesMu.Unlock()
@@ -68,7 +76,7 @@ func BridgeOn(up *url.URL, host string) (string, error) {
 		return "", err
 	}
 	secret := hex.EncodeToString(k[:])
-	ln, err := listenAt(ip.String())
+	ln, err := listen(ip.String())
 	if err != nil {
 		return "", err
 	}
@@ -78,7 +86,7 @@ func BridgeOn(up *url.URL, host string) (string, error) {
 			held.Close()
 			return "", fmt.Errorf("no port on %s apart from the proxy's %s", host, up.Host)
 		}
-		ln, err = listenAt(ip.String())
+		ln, err = listen(ip.String())
 		held.Close()
 		if err != nil {
 			return "", err
@@ -287,6 +295,12 @@ func (c *replayConn) CloseWrite() error {
 // (or env's) names, or straight out with none. Every *_PROXY variable it
 // had is gone; HTTPS_PROXY, HTTP_PROXY and ALL_PROXY name the bridge.
 func EnvForBunOn(choice string, env []string, host string) ([]string, error) {
+	return EnvForBunIn(choice, env, host, "", nil)
+}
+
+// EnvForBunIn is EnvForBunOn with the bridge listening on host in network
+// namespace ns, by listen (BridgeIn).
+func EnvForBunIn(choice string, env []string, host, ns string, listen func(host string) (net.Listener, error)) ([]string, error) {
 	pinned, err := pinPublic(choice)
 	if err != nil {
 		return nil, err
@@ -305,7 +319,7 @@ func EnvForBunOn(choice string, env []string, host string) ([]string, error) {
 		}
 		up = u
 	}
-	a, err := BridgeOn(up, host)
+	a, err := BridgeIn(up, host, ns, listen)
 	if err != nil {
 		return nil, fmt.Errorf("magpie's proxy on %s, the only way out of the containers' network, didn't start: %w", host, err)
 	}

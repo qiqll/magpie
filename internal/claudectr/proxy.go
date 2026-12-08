@@ -13,19 +13,30 @@ import (
 // names, or straight out with none. The container's network has no way
 // out of its own (internal), so magpie's proxy is the one way its
 // requests leave. On a Linux host (linux) it listens on at, the network's
-// gateway address and one of this computer's; with none ("": rootless
-// docker's networks are in RootlessKit's namespace) the run is refused.
+// gateway address and one of this computer's; with none ("": a remote
+// daemon's) the run is refused.
 // Elsewhere it is on loopback, which Docker Desktop's containers reach as
 // host.docker.internal (ProxyEnv).
 func Proxied(choice string, env []string, linux bool, at string) ([]string, error) {
+	return ProxiedIn(choice, env, linux, at, NetNS{})
+}
+
+// ProxiedIn is Proxied with magpie's proxy listening on at in ns: a
+// rootless daemon's namespace, where its network's gateway is
+// (NetNS.Listen), or this computer's own for the zero NetNS.
+func ProxiedIn(choice string, env []string, linux bool, at string, ns NetNS) ([]string, error) {
 	host := "127.0.0.1"
 	if linux {
 		if at == "" {
-			return nil, errors.New("an account's container has no way out but magpie's proxy on its network's gateway, which is no address of this computer's here (rootless or remote docker): its runs can't reach Anthropic")
+			return nil, errors.New("an account's container has no way out but magpie's proxy on its network's gateway, which is no address of this computer's here (remote docker): its runs can't reach Anthropic")
 		}
 		host = at
 	}
-	out, err := netproxy.EnvForBunOn(choice, env, host)
+	var listen func(string) (net.Listener, error)
+	if ns.Rootless() {
+		listen = ns.Listen
+	}
+	out, err := netproxy.EnvForBunIn(choice, env, host, ns.ID, listen)
 	if err != nil {
 		return nil, err
 	}

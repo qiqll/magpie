@@ -32,6 +32,8 @@ type LoginSpec struct {
 	// Gateway is the network's gateway address, where magpie's proxy, the
 	// sign-in's one way out, listens on a Linux host
 	Gateway string `json:"-"`
+	// NetNS is the rootless daemon's namespace the network is in (Target's)
+	NetNS NetNS `json:"-"`
 }
 
 // NewSignIn is the container a new Claude account signs in in, nil when
@@ -46,6 +48,7 @@ func NewSignIn(c Config) (*LoginSpec, error) {
 		return nil, errors.New("Claude accounts sign in in containers on a Linux host only")
 	}
 	spec := builtin().over(c.Defaults)
+	spec.uidSet, spec.gidSet = c.Defaults.UID != nil, c.Defaults.GID != nil
 	if err := spec.check(); err != nil {
 		return nil, fmt.Errorf("%s, defaults: %w", Path(), err)
 	}
@@ -86,7 +89,10 @@ func (l *LoginSpec) Prepare(ctx context.Context) error {
 	if _, err := t.hostAddr(ctx); err != nil {
 		return err
 	}
-	l.Gateway, l.AddHost = t.Gateway, t.AddHost
+	l.Gateway, l.AddHost, l.NetNS = t.Gateway, t.AddHost, t.NetNS
+	if t.NetNS.Rootless() {
+		l.Spec = l.Spec.rootless()
+	}
 	return nil
 }
 
