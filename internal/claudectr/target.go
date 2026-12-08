@@ -99,6 +99,9 @@ func runsDir() string { return filepath.Join(appdir.Cache(), "claude-ctr-runs") 
 
 var versionName = lazyre.New(`^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$`)
 
+// runIDRe is a run's id: the shim's, or the gateway's (RunEnv).
+var runIDRe = lazyre.New(`^[0-9a-f]{1,32}$`)
+
 // NewTarget is the container of the account whose config directory is
 // configDir, from c; nil when the account doesn't run in one. version is
 // this magpie's: the container runs the Linux magpie of the same version.

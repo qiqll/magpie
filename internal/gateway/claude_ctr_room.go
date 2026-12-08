@@ -33,7 +33,10 @@ var ctrRooms sync.Map
 
 // ctrRoomFor is the room of the container spec names, sized by its memory.
 func ctrRoomFor(spec claudectr.ShimSpec) *claudeRoomT {
-	r, _ := ctrRooms.LoadOrStore(spec.Name, &claudeRoomT{freed: make(chan struct{}), own: &ctrRoomOf{name: spec.Name}})
+	r, ok := ctrRooms.Load(spec.Name)
+	if !ok {
+		r, _ = ctrRooms.LoadOrStore(spec.Name, &claudeRoomT{freed: make(chan struct{}), own: &ctrRoomOf{name: spec.Name}})
+	}
 	room := r.(*claudeRoomT)
 	most := runsFor(int64(spec.MemoryMiB) << 20)
 	room.mu.Lock()
@@ -69,9 +72,21 @@ func ctrSpecOf(cmd *exec.Cmd) (claudectr.ShimSpec, string, bool) {
 	if spec == "" {
 		return claudectr.ShimSpec{}, "", false
 	}
+	if s, ok := ctrSpecs.Load(spec); ok {
+		return s.(claudectr.ShimSpec), id, true
+	}
 	s, err := claudectr.ParseShimSpec(spec)
-	return s, id, err == nil
+	if err != nil {
+		return claudectr.ShimSpec{}, "", false
+	}
+	// one a container (and its settings): a run's is read under the
+	// bridge's lock, room by room
+	ctrSpecs.Store(spec, s)
+	return s, id, true
 }
+
+// ctrSpecs are the shims' specs parsed, by their JSON.
+var ctrSpecs sync.Map
 
 // roomForCmd is the room cmd's run has its place in.
 func roomForCmd(cmd *exec.Cmd) *claudeRoomT {
@@ -136,61 +151,66 @@ func ctrBusy(name string) bool {
 	return room.live > 0
 }
 
-// ctrMemoryFor is how long a container's memory read is used again.
-const ctrMemoryFor = 5 * time.Second
+// ctrRSSFor is how long a run's memory read is used again.
+const ctrRSSFor = 5 * time.Second
 
-var ctrMem struct {
+var ctrRSS struct {
 	sync.Mutex
-	m map[string]ctrMemRead
+	m map[string]ctrRSSRead
 }
 
-type ctrMemRead struct {
+type ctrRSSRead struct {
 	n  int64
 	at time.Time
 }
 
-// ctrMemory is what spec's container uses, in bytes (its cgroup's
-// memory.current); a var for tests.
-var ctrMemory = func(spec claudectr.ShimSpec) (int64, bool) {
-	ctrMem.Lock()
-	if r, ok := ctrMem.m[spec.Name]; ok && time.Since(r.at) < ctrMemoryFor {
-		ctrMem.Unlock()
+// ctrRunMemory is what run id holds resident in spec's container, in
+// bytes (its session's processes there); a var for tests.
+var ctrRunMemory = func(spec claudectr.ShimSpec, id string) (int64, bool) {
+	key := spec.Name + "\x00" + id
+	ctrRSS.Lock()
+	if r, ok := ctrRSS.m[key]; ok && time.Since(r.at) < ctrRSSFor {
+		ctrRSS.Unlock()
 		return r.n, true
 	}
-	ctrMem.Unlock()
+	ctrRSS.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	n, err := claudectr.Memory(ctx, spec)
+	n, err := claudectr.RunRSS(ctx, spec, id)
 	if err != nil {
-		log.Printf("claudectr: %s's memory: %v", spec.Name, err)
 		return 0, false
 	}
-	ctrMem.Lock()
-	if ctrMem.m == nil {
-		ctrMem.m = map[string]ctrMemRead{}
+	ctrRSS.Lock()
+	if ctrRSS.m == nil {
+		ctrRSS.m = map[string]ctrRSSRead{}
 	}
-	ctrMem.m[spec.Name] = ctrMemRead{n, time.Now()}
-	ctrMem.Unlock()
+	for k, r := range ctrRSS.m {
+		if time.Since(r.at) > time.Minute {
+			delete(ctrRSS.m, k)
+		}
+	}
+	ctrRSS.m[key] = ctrRSSRead{n, time.Now()}
+	ctrRSS.Unlock()
 	return n, true
 }
 
-// ctrRunRSS is what a run holds: for one in a container its container's
-// memory in use, every run there counted (the shim's tree on this machine
-// is a docker CLI); else claudeRunRSS.
+// ctrRunRSS is what a run holds: for one in a container its own
+// processes' there, read by the container's magpie (the shim's tree on
+// this machine is a docker CLI); else claudeRunRSS.
 func ctrRunRSS(r *subscriptionRun, t *proc.Tree) (int64, bool) {
-	if spec, _, ok := ctrSpecOf(r.cmd); ok {
-		return ctrMemory(spec)
+	if spec, id, ok := ctrSpecOf(r.cmd); ok {
+		return ctrRunMemory(spec, id)
 	}
 	return claudeRunRSS(t)
 }
 
 // ctrRunBudget is what a run may hold and be kept: for one in a container,
-// three quarters of the container's memory (ctrRunRSS counts all of its
-// runs, and the cgroup's OOM killer takes one past the limit), else
-// claudeRunBudget.
+// half its container's memory (three quarters for one waiting on tool
+// calls, oversized's share), the cgroup's OOM killer taking a run past the
+// whole; else claudeRunBudget.
 func ctrRunBudget(r *subscriptionRun) (int64, string) {
 	if spec, _, ok := ctrSpecOf(r.cmd); ok && spec.MemoryMiB > 0 {
-		return int64(spec.MemoryMiB) << 20 * 3 / 4, fmt.Sprintf("three quarters of its container's %d MiB, every run there counted", spec.MemoryMiB)
+		return int64(spec.MemoryMiB) << 20 / 2, fmt.Sprintf("half its container's %d MiB", spec.MemoryMiB)
 	}
 	return claudeRunBudget()
 }

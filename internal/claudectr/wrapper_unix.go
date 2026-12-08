@@ -13,11 +13,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/proc"
 )
-
-var runIDRe = lazyre.New(`^[0-9a-f]{1,32}$`)
 
 // wrapper runs in the container, the docker exec's command: it starts the
 // run's command in a session of its own and writes its pid, and ends that
@@ -35,8 +32,8 @@ func wrapper(args []string) int {
 	health := fs.Bool("health", false, "check the folders before -- are writable, then run the command")
 	killAfter := fs.Int("kill-after", 3000, "SIGKILL this long after a stale lease's SIGTERM, ms")
 	delay := fs.Int("start-delay", 0, "wait this long before starting, ms (tests)")
-	mem := fs.Bool("mem", false, "print the container's memory in use, in bytes")
-	cgroup := fs.String("cgroup", "/sys/fs/cgroup", "the container's cgroup folder (tests)")
+	rss := fs.Bool("rss", false, "print what run id's session holds resident, in bytes")
+	procDir := fs.String("proc", "/proc", "the processes' folder (tests)")
 	sweepDir := fs.String("sweep", "", "remove what in this folder went unchanged --older seconds")
 	older := fs.Int("older", 3600, "--sweep's age, seconds")
 	if err := fs.Parse(args); err != nil {
@@ -46,8 +43,6 @@ func wrapper(args []string) int {
 	switch {
 	case *health:
 		return checkHealth(rest)
-	case *mem:
-		return printMemory(*cgroup)
 	case *sweepDir != "":
 		return sweepOld(*sweepDir, time.Duration(*older)*time.Second)
 	}
@@ -56,6 +51,9 @@ func wrapper(args []string) int {
 		return 125
 	}
 	pidFile := filepath.Join(*pids, *id+".pid")
+	if *rss {
+		return printRSS(pidFile, *procDir)
+	}
 	if *sig != "" {
 		return signalRun(pidFile, *sig)
 	}
@@ -199,22 +197,53 @@ func checkHealth(args []string) int {
 	return exitOf(c.Run())
 }
 
-// printMemory prints what the container's cgroup uses, in bytes: cgroup
-// v2's memory.current, else v1's memory.usage_in_bytes. Inside a container
-// the cgroup folder is the container's own.
-func printMemory(root string) int {
-	for _, f := range []string{filepath.Join(root, "memory.current"), filepath.Join(root, "memory", "memory.usage_in_bytes")} {
-		b, err := os.ReadFile(f)
+// printRSS prints what the session of the run whose pid is in pidFile
+// holds resident, in bytes: each process of that session's resident
+// pages, from procDir (/proc/<pid>/stat's session, statm's resident).
+func printRSS(pidFile, procDir string) int {
+	b, err := os.ReadFile(pidFile)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, RunCommand+": no such run")
+		return 1
+	}
+	sid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || sid <= 1 {
+		return 1
+	}
+	ents, err := os.ReadDir(procDir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, RunCommand+":", err)
+		return 1
+	}
+	page := int64(os.Getpagesize())
+	var total int64
+	for _, e := range ents {
+		if _, err := strconv.Atoi(e.Name()); err != nil {
+			continue
+		}
+		stat, err := os.ReadFile(filepath.Join(procDir, e.Name(), "stat"))
 		if err != nil {
 			continue
 		}
-		if n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); err == nil && n >= 0 {
-			fmt.Println(n)
-			return 0
+		// after the command's name, which may hold spaces: state, ppid,
+		// pgrp, session
+		i := strings.LastIndexByte(string(stat), ')')
+		f := strings.Fields(string(stat[i+1:]))
+		if i < 0 || len(f) < 4 || f[3] != strconv.Itoa(sid) {
+			continue
+		}
+		statm, err := os.ReadFile(filepath.Join(procDir, e.Name(), "statm"))
+		if err != nil {
+			continue
+		}
+		if m := strings.Fields(string(statm)); len(m) >= 2 {
+			if n, err := strconv.ParseInt(m[1], 10, 64); err == nil {
+				total += n * page
+			}
 		}
 	}
-	fmt.Fprintln(os.Stderr, RunCommand+": no cgroup memory under", root)
-	return 1
+	fmt.Println(total)
+	return 0
 }
 
 // sweepOld removes what in dir went unchanged for older: what Claude

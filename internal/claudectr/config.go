@@ -71,8 +71,9 @@ type Spec struct {
 	WorkDir   string            `json:"workDir,omitempty"`
 	Hostname  string            `json:"hostname,omitempty"`
 	Env       map[string]string `json:"env,omitempty"`
-	// IdleStopMinutes stops a container that has run nothing this long (0:
-	// never); the next run starts it again
+	// IdleStopMinutes stops a container that has run nothing this long
+	// (0, or -1 over defaults: never), judged at each look (every 10
+	// minutes); the next run starts it again
 	IdleStopMinutes int `json:"idleStopMinutes,omitempty"`
 }
 
@@ -117,7 +118,7 @@ func (s Spec) over(o Spec) Spec {
 	if o.Hostname != "" {
 		s.Hostname = o.Hostname
 	}
-	if o.IdleStopMinutes > 0 {
+	if o.IdleStopMinutes != 0 {
 		s.IdleStopMinutes = o.IdleStopMinutes
 	}
 	if len(o.Env) > 0 {

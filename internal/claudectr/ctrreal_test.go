@@ -172,3 +172,32 @@ func TestCtrRealLeaseEndsAnOrphanedRun(t *testing.T) {
 	waitFile(t, filepath.Join(out, "got-term"))
 	t.Logf("the lease ended the run %s after magpie went", time.Since(start).Round(time.Millisecond))
 }
+
+// docker's own ps gives the account and spec labels Reconcile reads (its
+// Labels is one string, which index fails on), and the container's magpie
+// says what a run's session holds resident from the container's /proc.
+func TestCtrRealReconcileReadsAndRunRSS(t *testing.T) {
+	tg := realTarget(t)
+	ctrs, err := tg.Docker.containers(context.Background(), tg.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ctrs) != 1 || ctrs[0][0] != tg.Name || ctrs[0][1] != tg.Account || ctrs[0][2] != tg.Hash() || ctrs[0][3] != "running" {
+		t.Fatalf("ps: %q, want %s %s %s running", ctrs, tg.Name, tg.Account, tg.Hash())
+	}
+	out := outDir(t, tg)
+	cmd := realShim(t, tg, out, "hang")
+	cmd.Env = append(cmd.Env, RunEnv+"=00ff00ff00ff00ff")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Signal(syscall.SIGTERM); _ = cmd.Wait() })
+	waitFile(t, filepath.Join(out, "started"))
+	n, err := RunRSS(context.Background(), tg.ShimSpec(), "00ff00ff00ff00ff")
+	if err != nil || n <= 0 || n > 64<<20 {
+		t.Fatalf("the run's memory: %d %v", n, err)
+	}
+	if pid := RunPID(tg.RunRoot, "00ff00ff00ff00ff"); pid <= 1 {
+		t.Fatalf("the run's pid in the container: %d", pid)
+	}
+}

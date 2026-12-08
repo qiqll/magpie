@@ -151,8 +151,15 @@ A proxy on the host's loopback is named `host.docker.internal` in the
 container, and `NO_PROXY` gets `host.docker.internal`. A SOCKS proxy's
 HTTP bridge (Claude Code takes http:// proxies only) listens on the
 containers' network's gateway address on Linux (`netproxy.BridgeOn`,
-`claudectr.Proxied`), where they reach this computer; anything that
-reaches that address can use the bridge, as the containers can the proxy.
+`claudectr.Proxied`), where they reach this computer. That address is
+reached by more than the containers (another docker network's, a
+neighbour routing to it), and the SOCKS proxy behind it is often on this
+computer, where a tunnel to 127.0.0.1 would reach magpie's gateway
+without a key. So the bridge takes only CONNECT tunnels, to port 443, of
+a host that is no loopback, private or link-local address nor
+`localhost`/`*.internal`, asked with its own key (`http://u:<key>@…`, the
+value passed by name only). A name is passed on for the proxy to resolve
+(socks5h): one that resolves to this computer reaches its port 443 only.
 With a gateway that is none of this computer's (rootless docker), a SOCKS
 proxy is refused: set an http:// one.
 
@@ -169,10 +176,15 @@ again from its command's environment (the shim's spec), for a one-off
 (`runClaudeTree`), an abort's `leave` and the list of runs.
 
 The shim's tree on this machine is a docker CLI, so what a run holds is
-its container's cgroup `memory.current`, asked of the container's magpie
-(`claude-ctr-run --mem`, `claudectr.Memory`, kept 5s). A run is kept for
-its next turn while the container holds less than three quarters of its
-memory (`ctrRunBudget`), every run there counted.
+read in its container: its session's processes' resident pages, summed by
+the container's magpie from `/proc` (`claude-ctr-run --rss`,
+`claudectr.RunRSS`, kept 5s). Not the cgroup's `memory.current`: that
+counts the page cache (Claude Code's 285 MB binary, read once) and the
+tmpfs folders, and every run at once, so it sat near the limit and every
+run would be let go after its turn. A run is kept for its next turn below
+half its container's `memoryMiB`, three quarters while it waits on tool
+calls (`ctrRunBudget`); the cgroup's own limit takes the container's
+memory as a whole.
 
 The gateway names each run (`MAGPIE_CTR_RUN`, never passed in), and the
 wrapper writes the run's pid in the container beside its lease
@@ -191,14 +203,19 @@ container named `<brand>-claude-<key>`:
   `claude-accounts`), or no longer turned on: removed;
 - made from other settings (`magpie.spec`): removed, and made again at
   once when it was running;
-- idle past its `idleStopMinutes` (since a run last asked for it, or since
-  magpie started): stopped; the next run starts it;
+- idle past its `idleStopMinutes` (since a run last asked for it, or was
+  in it at a look, or since magpie started; `-1` on an account turns the
+  defaults' off): stopped; the next run starts it;
 - idle otherwise: what runs left in its `/tmp` (a tmpfs, the container's
   memory) unchanged for an hour is removed (`claude-ctr-run --sweep`).
 
-A container with a run in it (its room not empty, or a lease touched in
-the last 30s: a run of another process) is left for the next look. A
-sign-in's container left over an hour (`<brand>-claude-signin-<unix
+Each container is looked at under its `Ensure` lock, so a run asking for
+it meanwhile waits and finds it made again or gone. A container with a
+run in it (its room not empty, a run that asked for it in the last
+minute, or a lease touched in the last 30s: a run of another process) is
+left for the next look; a lease doesn't keep the container of an account
+removed or turned off, since its run folder is the container's to write.
+A sign-in's container left over an hour (`<brand>-claude-signin-<unix
 time>-…`) is removed. The tools past the two newest Claude Codes and
 magpies go, never this magpie's version, and copies left half-made.
 
@@ -259,7 +276,13 @@ digest; bash, ca-certificates, git, locales, tzdata; the default user).
   until H-012 finds the address a rootless container reaches the host by;
   a SOCKS proxy's bridge there likewise.
 - A container's room is sized by its memory alone; `claudeRunsMost`
-  bounds this machine's runs only.
+  bounds this machine's runs only. Each run in a container still has its
+  shim and a docker CLI on this machine, outside any room.
+- An http:// proxy the user runs on this computer's loopback and every
+  address (allow-LAN) is named `host.docker.internal` to the containers,
+  which could ask it for this computer's loopback (Phase 1).
+- That Claude Code passes a proxy's `user:key` from its address is
+  checked on a real host in H-012.
 
 ## Verification
 

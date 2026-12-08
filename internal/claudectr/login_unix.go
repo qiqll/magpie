@@ -50,13 +50,20 @@ func login(args []string) int {
 	case err := <-done:
 		return exitOf(err)
 	case <-sigs:
-		rm := spec.Docker.command(context.Background(), "rm", "-f", name)
-		rm.Env = c.Env
-		_ = rm.Run()
+		rm := func() {
+			r := spec.Docker.command(context.Background(), "rm", "-f", name)
+			r.Env = c.Env
+			_ = r.Run()
+		}
+		rm()
+		// a TERM before docker made the container: the CLI still makes it,
+		// so it is ended first and the container removed again after
+		_ = c.Process.Kill()
 		select {
 		case <-done:
 		case <-time.After(10 * time.Second):
 		}
+		rm()
 		return 143
 	}
 }

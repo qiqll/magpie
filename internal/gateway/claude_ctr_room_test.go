@@ -144,31 +144,38 @@ func TestCtrTurnTakesTheContainersRoom(t *testing.T) {
 	}
 }
 
-// A run in a container holds what its container's cgroup holds, and is
-// let go past three quarters of the container's memory; a run on this
-// machine is judged as before.
-func TestCtrRunMemoryIsTheContainers(t *testing.T) {
+// A run in a container holds what its own processes there hold, asked by
+// its id, and is let go past half its container's memory (three quarters
+// waiting on tool calls); a run on this machine is judged as before.
+func TestCtrRunMemoryIsItsOwnInTheContainer(t *testing.T) {
 	spec := ctrSpec("magpie-claude-mem-"+randomToken()[:6], 1024)
 	var held int64
-	was := ctrMemory
-	ctrMemory = func(s claudectr.ShimSpec) (int64, bool) {
-		if s.Name != spec.Name {
-			t.Errorf("asked %s's memory", s.Name)
+	was := ctrRunMemory
+	ctrRunMemory = func(s claudectr.ShimSpec, id string) (int64, bool) {
+		if s.Name != spec.Name || id != "cc" {
+			t.Errorf("asked %s's run %s", s.Name, id)
 		}
 		return held, true
 	}
-	t.Cleanup(func() { ctrMemory = was })
+	t.Cleanup(func() { ctrRunMemory = was })
 	wasRSS := claudeRunRSS
 	claudeRunRSS = func(*proc.Tree) (int64, bool) { return 1 << 20, true }
 	t.Cleanup(func() { claudeRunRSS = wasRSS })
 	run := &subscriptionRun{cmd: ctrCmd(spec, "cc"), tree: &proc.Tree{}, model: "m"}
-	held = 700 << 20
+	held = 400 << 20
 	if why, over := run.oversized(2); over {
-		t.Fatalf("700 of 1024 MiB let go: %s", why)
+		t.Fatalf("400 of 1024 MiB let go: %s", why)
+	}
+	held = 600 << 20
+	if why, over := run.oversized(2); !over || !strings.Contains(why, "1024 MiB") {
+		t.Fatalf("600 of 1024 MiB kept after its turn: %v %s", over, why)
+	}
+	if _, over := run.oversized(3); over {
+		t.Fatal("600 of 1024 MiB let go while it waits on tool calls")
 	}
 	held = 800 << 20
-	if why, over := run.oversized(2); !over || !strings.Contains(why, "1024 MiB") {
-		t.Fatalf("800 of 1024 MiB kept: %v %s", over, why)
+	if _, over := run.oversized(3); !over {
+		t.Fatal("800 of 1024 MiB kept while it waits on tool calls")
 	}
 	host := &subscriptionRun{cmd: exec.Command("true"), tree: &proc.Tree{}, model: "m"}
 	if _, over := host.oversized(2); over {
@@ -188,9 +195,9 @@ func TestCtrRunsListTheContainersPid(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".pid-0a1b2c"), []byte("57"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	was := ctrMemory
-	ctrMemory = func(claudectr.ShimSpec) (int64, bool) { return 3 << 20, true }
-	t.Cleanup(func() { ctrMemory = was })
+	was := ctrRunMemory
+	ctrRunMemory = func(claudectr.ShimSpec, string) (int64, bool) { return 3 << 20, true }
+	t.Cleanup(func() { ctrRunMemory = was })
 	b := newSubscriptionBridge()
 	t.Cleanup(func() { bridges.Delete(b) })
 	r := &subscriptionRun{bridge: b, token: "tok-pid", cmd: ctrCmd(spec, "0a1b2c"), tree: &proc.Tree{}, model: "m", started: time.Now()}
@@ -232,7 +239,7 @@ func TestCtrProxySOCKSBridgedOnTheGateway(t *testing.T) {
 	}
 	found := false
 	for _, e := range env {
-		found = found || strings.HasPrefix(e, "ALL_PROXY=http://host.docker.internal:")
+		found = found || strings.HasPrefix(e, "ALL_PROXY=http://u:") && strings.Contains(e, "@host.docker.internal:")
 	}
 	if !found {
 		t.Fatalf("not bridged: %v", env)

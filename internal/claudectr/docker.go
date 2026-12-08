@@ -249,7 +249,13 @@ func (t *Target) daemonOK(ctx context.Context) error {
 func (t *Target) dropStale() {
 	ents, _ := os.ReadDir(t.RunRoot)
 	for _, e := range ents {
-		if !strings.HasPrefix(e.Name(), ".lease-") && !strings.HasPrefix(e.Name(), pidPrefix) {
+		if !strings.HasPrefix(e.Name(), ".lease-") {
+			if id, ok := strings.CutPrefix(e.Name(), pidPrefix); ok {
+				// a run's pid goes with its lease, however long it runs
+				if _, err := os.Lstat(filepath.Join(t.RunRoot, ".lease-"+id)); errors.Is(err, os.ErrNotExist) {
+					_ = os.Remove(filepath.Join(t.RunRoot, e.Name()))
+				}
+			}
 			continue
 		}
 		if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > 10*time.Minute {
@@ -296,7 +302,7 @@ func (t *Target) up(ctx context.Context) error {
 	running, spec, _ := strings.Cut(out, " ")
 	switch {
 	case running == "true" && spec != t.Hash():
-		log.Printf("claudectr: %s was made from other settings; it goes on as it is until `magpie claude-ctr recreate %s`", t.Name, t.Email)
+		log.Printf("claudectr: %s was made from other settings; it goes on as it is until it is idle, when it is made again (or `magpie claude-ctr recreate %s`)", t.Name, t.Email)
 		return nil
 	case running == "true":
 		return nil
@@ -354,25 +360,30 @@ func (t *Target) State(ctx context.Context) (string, error) {
 // the run's pid in the container to.
 const pidPrefix = ".pid-"
 
-// memCgroup is the cgroup folder Memory has the container read, "" for
-// its own (tests).
-var memCgroup = ""
+// procRoot is where RunRSS has the container's magpie read processes,
+// "" for its own /proc (tests).
+var procRoot = ""
 
-// Memory is what the container of spec's runs uses, in bytes: its
-// cgroup's memory.current, asked of the container's magpie, as every run
-// there counts against the container's limit.
-func Memory(ctx context.Context, spec ShimSpec) (int64, error) {
-	args := []string{"exec", "--user", spec.User, spec.Name, spec.Helper, RunCommand, "--mem"}
-	if memCgroup != "" {
-		args = append(args, "--cgroup", memCgroup)
+// RunRSS is what the run whose id is id holds resident in spec's
+// container, in bytes: its session's processes, summed by the container's
+// magpie from /proc. A run's own, not its container's cgroup, whose
+// memory.current counts the page cache and the tmpfs (Claude Code's 285 MB
+// binary read once is charged there), and every other run.
+func RunRSS(ctx context.Context, spec ShimSpec, id string) (int64, error) {
+	if !runIDRe.MatchString(id) {
+		return 0, errors.New("no run id")
+	}
+	args := []string{"exec", "--user", spec.User, spec.Name, spec.Helper, RunCommand, "--rss", "--id", id, "--pids", spec.Pids}
+	if procRoot != "" {
+		args = append(args, "--proc", procRoot)
 	}
 	out, err := spec.Docker.out(ctx, args...)
 	if err != nil {
 		return 0, err
 	}
 	n, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("the container's memory: %q", clip(out))
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("the run's memory: %q", clip(out))
 	}
 	return n, nil
 }

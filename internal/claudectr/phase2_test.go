@@ -4,6 +4,7 @@ package claudectr
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,7 +35,11 @@ ctools=@CTOOLS@
 while [ "$1" = "--context" ] || [ "$1" = "-H" ]; do shift 2; done
 cmd=$1; shift
 case "$cmd" in
-ps) cat "$dir/ps" 2>/dev/null; exit 0 ;;
+ps)
+  # docker ps's Labels is a string: index on it fails as docker's does
+  case "$*" in *"index .Labels"*) echo "template: error calling index: cannot index slice/array with type string" >&2; exit 1 ;; esac
+  case "$*" in *'.Label "magpie.claude.account"'*'.Label "magpie.spec"'*) ;; *) echo "fake docker: ps format $*" >&2; exit 1 ;; esac
+  cat "$dir/ps" 2>/dev/null; exit 0 ;;
 rm) touch "$dir/removed"; rm -f "$dir/state"; exit 0 ;;
 stop) exit 0 ;;
 info) echo "Debian GNU/Linux 13 (trixie) 6.12.43+deb13-amd64" ;;
@@ -123,6 +128,15 @@ func saved(t *testing.T, email string) string {
 	return dir
 }
 
+// forgetUse drops what the test told of the containers' use.
+func forgetUse(t *testing.T) {
+	t.Cleanup(func() {
+		lastUsed.Lock()
+		lastUsed.at = nil
+		lastUsed.Unlock()
+	})
+}
+
 func saveConfig(t *testing.T, c Config) {
 	t.Helper()
 	if err := Save(c); err != nil {
@@ -152,27 +166,34 @@ func psLine(email, spec, state string) string {
 func removed(log, name string) bool { return strings.Contains(log, "ARGV rm -f "+name+"\n") }
 
 // The containers follow the accounts: one of an account removed (or handed
-// over to Claude Code itself) or turned off goes, unless a run is in it;
-// a sign-in's left over an hour goes; a container that isn't one of
-// magpie's accounts' is never touched.
+// over to Claude Code itself) or turned off goes, unless a run of this
+// gateway's is in it or one asked for it a moment ago; a lease in its run
+// folder, which its own code can touch, doesn't keep it. A sign-in's left
+// over an hour goes; a container that isn't one of magpie's accounts' is
+// never touched.
 func TestCtrReconcileRemovesContainersOfGoneAccounts(t *testing.T) {
 	dir := ctrDocker(t)
 	ctrToolsHere(t, "1.2.3")
+	forgetUse(t)
 	c := Config{Enabled: true, Accounts: map[string]Spec{
 		"kept@x.io": {Enabled: on()}, "gone@x.io": {Enabled: on()}, "off@x.io": {Enabled: off()},
 		"busy@x.io": {Enabled: on()}, "leased@x.io": {Enabled: on()}, "asked@x.io": {Enabled: on()},
+		"gone-leased@x.io": {Enabled: on()},
 	}}
 	saveConfig(t, c)
 	// a run asked for it a moment ago, and takes its room next
 	used(Prefix() + AccountKey("asked@x.io"))
 	saved(t, "kept@x.io")
 	saved(t, "off@x.io")
-	leased := filepath.Join(runsDir(), AccountKey("leased@x.io"))
-	if err := os.MkdirAll(leased, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(leased, ".lease-ab"), nil, 0o600); err != nil {
-		t.Fatal(err)
+	saved(t, "leased@x.io")
+	for _, e := range []string{"leased@x.io", "gone-leased@x.io"} {
+		leased := filepath.Join(runsDir(), AccountKey(e))
+		if err := os.MkdirAll(leased, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(leased, ".lease-ab"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	old, fresh := signInName(time.Now().Add(-2*time.Hour)), signInName(time.Now())
 	ps := strings.Join([]string{
@@ -182,6 +203,7 @@ func TestCtrReconcileRemovesContainersOfGoneAccounts(t *testing.T) {
 		psLine("busy@x.io", "x", "running"),
 		psLine("leased@x.io", "x", "running"),
 		psLine("asked@x.io", "x", "running"),
+		psLine("gone-leased@x.io", "x", "running"),
 		old + "\t\t\trunning", fresh + "\t\t\trunning",
 		"other-claude-0123456789abcdef\t0123456789abcdef\tx\trunning",
 	}, "\n")
@@ -194,7 +216,7 @@ func TestCtrReconcileRemovesContainersOfGoneAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := read(t, filepath.Join(dir, "log"))
-	for _, e := range []string{"gone@x.io", "off@x.io"} {
+	for _, e := range []string{"gone@x.io", "off@x.io", "gone-leased@x.io"} {
 		if !removed(log, Prefix()+AccountKey(e)) {
 			t.Errorf("%s's container was kept:\n%s", e, log)
 		}
@@ -207,7 +229,7 @@ func TestCtrReconcileRemovesContainersOfGoneAccounts(t *testing.T) {
 	if !removed(log, old) || removed(log, fresh) || removed(log, "other-claude-0123456789abcdef") {
 		t.Errorf("sign-ins and others:\n%s", log)
 	}
-	if len(did) != 3 {
+	if len(did) != 4 {
 		t.Errorf("said %q", did)
 	}
 }
@@ -218,12 +240,14 @@ func TestCtrReconcileRemovesContainersOfGoneAccounts(t *testing.T) {
 func TestCtrReconcileRemakesStopsAndSweeps(t *testing.T) {
 	dir := ctrDocker(t)
 	ctrToolsHere(t, "1.2.3")
+	forgetUse(t)
 	tmp := t.TempDir()
 	was := ctrTmp
 	ctrTmp = tmp
 	t.Cleanup(func() { ctrTmp = was })
-	c := Config{Enabled: true, Accounts: map[string]Spec{
-		"changed@x.io": {Enabled: on()}, "idle@x.io": {Enabled: on(), IdleStopMinutes: 5}, "swept@x.io": {Enabled: on(), IdleStopMinutes: 5},
+	c := Config{Enabled: true, Defaults: Spec{IdleStopMinutes: 5}, Accounts: map[string]Spec{
+		"changed@x.io": {Enabled: on()}, "idle@x.io": {Enabled: on()}, "swept@x.io": {Enabled: on()},
+		"never@x.io": {Enabled: on(), IdleStopMinutes: -1}, "ran@x.io": {Enabled: on()},
 	}}
 	saveConfig(t, c)
 	for e := range c.Accounts {
@@ -236,6 +260,8 @@ func TestCtrReconcileRemakesStopsAndSweeps(t *testing.T) {
 	}
 	lastUsed.at[Prefix()+AccountKey("idle@x.io")] = time.Now().Add(-6 * time.Minute)
 	lastUsed.at[Prefix()+AccountKey("swept@x.io")] = time.Now().Add(-2 * time.Minute)
+	lastUsed.at[Prefix()+AccountKey("never@x.io")] = time.Now().Add(-time.Hour)
+	lastUsed.at[Prefix()+AccountKey("ran@x.io")] = time.Now().Add(-time.Hour)
 	lastUsed.Unlock()
 	old, newer := filepath.Join(tmp, "claude-1000"), filepath.Join(tmp, "claude-1000-b")
 	for _, p := range []string{filepath.Join(old, "tasks", "x.output"), filepath.Join(newer, "y")} {
@@ -256,10 +282,20 @@ func TestCtrReconcileRemakesStopsAndSweeps(t *testing.T) {
 		psLine("changed@x.io", "stale", "running"),
 		psLine("idle@x.io", hashOf(t, c, "idle@x.io"), "running"),
 		psLine("swept@x.io", hashOf(t, c, "swept@x.io"), "running"),
+		psLine("never@x.io", hashOf(t, c, "never@x.io"), "running"),
+		psLine("ran@x.io", hashOf(t, c, "ran@x.io"), "running"),
 	}, "\n")
 	if err := os.WriteFile(filepath.Join(dir, "ps"), []byte(ps+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// ran@'s run, asked for an hour ago, is still going at this look
+	ran := Prefix() + AccountKey("ran@x.io")
+	busy := true
+	if _, err := Reconcile(context.Background(), "1.2.3", func(n string) bool { return n == ran && busy }); err != nil {
+		t.Fatal(err)
+	}
+	// and has just ended at the next: its idle time counts from the last
+	busy = false
 	if _, err := Reconcile(context.Background(), "1.2.3", func(string) bool { return false }); err != nil {
 		t.Fatal(err)
 	}
@@ -271,8 +307,10 @@ func TestCtrReconcileRemakesStopsAndSweeps(t *testing.T) {
 	if !strings.Contains(log, "ARGV stop "+Prefix()+AccountKey("idle@x.io")+"\n") {
 		t.Errorf("the idle one wasn't stopped:\n%s", log)
 	}
-	if strings.Contains(log, "ARGV stop "+Prefix()+AccountKey("swept@x.io")) {
-		t.Errorf("one used a minute ago was stopped:\n%s", log)
+	for _, e := range []string{"swept@x.io", "never@x.io", "ran@x.io"} {
+		if strings.Contains(log, "ARGV stop "+Prefix()+AccountKey(e)) {
+			t.Errorf("%s's was stopped:\n%s", e, log)
+		}
 	}
 	if _, err := os.Stat(old); err == nil {
 		t.Error("what a run left an hour ago is still in /tmp")
@@ -338,37 +376,57 @@ func TestCtrReconcileCleansTools(t *testing.T) {
 	}
 }
 
-// The wrapper says the container's memory from its cgroup, v2's or v1's.
-func TestCtrWrapperSaysTheContainersMemory(t *testing.T) {
-	self, _ := os.Executable()
-	for _, f := range []string{"memory.current", "memory/memory.usage_in_bytes"} {
-		root := t.TempDir()
-		p := filepath.Join(root, f)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte("123456789\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		out, err := exec.Command(self, RunCommand, "--mem", "--cgroup", root).Output()
-		if err != nil || strings.TrimSpace(string(out)) != "123456789" {
-			t.Fatalf("%s: %q %v", f, out, err)
-		}
-	}
-	if err := exec.Command(self, RunCommand, "--mem", "--cgroup", t.TempDir()).Run(); err == nil {
-		t.Fatal("no cgroup said a memory")
-	}
-	// and the host asks it of the container's magpie
-	ctrDocker(t)
+// fakeProc is a /proc of a run's session sid (two processes, 10 and 20
+// resident pages), and one of another session's.
+func fakeProc(t *testing.T, sid int) string {
+	t.Helper()
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "memory.current"), []byte("4242\n"), 0o644); err != nil {
+	for pid, p := range map[int]struct {
+		sess, pages int
+		comm        string
+	}{sid: {sid, 10, "claude"}, sid + 1: {sid, 20, "a (b) c"}, sid + 2: {sid + 9, 400, "other"}} {
+		d := filepath.Join(root, strconv.Itoa(pid))
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		stat := strconv.Itoa(pid) + " (" + p.comm + ") S 1 " + strconv.Itoa(p.sess) + " " + strconv.Itoa(p.sess) + " 0 -1 4194304"
+		if err := os.WriteFile(filepath.Join(d, "stat"), []byte(stat), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "statm"), []byte("9999 "+strconv.Itoa(p.pages)+" 5 1 0 100 0\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(root, "self"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	was := memCgroup
-	memCgroup = root
-	t.Cleanup(func() { memCgroup = was })
-	n, err := Memory(context.Background(), ShimSpec{Name: "c", User: "1000:1000", Helper: self})
-	if err != nil || n != 4242 {
+	return root
+}
+
+// The wrapper says what a run's own session holds resident in the
+// container (not its cgroup's memory.current, which counts the page cache
+// and every other run), and the host asks it of the container's magpie.
+func TestCtrWrapperSaysTheRunsMemory(t *testing.T) {
+	self, _ := os.Executable()
+	pids := t.TempDir()
+	if err := os.WriteFile(filepath.Join(pids, "abc.pid"), []byte("500"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := fakeProc(t, 500)
+	want := strconv.FormatInt(30*int64(os.Getpagesize()), 10)
+	out, err := exec.Command(self, RunCommand, "--rss", "--id", "abc", "--pids", pids, "--proc", root).Output()
+	if err != nil || strings.TrimSpace(string(out)) != want {
+		t.Fatalf("%q %v, want %s", out, err, want)
+	}
+	if err := exec.Command(self, RunCommand, "--rss", "--id", "abd", "--pids", pids, "--proc", root).Run(); err == nil {
+		t.Fatal("a run not there said a memory")
+	}
+	ctrDocker(t)
+	was := procRoot
+	procRoot = root
+	t.Cleanup(func() { procRoot = was })
+	n, err := RunRSS(context.Background(), ShimSpec{Name: "c", User: "1000:1000", Helper: self, Pids: pids}, "abc")
+	if err != nil || strconv.FormatInt(n, 10) != want {
 		t.Fatalf("%d %v", n, err)
 	}
 }
@@ -400,6 +458,21 @@ func TestCtrRunPidBesideTheLease(t *testing.T) {
 	}
 	if RunPID(b.hostRun, "0a1b2c3d4e5f6071") != 0 {
 		t.Fatal("the pid outlived its run")
+	}
+	// a run going longer than a stale lease is old keeps its pid; one
+	// whose lease is gone doesn't
+	long := time.Now().Add(-time.Hour)
+	for _, f := range []string{".lease-aa", pidPrefix + "aa", pidPrefix + "bb"} {
+		p := filepath.Join(b.hostRun, f)
+		if err := os.WriteFile(p, []byte("9"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chtimes(p, long, long)
+	}
+	_ = os.Chtimes(filepath.Join(b.hostRun, ".lease-aa"), time.Now(), time.Now())
+	(&Target{RunRoot: b.hostRun}).dropStale()
+	if RunPID(b.hostRun, "aa") != 9 || RunPID(b.hostRun, "bb") != 0 {
+		t.Fatalf("pids after a stale sweep: aa %d, bb %d", RunPID(b.hostRun, "aa"), RunPID(b.hostRun, "bb"))
 	}
 	secret := filepath.Join(t.TempDir(), "n")
 	if err := os.WriteFile(secret, []byte("4321"), 0o600); err != nil {
@@ -556,12 +629,15 @@ func TestCtrProxiedBridgesSOCKSOnTheGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 	i := slices.IndexFunc(got, func(e string) bool { return strings.HasPrefix(e, "ALL_PROXY=") })
-	if i < 0 || !strings.HasPrefix(got[i], "ALL_PROXY=http://host.docker.internal:") {
+	if i < 0 {
 		t.Fatalf("not bridged: %v", got)
 	}
-	port := strings.TrimPrefix(got[i], "ALL_PROXY=http://host.docker.internal:")
-	if _, err := strconv.Atoi(port); err != nil {
-		t.Fatalf("port %q", port)
+	u, err := url.Parse(strings.TrimPrefix(got[i], "ALL_PROXY="))
+	if err != nil || u.Hostname() != "host.docker.internal" || u.User == nil {
+		t.Fatalf("not bridged with its key: %v", got)
+	}
+	if _, err := strconv.Atoi(u.Port()); err != nil {
+		t.Fatalf("port %q", u.Port())
 	}
 	if _, err := Proxied("", env, true, ""); err == nil || !strings.Contains(err.Error(), "SOCKS") {
 		t.Fatalf("no gateway of this computer's: %v", err)

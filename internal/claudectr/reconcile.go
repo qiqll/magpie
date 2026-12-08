@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -48,17 +49,12 @@ func Reconcile(ctx context.Context, version string, busy func(name string) bool)
 	if err != nil {
 		return nil, err
 	}
-	out, err := c.Docker.out(ctx, "ps", "-a", "--filter", "name="+Prefix(), "--format",
-		`{{.Names}}	{{index .Labels "magpie.claude.account"}}	{{index .Labels "magpie.spec"}}	{{.State}}`)
+	ctrs, err := c.Docker.containers(ctx, Prefix())
 	if err != nil {
 		return nil, err
 	}
 	var did []string
-	for _, line := range strings.Split(out, "\n") {
-		f := strings.Split(line, "\t")
-		if len(f) != 4 {
-			continue
-		}
+	for _, f := range ctrs {
 		name, key, spec, state := f[0], f[1], f[2], f[3]
 		if what := c.reconcileOne(ctx, version, name, key, spec, state, busy); what != "" {
 			did = append(did, name+": "+what)
@@ -66,6 +62,26 @@ func Reconcile(ctx context.Context, version string, busy func(name string) bool)
 	}
 	cleanTools(version)
 	return did, nil
+}
+
+// containers are the containers whose names start with prefix: each its
+// name, account label, spec label and state.
+func (d Docker) containers(ctx context.Context, prefix string) ([][4]string, error) {
+	out, err := d.out(ctx, "ps", "-a", "--filter", "name="+prefix, "--format",
+		// ps's Labels is one string: .Label reads one (index fails on it)
+		`{{.Names}}	{{.Label "magpie.claude.account"}}	{{.Label "magpie.spec"}}	{{.State}}`)
+	if err != nil {
+		return nil, err
+	}
+	var ctrs [][4]string
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Split(line, "\t")
+		if len(f) != 4 || !strings.HasPrefix(f[0], prefix) {
+			continue
+		}
+		ctrs = append(ctrs, [4]string{f[0], f[1], f[2], f[3]})
+	}
+	return ctrs, nil
 }
 
 // reconcileOne is Reconcile for one container, what it did ("" nothing).
@@ -83,61 +99,84 @@ func (c Config) reconcileOne(ctx context.Context, version, name, key, spec, stat
 		// none of magpie's accounts' (another brand's, or not magpie's)
 		return ""
 	}
-	if busy(name) || leaseFresh(filepath.Join(runsDir(), key)) || usedLately(name) {
-		return ""
+	// one at a time with Ensure: a run that asks for the container while
+	// it is looked at waits, and finds it made again or gone
+	mu, _ := ensuring.LoadOrStore(name, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	what, remake := c.reconcileLocked(ctx, version, name, key, spec, state, busy)
+	mu.(*sync.Mutex).Unlock()
+	if remake != nil {
+		if err := remake.Ensure(ctx); err != nil {
+			return what + ", not made again: " + err.Error()
+		}
+		return what + ", made again"
 	}
+	return what
+}
+
+// reconcileLocked is reconcileOne under the container's Ensure lock; a
+// Target to make again once it is let go (Ensure takes the lock).
+func (c Config) reconcileLocked(ctx context.Context, version, name, key, spec, state string, busy func(string) bool) (string, *Target) {
 	dir := filepath.Join(AccountsDir(), key)
 	_, err := os.Stat(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		// not known whether it is saved
-		return ""
+		return "", nil
 	}
 	gone := err != nil
+	inUse := busy(name) || usedLately(name)
 	if _, _, on := c.For(dir); gone || !on {
+		// a lease in the run folder doesn't keep it: the folder is the
+		// container's to write, so its own code could touch one for ever
+		if inUse {
+			return "", nil
+		}
 		Forget(name)
 		if _, err := c.Docker.out(ctx, "rm", "-f", name); err != nil {
-			return "not removed: " + err.Error()
+			return "not removed: " + err.Error(), nil
 		}
 		if gone {
-			return "removed: its account is gone"
+			return "removed: its account is gone", nil
 		}
-		return "removed: its account doesn't run in a container"
+		return "removed: its account doesn't run in a container", nil
+	}
+	if inUse || leaseFresh(filepath.Join(runsDir(), key)) {
+		// in use now: its idle time counts from here
+		used(name)
+		return "", nil
 	}
 	nt, err := NewTarget(c, dir, "", version)
 	if err != nil || nt == nil {
-		return ""
+		return "", nil
 	}
 	if _, err := nt.hostAddr(ctx); err != nil {
-		return ""
+		return "", nil
 	}
 	running := state == "running"
 	if spec != nt.Hash() {
 		Forget(name)
 		if _, err := c.Docker.out(ctx, "rm", "-f", name); err != nil {
-			return "not made again: " + err.Error()
+			return "not made again: " + err.Error(), nil
 		}
 		if !running {
-			return "removed, made from other settings; its next run makes it again"
+			return "removed, made from other settings; its next run makes it again", nil
 		}
-		if err := nt.Ensure(ctx); err != nil {
-			return "removed, made from other settings, not made again: " + err.Error()
-		}
-		return "made again from the settings"
+		return "removed, made from other settings", nt
 	}
 	if !running {
-		return ""
+		return "", nil
 	}
 	if n := nt.Spec.IdleStopMinutes; n > 0 && time.Since(usedAt(name)) >= time.Duration(n)*time.Minute {
 		Forget(name)
 		if _, err := c.Docker.out(ctx, "stop", name); err != nil {
-			return "not stopped: " + err.Error()
+			return "not stopped: " + err.Error(), nil
 		}
-		return "stopped, idle " + strconv.Itoa(n) + " minutes"
+		return "stopped, idle " + strconv.Itoa(n) + " minutes", nil
 	}
 	// idle: what runs left in its /tmp
 	_, _ = c.Docker.out(ctx, "exec", "--user", nt.Spec.user(), name, nt.Helper, RunCommand,
 		"--sweep", ctrTmp, "--older", strconv.Itoa(int(tmpOld/time.Second)))
-	return ""
+	return "", nil
 }
 
 // leaseFresh is whether a run's lease in runRoot was touched lately: a run
