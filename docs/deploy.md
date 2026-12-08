@@ -428,3 +428,222 @@ WebSocket（`Upgrade`/`Connection` 头）、不缓冲（`proxy_buffering off`）
 `proxy_read_timeout` 放长，第一套的配置有这些就照抄。经 nginx 进来的客户端
 需要第二套页面里启用的网关密钥（见 [reference.md](reference.md) 里反向代理一节），
 不要为省事设 `MAGPIE_TRUST_PROXY=1`。用了防火墙的，按第 5 节只给内网放行新端口。
+
+## 8. Claude 账号放进 docker 容器（claudectr）
+
+让一个已保存的 Claude 账号在自己的容器里跑 Claude Code，而不是直接在服务器上
+跑：每个账号一个常驻容器、一个只能经 magpie 代理出网的内部网络。原理、安全
+取舍和已知限制见 [subsystems/claude-containers.md](subsystems/claude-containers.md)。
+下面以第 7 节的第二套（系统用户 `magpie2`，uid 993、gid 992）为例，命令以 root
+运行；第一套照做时把路径、用户换成自己的。
+
+### 前提
+
+- Linux 服务器上的 docker（不是 Docker Desktop），`docker version` 能连上。
+- 运行 magpie 的用户能用 docker：rootful 时把它加进 docker 组（等同于给了
+  root），rootless 时用这个用户自己的 rootless dockerd。
+- 先在 magpie 页面里把账号登录好，**不进容器时请求能用**。过期的账号进了容器也
+  一样不能用，先排除。
+
+```sh
+usermod -aG docker magpie2
+sudo -u magpie2 -H docker ps                       # 不报 permission denied
+id magpie2                                         # 记下 uid、gid，下面配置要用
+```
+
+### 用单独的二进制，不动正在跑的服务
+
+新版本先放成另一个文件，只改要测的那一套的 `ExecStart`，回退时删掉 override：
+
+```sh
+make cli                                           # 源码目录，flyingfish 分支
+install -m 0755 ./magpie /usr/local/bin/magpie-docker
+systemctl edit magpie2.service
+```
+
+在编辑器**上方空白区**（不是下面带 `#` 的原文件）写：
+
+```ini
+[Service]
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=
+ExecStart=/usr/local/bin/magpie-docker serve --web=127.0.0.1:3530
+```
+
+空的 `ExecStart=` 那行不能省，它清掉原来的值。核对后先不重启：
+
+```sh
+systemctl daemon-reload
+systemctl cat magpie2.service | grep ^ExecStart    # 最后一行是 magpie-docker
+```
+
+回退：`rm -r /etc/systemd/system/magpie2.service.d && systemctl daemon-reload &&
+systemctl restart magpie2`。
+
+### 配置文件
+
+位置：`<HOME>/.config/magpie/claude-containers.json`，在 `settings.json` 旁边。
+第二套是 `/var/lib/magpie2/.config/magpie/claude-containers.json`。
+
+下面所有 `claude-ctr` 命令**都要以服务的身份、带服务的环境、用新二进制**跑，
+否则改到的是 root 的配置：
+
+```sh
+M='sudo -u magpie2 -H env HOME=/var/lib/magpie2 MAGPIE_ADDR=127.0.0.1:3525 /usr/local/bin/magpie-docker'
+```
+
+最小配置（第一次上线就用这个，跑通后再加别的）：
+
+```sh
+sudo -u magpie2 -H tee /var/lib/magpie2/.config/magpie/claude-containers.json <<'JSON'
+{ "enabled": true, "defaults": { "uid": 993, "gid": 992 } }
+JSON
+```
+
+**uid/gid 怎么填**（填错了容器写不进账号目录，健康检查失败）：
+
+| docker | `uid` / `gid` |
+| --- | --- |
+| rootful，magpie 以普通用户跑 | 写这个用户的 uid、gid（`id magpie2`） |
+| rootful，magpie 以 root 跑 | 写 `0`、`0`（容器里的 root 就是宿主 root，只建议测试用） |
+| rootless | **不写**，自动取 0，映射回跑 dockerd 的那个用户 |
+
+完整示例：
+
+```json
+{
+  "enabled": true,
+  "signIn": "container",
+  "defaults": {
+    "uid": 993,
+    "gid": 992,
+    "user": "dev",
+    "home": "/home/dev",
+    "workDir": "/home/dev/work",
+    "hostname": "devbox",
+    "cpus": 1,
+    "memoryMiB": 1024,
+    "pidsLimit": 512,
+    "idleStopMinutes": 120,
+    "env": { "TZ": "Asia/Singapore", "LANG": "en_US.UTF-8", "SHELL": "/bin/bash" }
+  },
+  "accounts": {
+    "a0@example.com": {
+      "enabled": true,
+      "hostname": "mbp-alice",
+      "env": { "TZ": "America/Los_Angeles" }
+    },
+    "b0@example.com": {
+      "enabled": true,
+      "hostname": "dev-tokyo",
+      "memoryMiB": 2048,
+      "idleStopMinutes": -1,
+      "env": { "TZ": "Asia/Tokyo" }
+    }
+  }
+}
+```
+
+顶层，对所有账号生效：
+
+| 项 | 作用 |
+| --- | --- |
+| `enabled` | 总开关 |
+| `signIn` | `"container"`：新账号也在一次性容器里登录（页面给链接和填码框）；不写就在服务器上登录 |
+| `image` | 换镜像；不写用 `claude-ctr image build` 建的 |
+| `network` | 账号网络名的前缀，一般不改 |
+| `docker` | `cli`、`context`、`host`：用哪个 docker；不写用默认的 |
+| `callback` | 回调地址；保持 `auto` 或不写 |
+
+`defaults` 和 `accounts.<邮箱>`：账号里写了的项优先，没写的取 `defaults`，再没
+写的取内置默认：
+
+| 项 | 作用 | 内置默认 |
+| --- | --- | --- |
+| `enabled` | 只写在账号下：这个账号进不进容器；`claude-ctr enable` 会写 | — |
+| `uid` / `gid` | 容器里的用户 id，见上表 | 1000（rootless 下 0） |
+| `user` / `home` | 用户名、家目录 | `dev` / `/home/dev` |
+| `workDir` | Claude 看到的工作目录 | `/home/dev/work` |
+| `hostname` | 主机名 | `devbox` |
+| `env` | `TZ`、`LANG`、`SHELL` 等；名字带 TOKEN、KEY、SECRET、PASSWORD、AUTH 的被拒 | TZ 跟服务器、`en_US.UTF-8`、`/bin/bash` |
+| `cpus` / `memoryMiB` / `pidsLimit` | 资源上限；内存也决定一个容器同时几个运行（1 GiB 6 个） | 1 / 1024 / 512 |
+| `idleStopMinutes` | 空闲多久停容器，下次请求自动起；账号下写 `-1` 表示不跟 `defaults` 停 | 不停 |
+
+容易填错的：
+
+- `TZ` 要写 IANA 名字，如 `Asia/Singapore`、`Asia/Shanghai`。写成
+  `Singapore/Singapore` 这种不存在的名字不会报错，容器悄悄按 UTC 走。核对：
+  `docker exec <容器> sh -c 'date; date -u'` 两行应差出时差。
+- `LANG` 镜像里只生成了 `en_US.UTF-8`；写别的语言不报错，但不生效。
+- 出口 IP 不在这个文件里：容器只经 magpie 的代理出网，用的是 magpie 里给
+  Claude 配的代理，所有账号共用。
+- 内核版本（`uname -r`）是服务器自己的，容器改不了，Claude 会看到。阿里云的
+  `alnx` 内核会显出来；介意就把 magpie 放在 Debian / Ubuntu 的服务器上。
+
+### 上线一个账号
+
+```sh
+$M claude-ctr image build                          # 建镜像；改了 uid/gid/user 也要重跑
+$M claude-ctr tools update                         # 下载 Linux 版 Claude Code，放入本 magpie
+$M claude-ctr enable <账号邮箱>                    # 只写配置，不建容器
+$M claude-ctr status                               # 显示 not made yet，没有报错原因
+systemctl restart magpie2                          # 第一次切到新二进制时要重启
+readlink /proc/$(systemctl show -p MainPID --value magpie2)/exe   # /usr/local/bin/magpie-docker
+```
+
+**容器在这个账号第一次真正用到 Claude Code 时才建**（一轮请求、预热、模型测
+试、读用量都算），先建账号自己的内部网络，再建容器，再做健康检查。用这个账号
+发一轮带工具调用的请求，然后核对：
+
+```sh
+$M claude-ctr status                               # running
+K=$(docker ps --filter name=magpie-claude- --format '{{.Names}}' | head -1)
+docker exec $K id                                  # uid=993 gid=992
+docker exec $K sh -c 'echo $HOME; hostname; pwd; date'
+NET=$(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{end}}' $K)
+docker network inspect $NET -f '{{.Name}} internal={{.Internal}}'   # internal=true
+ss -ltnp | grep magpie-docker                      # 回调和代理只在 172.x.0.1 上，不在 0.0.0.0
+docker exec $K bash -c 'timeout 3 bash -c "exec 3<>/dev/tcp/1.1.1.1/443" && echo 不对 || echo 外网不通'
+```
+
+页面里也能看：Providers › Claude Code 的编辑器多一行「在容器中运行的账号」，列
+出每个账号的状态（尚未创建、运行中、已停止、在本机运行）和出错原因；只显示，
+不能在这里改。
+
+### 临时挡住容器连服务器上的其他服务
+
+账号网络是内部网络，出不了服务器，但**能连到服务器上所有监听 `0.0.0.0` 的服
+务**（实测 22 和另一套 magpie 的 3430 能连上；T-326 修复中）。修好之前给每个
+账号网络加一条：
+
+```sh
+GW=$(docker network inspect $NET -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}')
+for p in 22 3430; do docker exec $K bash -c "timeout 3 bash -c 'exec 3<>/dev/tcp/$GW/$p' && echo $p 连上 || echo $p 不通"; done
+BR=br-$(docker network inspect $NET -f '{{.Id}}' | cut -c1-12)
+iptables -I INPUT -i $BR -p tcp -m multiport --dports 22,3430 -j DROP   # 端口按 ss -ltn 里 0.0.0.0 的列
+```
+
+规则跟着网卡走，账号网络删掉重建后要再加。
+
+### 再加一个账号
+
+1. 在页面里登录新账号（或配置写了 `"signIn": "container"` 时在容器里登录）。
+2. 要单独设置的，在 `accounts` 下加一段，可以在登录之前先写好。
+3. `$M claude-ctr enable <新邮箱>`。不用重启 magpie，每次请求都会读这个文件。
+4. 发一轮请求，它会有自己的容器和网络，和别的账号隔开。别忘了按上一节给新网络
+   加 iptables 规则。
+
+### 改配置、下线、回退
+
+| 操作 | 命令 | 什么时候生效 |
+| --- | --- | --- |
+| 改 `hostname`、`env`、资源、`workDir` | 改文件后 `$M claude-ctr recreate <邮箱>` | recreate 只删容器，**下一次请求**按新配置建；不 recreate 也会在容器空闲时重建 |
+| 改 `uid`、`gid`、`user` | `$M claude-ctr image build`，再 `recreate` | 同上 |
+| 一个账号回服务器上跑 | `$M claude-ctr disable <邮箱>` | 立刻；容器和网络在 10 分钟内的对账时删掉 |
+| 全部回服务器上跑 | `$M claude-ctr disable` | 同上 |
+| 回到旧版本 magpie | 先 `disable`，等容器删掉，再删 override 重启（见上） | — |
+
+`recreate` 之后 `docker ps` 里一时找不到容器是正常的，发一轮请求就会出现。
+
+**两套 magpie 不要同时开容器**：都用默认 brand 时，各自的对账会把对方的
+`magpie-claude-*` 容器当成没有账号的删掉。只在一套上开，或给其中一套换 brand。
