@@ -145,8 +145,11 @@ go through `claudeCLI.inCtr`.
 No docker CLI magpie runs for the containers reaches the daemon itself
 (`internal/claudectr/guard.go`). Each process that runs one (the gateway,
 the CLI, the shims when not given the gateway's) listens on a socket of
-its own, in a folder only its user reads, and the CLI is pointed at it
-(`DOCKER_HOST`; `DOCKER_CONTEXT` and the TLS variables dropped). Which
+its own, in a folder only its user reads (under `XDG_RUNTIME_DIR` where
+there is one, made again when a cleaner took it), and the CLI is pointed
+at it (`DOCKER_HOST`; `DOCKER_CONTEXT` and the TLS variables dropped). The
+file's `docker.cli` must be a `docker` (another program needn't take
+`DOCKER_HOST`). Which
 daemon it is in front of comes from the file's `docker` (`host`,
 `context`), `DOCKER_HOST`, the current context in the CLI's config, or
 `/var/run/docker.sock`; only a unix socket is guarded, so a daemon over
@@ -155,22 +158,30 @@ TCP or SSH is refused. The shims are given the gateway's guard
 `magpie claude-ctr image build` alone goes straight to docker: it is the
 user's own build.
 
-What it lets through, everything else answered 403 with why:
+What it lets through, everything else answered 403 with why. A path is
+judged as it is sent (one not plain, or encoded, is refused), at API
+1.40 or newer (below 1.24 the daemon takes a HostConfig on a start), and
+no request but a create or an exec carries settings in its body:
 
 - ping, version, info; a list of containers filtered by the accounts'
-  name prefix;
+  name prefix, with no pattern character (docker reads it as one);
 - a container made (`POST /containers/create`) only by a guard given the
   image and the networks (an account's Target, a sign-in's): named
   `<brand>-claude-<key>` and labelled `magpie.claude.account=<key>` (or
-  `-signin-…` and `magpie.claude.signin=1`), from that image alone, on
+  `-signin-<time>-<hex>` and `magpie.claude.signin=1`; a key is 16 hex
+  digits), from that image alone, on
   `<network>-<key>` (`<network>-signin`) alone, every capability dropped,
   no security option but no-new-privileges, extra hosts only
   `host.docker.internal`, and mounts only the account's config folder and
   run folder (a sign-in's `claude-accounts/signin-*` folder) and the tools
-  read-only. Any other HostConfig field set is refused: privileged, the
+  read-only, and logs kept on this computer (`json-file`, `local`,
+  `none`; the others are sent from the host's network, around the
+  container's). Any other HostConfig field set is refused: privileged, the
   host's network, pid, ipc, uts or user namespace, an added capability or
   device, a published port, `--mount`, another container's volumes, a
-  cgroup parent, sysctls;
+  cgroup parent, sysctls, and MaskedPaths or ReadonlyPaths emptied
+  (`systempaths=unconfined`); an empty list counts as unset only where it
+  means none;
 - inspect, start, stop, kill, wait, attach, resize, exec and remove of a
   container that is an account's or a sign-in's (looked up on the daemon:
   name and label both), an exec not privileged, and an exec's start,
@@ -178,7 +189,8 @@ What it lets through, everything else answered 403 with why:
   inspect (see magpie in a container);
 - a network made, read or removed when it is one of the containers'
   (`<network>-<16 hex>` or `<network>-signin`); made only internal, a
-  plain bridge with no option but enable_icc;
+  plain bridge with no option but enable_icc, its addresses docker's own
+  to choose;
 - the image's own inspect.
 
 An attach or an exec's start is joined after the daemon's 101, each way
@@ -212,9 +224,11 @@ the user's loopback one included, as this computer reaches it), or
 straight out with none. That address is reached by more than the
 containers (another docker network's, a neighbour routing to it), and a
 tunnel to 127.0.0.1 would reach magpie's gateway without a key. So it
-takes only CONNECT tunnels, to port 443, of a host that is no loopback,
-private or link-local address nor `localhost`/`*.internal`, asked with
-its own key (`http://u:<key>@…`, the value passed by name only).
+takes only CONNECT tunnels, to port 443, of a public address
+(`netguard.Public`: no loopback, private, link-local, CGNAT or
+198.18.0.0/15 one) or a name that isn't `localhost`/`*.internal`, a
+single label or an address spelled as a number, asked with its own key
+(`http://u:<key>@…`, the value passed by name only).
 Through a proxy a name is passed on for it to resolve; straight out, a
 name is dialled at the addresses it resolves to only when every one is
 public (`dialPublic`). It listens on the gateway address when that is
@@ -355,6 +369,16 @@ digest; bash, ca-certificates, git, locales, tzdata; the default user).
   The health check says so; set `"uid": 0` there (Claude Code then runs as
   root with `IS_SANDBOX=1`), or grant the subordinate uid by ACL. Checked
   on a real host in H-012.
+- An internal network stops what a container sends past this computer,
+  not what it sends to it: a service on this computer listening on every
+  address (a proxy with allow-LAN, another account's network's gateway
+  address) is reached at the gateway address. Such a proxy could carry a
+  tunnel to this computer's loopback, magpie's gateway included. Only
+  rules on the host's INPUT chain or a sidecar would close it (follow-up).
+- A container still running with Phase 2's settings keeps its shared
+  network, with a way out, until it is idle and Reconcile makes it again.
+- Through a proxy of the user's, a name is resolved by that proxy: one
+  that resolves to a private address there is reached at its port 443.
 - The shared network of Phases 1 and 2 (`<network>` itself) is left
   behind: the guard removes only the accounts' own. `docker network rm`
   it by hand.

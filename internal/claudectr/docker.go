@@ -286,6 +286,10 @@ func (t *Target) daemonOK(ctx context.Context) error {
 		return fmt.Errorf("docker at %s is reached over TCP without TLS, which would carry each run's token in the clear", host)
 	}
 	key := t.Docker.CLI + "\x00" + t.Docker.Context + "\x00" + host
+	if t.Docker.Via != "" {
+		// the guard's socket names the daemon it is in front of
+		key = t.Docker.CLI + "\x00" + t.Docker.Via
+	}
 	if _, ok := daemons.Load(key); ok {
 		return nil
 	}

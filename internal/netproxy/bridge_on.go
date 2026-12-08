@@ -27,10 +27,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/yetone/magpie/internal/netguard"
 )
 
 // listenAt is where a bridge for host listens; a test sees what is asked.
@@ -226,24 +229,26 @@ var (
 	bridgeTo   = publicHost
 )
 
-// publicHost is whether host may be reached through a BridgeOn bridge: a
-// name that is none of this computer's own, or an address that is no
-// loopback, link-local, private or unspecified one. A name is passed on
-// as it is, for the proxy to resolve (socks5h).
+// publicHost is whether host may be reached through a BridgeOn bridge: an
+// address that is public (netguard.Public: not loopback, private,
+// link-local, CGNAT, 198.18.0.0/15, multicast, nor a mapped or NAT64 form
+// of one), or a name that is none of this computer's own nor one a search
+// domain or mDNS answers (a single label), nor an address as the C
+// library reads one (2130706433, 0x7f.1, 127.1). A name is passed on as
+// it is, for the proxy to resolve (socks5h); straight out it is resolved
+// and dialled at public addresses only (dialPublic).
 func publicHost(host string) bool {
-	h := strings.TrimSuffix(strings.ToLower(host), ".")
-	if ip := net.ParseIP(h); ip != nil {
-		return !(ip.IsLoopback() || ip.IsUnspecified() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
-			ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsMulticast())
+	h := strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
+	if a, err := netip.ParseAddr(h); err == nil {
+		return a.Zone() == "" && netguard.Public(a)
 	}
 	switch {
 	case h == "" || h == "localhost" || strings.HasSuffix(h, ".localhost"),
-		h == "host.docker.internal" || h == "gateway.docker.internal" || strings.HasSuffix(h, ".internal"):
+		h == "host.docker.internal" || h == "gateway.docker.internal" || strings.HasSuffix(h, ".internal"),
+		strings.Contains(h, "%") || !strings.Contains(h, ".") || numericName(h):
 		return false
 	}
-	// a number that isn't dotted (2130706433, 0x7f000001) is an address
-	// to some resolvers
-	return strings.ContainsAny(h, "abcdefghijklmnopqrstuvwxyz") && !strings.HasPrefix(h, "0x")
+	return true
 }
 
 // proxyAuth is a Proxy-Authorization's Basic user and password.

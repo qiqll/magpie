@@ -105,7 +105,10 @@ func ask(t *testing.T, sock, method, target string, body any) int {
 		b, _ := json.Marshal(body)
 		rd = bytes.NewReader(b)
 	}
-	req, _ := http.NewRequest(method, "http://docker/v1.47"+target, rd)
+	if !strings.HasPrefix(target, "/v1.") {
+		target = "/v1.47" + target
+	}
+	req, _ := http.NewRequest(method, "http://docker"+target, rd)
 	res, err := c.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -211,6 +214,18 @@ func TestCtrGuardRefusesWhatMagpieDoesntDo(t *testing.T) {
 		{"a build", "POST", "/build?t=x", nil},
 		{"a swarm secret", "GET", "/secrets", nil},
 		{"a path that climbs", "GET", "/containers/" + mine + "/../web/json", nil},
+		{"a path encoded", "GET", "/containers/web%2F..%2F" + mine + "/json", nil},
+		{"an old API's start with settings", "POST", "/v1.23/containers/" + mine + "/start", map[string]any{"Privileged": true, "Binds": []string{"/:/host"}}},
+		{"an old API", "GET", "/v1.23/containers/" + mine + "/json", nil},
+		{"a start with settings", "POST", "/containers/" + mine + "/start", map[string]any{"Privileged": true}},
+		{"an exec's start with settings", "POST", "/exec/" + strings.Repeat("e", 64) + "/start", map[string]any{"Privileged": true}},
+		{"paths unmasked (systempaths=unconfined)", "POST", "/containers/create?name=" + mine, createBody(key, img, net0, set("MaskedPaths", []string{}))},
+		{"a log sent out by the daemon", "POST", "/containers/create?name=" + mine, createBody(key, img, net0, set("LogConfig", map[string]any{"Type": "syslog", "Config": map[string]string{"syslog-address": "tcp://203.0.113.9:514"}}))},
+		{"a port published with no address", "POST", "/containers/create?name=" + mine, createBody(key, img, net0, set("PortBindings", map[string]any{"80/tcp": []any{map[string]any{"HostIp": "", "HostPort": ""}}}))},
+		{"a key that climbs", "POST", "/containers/create?name=" + Prefix() + "..", createBody("..", img, net0, nil)},
+		{"a sign-in not named as one", "POST", "/containers/create?name=" + Prefix() + "signin-x", createBody(key, img, net0, func(top, _ map[string]any) { top["Labels"] = map[string]string{"magpie.claude.signin": "1"} })},
+		{"a list by a pattern", "GET", "/containers/json?filters=" + url.QueryEscape(`{"name":{"`+Prefix()+`|.*":true}}`), nil},
+		{"a network's addresses chosen", "POST", "/networks/create", map[string]any{"Name": net0 + "-" + key, "Internal": true, "IPAM": map[string]any{"Config": []any{map[string]string{"Subnet": "192.168.1.0/24", "Gateway": "192.168.1.1"}}}}},
 	}
 	for _, c := range refused {
 		if got := ask(t, g.Via, c.method, c.path, c.body); got != http.StatusForbidden {
@@ -234,6 +249,7 @@ func TestCtrGuardRefusesWhatMagpieDoesntDo(t *testing.T) {
 		{"started, by id", "POST", "/containers/" + strings.Repeat("a", 64) + "/start", nil},
 		{"an exec", "POST", "/containers/" + mine + "/exec", map[string]any{"User": "1000:1000", "Cmd": []string{"x"}}},
 		{"an exec looked at", "GET", "/exec/" + strings.Repeat("e", 64) + "/json", nil},
+		{"started, as docker 20.10's CLI asks", "POST", "/v1.41/containers/" + mine + "/start", nil},
 		{"removed", "DELETE", "/containers/" + mine + "?force=1", nil},
 		{"one not made yet looked at", "GET", "/containers/" + Prefix() + AccountKey("new@x.io") + "/json", nil},
 		{"the accounts listed", "GET", "/containers/json?all=1&filters=" + url.QueryEscape(`{"name":{"`+Prefix()+`":true}}`), nil},
@@ -319,6 +335,10 @@ func TestCtrGuardOnlyBeforeAUnixSocket(t *testing.T) {
 		if _, err := (Docker{Host: h}).guarded(policy{}); err == nil {
 			t.Errorf("%s guarded", h)
 		}
+	}
+	// a program that needn't take DOCKER_HOST would go around the guard
+	if _, err := (Docker{CLI: "/usr/bin/podman", Host: "unix:///run/podman.sock"}).guarded(policy{}); err == nil {
+		t.Error("another CLI guarded")
 	}
 	// the current context's daemon, from the CLI's own config
 	cfg := t.TempDir()

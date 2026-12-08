@@ -39,6 +39,8 @@ func StatusOf(ctx context.Context, c Config, version string) Status {
 	if !c.Enabled {
 		return s
 	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	if !HostOK {
 		s.Problem = "Claude accounts run in containers on a Linux host only"
 	} else if err := HostReady(ctx, c); err != nil {
@@ -50,8 +52,6 @@ func StatusOf(ctx context.Context, c Config, version string) Status {
 	}
 	slices.Sort(emails)
 	s.Accounts = make([]AccountState, len(emails))
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
 	var wg sync.WaitGroup
 	for i, e := range emails {
 		a := &s.Accounts[i]

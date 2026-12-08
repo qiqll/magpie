@@ -26,6 +26,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -61,6 +62,11 @@ func (d Docker) guarded(pol policy) (Docker, error) {
 	if d.Via != "" {
 		return d, nil
 	}
+	if d.CLI != "" && filepath.Base(d.CLI) != "docker" {
+		// another program needn't take DOCKER_HOST, and would reach the
+		// daemon around the guard
+		return Docker{}, fmt.Errorf("docker's cli %q isn't a docker CLI", d.CLI)
+	}
 	up, err := d.upstream()
 	if err != nil {
 		return Docker{}, err
@@ -69,6 +75,12 @@ func (d Docker) guarded(pol policy) (Docker, error) {
 	guards.Lock()
 	defer guards.Unlock()
 	g := guards.m[key]
+	if g != nil {
+		if _, err := os.Stat(g.sock); err != nil {
+			// its socket gone (a tmp cleaner): another
+			g = nil
+		}
+	}
 	if g == nil {
 		if g, err = startGuard(up, pol); err != nil {
 			return Docker{}, err
@@ -164,9 +176,13 @@ func contextHost(name string) (string, error) {
 // startGuard listens on a socket of its own, in a folder only this user
 // reads, in front of upstream.
 func startGuard(upstream string, pol policy) (*guard, error) {
-	dir, err := os.MkdirTemp("", "mctr-")
+	// the user's runtime folder where there is one: no other user makes
+	// files there, and no tmp cleaner empties it under a running magpie
+	dir, err := os.MkdirTemp(os.Getenv("XDG_RUNTIME_DIR"), "mctr-")
 	if err != nil {
-		return nil, err
+		if dir, err = os.MkdirTemp("", "mctr-"); err != nil {
+			return nil, err
+		}
 	}
 	sock := filepath.Join(dir, "d.sock")
 	ln, err := net.Listen("unix", sock)
@@ -195,7 +211,13 @@ func startGuard(upstream string, pol policy) (*guard, error) {
 }
 
 // apiVersion is the API version a docker CLI puts before a path.
-var apiVersion = lazyre.New(`^/v[0-9]+(\.[0-9]+)?/`)
+var apiVersion = lazyre.New(`^/v([0-9]+)(?:\.([0-9]+))?/`)
+
+// minAPI is the oldest API version the guard passes on: below 1.24 the
+// daemon takes a HostConfig on a container's start, which would make one
+// the guard let be made privileged after all. Docker 20.10's CLI speaks
+// 1.41.
+const minAPI = 40
 
 // maxBody is the most of a request's body the guard reads to judge it.
 const maxBody = 1 << 20
@@ -293,9 +315,18 @@ func halfClose(c net.Conn) {
 
 // refusal is why the guard turns r away, "" when it lets it through.
 func (g *guard) refusal(r *http.Request, body []byte) string {
-	p := path.Clean("/" + r.URL.Path)
-	if v := apiVersion.FindString(p); v != "" {
-		p = p[len(v)-1:]
+	p := r.URL.Path
+	if r.URL.RawPath != "" || path.Clean("/"+p) != p {
+		// judged as it is sent on: a path the daemon would read otherwise
+		return "a path that isn't plain"
+	}
+	if v := apiVersion.FindStringSubmatch(p); v != nil {
+		major, _ := strconv.Atoi(v[1])
+		minor, _ := strconv.Atoi(v[2])
+		if major != 1 || minor < minAPI {
+			return "an API version older than 1." + strconv.Itoa(minAPI)
+		}
+		p = p[len(v[0])-1:]
 	}
 	m := r.Method
 	switch {
@@ -326,12 +357,25 @@ func (g *guard) refusal(r *http.Request, body []byte) string {
 			if json.Unmarshal(body, &b) != nil || b.Privileged {
 				return "a privileged exec"
 			}
+		} else if !emptyBody(body) {
+			// an old daemon takes a start's body as the container's
+			// settings
+			return "a body on " + op
 		}
 		return ""
 	case strings.HasPrefix(p, "/exec/"):
 		id, op, _ := strings.Cut(strings.TrimPrefix(p, "/exec/"), "/")
 		if !(m == http.MethodPost && (op == "start" || op == "resize") || m == http.MethodGet && op == "json") {
 			return fmt.Sprintf("%s %s is nothing magpie does with an exec", m, p)
+		}
+		var b map[string]json.RawMessage
+		if !emptyBody(body) && json.Unmarshal(body, &b) != nil {
+			return "an exec's start that doesn't read"
+		}
+		for k := range b {
+			if k != "Detach" && k != "Tty" && k != "ConsoleSize" {
+				return "an exec's start with " + k
+			}
 		}
 		return g.execOurs(r.Context(), id)
 	case m == http.MethodPost && p == "/networks/create":
@@ -350,14 +394,15 @@ func (g *guard) refusal(r *http.Request, body []byte) string {
 	return fmt.Sprintf("%s %s is nothing magpie does with docker", m, p)
 }
 
-// listRefusal: a list of containers is of the accounts' only, by name.
+// listRefusal: a list of containers is of the accounts' only, by name
+// (docker reads a name filter as a pattern: no character of one's).
 func listRefusal(filters string) string {
 	var f map[string]map[string]bool
 	if json.Unmarshal([]byte(filters), &f) != nil || len(f["name"]) == 0 {
 		return "a list of containers that isn't of the accounts'"
 	}
 	for n := range f["name"] {
-		if !strings.HasPrefix(n, Prefix()) {
+		if !strings.HasPrefix(n, Prefix()) || !plainName.MatchString(n) {
 			return "a list of containers that isn't of the accounts'"
 		}
 	}
@@ -365,9 +410,13 @@ func listRefusal(filters string) string {
 }
 
 var (
+	plainName  = lazyre.New(`^[A-Za-z0-9_-]+$`)
 	hexID      = lazyre.New(`^[0-9a-f]{12,64}$`)
 	objectName = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 	accountNet = lazyre.New(`^-[0-9a-f]{16}$`)
+	accountKey = lazyre.New(`^[0-9a-f]{16}$`)
+	// a sign-in's container's name past the prefix (signInName)
+	signInRest = lazyre.New(`^signin-[0-9]+-[0-9a-f]{8}$`)
 )
 
 // ours is why the container id (a name or an id) isn't one of the
@@ -404,10 +453,11 @@ func (g *guard) ours(ctx context.Context, id string) string {
 // accountsOwn is whether a container of name and labels is an account's
 // or a sign-in's.
 func accountsOwn(name string, labels map[string]string) bool {
-	if key := labels["magpie.claude.account"]; key != "" && name == Prefix()+key {
+	if key := labels["magpie.claude.account"]; accountKey.MatchString(key) && name == Prefix()+key {
 		return true
 	}
-	return strings.HasPrefix(name, Prefix()+"signin-") && labels["magpie.claude.signin"] == "1"
+	rest, ok := strings.CutPrefix(name, Prefix())
+	return ok && signInRest.MatchString(rest) && labels["magpie.claude.signin"] == "1"
 }
 
 // execOurs is ours for the container an exec runs in.
@@ -461,12 +511,21 @@ func (g *guard) networkRefusal(body []byte) string {
 		Ingress    bool
 		ConfigFrom any
 		Options    map[string]string
+		IPAM       struct {
+			Driver string
+			Config []json.RawMessage
+		}
 	}
 	if json.Unmarshal(body, &n) != nil || !g.networkName(n.Name) {
 		return "a network that isn't one of the containers'"
 	}
 	if !n.Internal || n.Ingress || n.ConfigFrom != nil || (n.Driver != "" && n.Driver != "bridge") {
 		return "a network with a way out of its own"
+	}
+	if len(n.IPAM.Config) > 0 || (n.IPAM.Driver != "" && n.IPAM.Driver != "default") {
+		// its gateway is where magpie's proxy and callback listen: one
+		// docker picks from its own pools, never an address of the LAN's
+		return "a network's addresses chosen"
 	}
 	for k := range n.Options {
 		if k != "com.docker.network.bridge.enable_icc" {
@@ -514,11 +573,15 @@ func (g *guard) createRefusal(name string, body []byte) string {
 		wantNet = g.pol.network + "-signin"
 	}
 	for k, v := range c.HostConfig {
-		if !hostConfigOK[k] && !zeroJSON(v) {
+		if !hostConfigOK[k] && !unset(k, v) {
 			return "HostConfig." + k + " set"
 		}
 	}
 	var h struct {
+		LogConfig struct {
+			Type   string
+			Config map[string]string
+		}
 		Binds        []string
 		NetworkMode  string
 		CapDrop      []string
@@ -529,6 +592,18 @@ func (g *guard) createRefusal(name string, body []byte) string {
 	}
 	if hc, err := json.Marshal(c.HostConfig); err != nil || json.Unmarshal(hc, &h) != nil {
 		return "a container's settings that don't read"
+	}
+	switch h.LogConfig.Type {
+	case "", "json-file", "local", "none":
+	default:
+		// the daemon sends such a log from this computer's network,
+		// around the container's
+		return "log driver " + h.LogConfig.Type
+	}
+	for k := range h.LogConfig.Config {
+		if k != "max-size" && k != "max-file" {
+			return "log option " + k
+		}
 	}
 	if h.NetworkMode != wantNet {
 		return fmt.Sprintf("network %q isn't the container's own (%s)", h.NetworkMode, wantNet)
@@ -602,39 +677,33 @@ func hasFold(list []string, s string) bool {
 	return false
 }
 
-// zeroJSON is whether v is JSON's zero: null, false, 0, "", or an array
-// or object of zeros only.
-func zeroJSON(v json.RawMessage) bool {
-	var x any
-	if json.Unmarshal(v, &x) != nil {
-		return false
-	}
-	return zeroValue(x)
+// emptyAsNone are the HostConfig fields an empty list or object leaves as
+// none, as the docker CLI sends them. Not MaskedPaths or ReadonlyPaths: an
+// empty one there masks nothing (--security-opt systempaths=unconfined).
+var emptyAsNone = map[string]bool{
+	"Dns": true, "DnsOptions": true, "DnsSearch": true, "BlkioWeightDevice": true, "BlkioDeviceReadBps": true,
+	"BlkioDeviceWriteBps": true, "BlkioDeviceReadIOps": true, "BlkioDeviceWriteIOps": true, "Devices": true,
+	"Ulimits": true, "PortBindings": true, "DeviceRequests": true, "DeviceCgroupRules": true, "Links": true,
+	"VolumesFrom": true, "CapAdd": true, "GroupAdd": true, "Sysctls": true, "StorageOpt": true,
 }
 
-func zeroValue(x any) bool {
-	switch v := x.(type) {
-	case nil:
+// unset is whether HostConfig's field k is left as the daemon's default:
+// null, false, 0 or "", or an empty list or object where that is none
+// (emptyAsNone).
+func unset(k string, v json.RawMessage) bool {
+	switch strings.TrimSpace(string(v)) {
+	case "null", "false", "0", `""`:
 		return true
-	case bool:
-		return !v
-	case float64:
-		return v == 0
-	case string:
-		return v == ""
-	case []any:
-		for _, e := range v {
-			if !zeroValue(e) {
-				return false
-			}
-		}
-		return true
-	case map[string]any:
-		for _, e := range v {
-			if !zeroValue(e) {
-				return false
-			}
-		}
+	case "[]", "{}":
+		return emptyAsNone[k]
+	}
+	return false
+}
+
+// emptyBody is whether a request's body says nothing.
+func emptyBody(b []byte) bool {
+	switch strings.TrimSpace(string(b)) {
+	case "", "{}", "null":
 		return true
 	}
 	return false

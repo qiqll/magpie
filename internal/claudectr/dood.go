@@ -54,10 +54,21 @@ func selfContainer() (string, bool) {
 }
 
 // selfID is the docker container magpie runs in, "" for none known; the
-// guard lets its mounts be read.
+// guard lets its mounts be read. Read once for each selfRoot: it doesn't
+// change while magpie runs.
 func selfID() string {
-	id, _ := selfContainer()
-	return id
+	selfSeen.Lock()
+	defer selfSeen.Unlock()
+	if selfSeen.root != selfRoot {
+		selfSeen.id, _ = selfContainer()
+		selfSeen.root = selfRoot
+	}
+	return selfSeen.id
+}
+
+var selfSeen struct {
+	sync.Mutex
+	root, id string
 }
 
 // hostFolders are the folders an account's container mounts from: the
