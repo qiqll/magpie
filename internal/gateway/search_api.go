@@ -468,10 +468,10 @@ func (s *Server) askSearchAPI(ctx context.Context, a provider.SearchAPI, query s
 	}
 	r.Header.Set("Accept", "application/json")
 	r.Header.Set("User-Agent", brand.Say(SearchAgent))
-	if a.Vendor == "you" {
+	if a.Vendor == "you" && brand.IsDefault() {
 		// the tag You.com asked for, to tell magpie's searches apart
-		// (#1626): kept under a brand too, as it is the partner's
-		r.Header.Set("User-Agent", brand.Say(SearchAgent)+" youdotcom-integration/yetone-magpie")
+		// (#1626). It names magpie, so under a brand it isn't sent
+		r.Header.Set("User-Agent", SearchAgent+" youdotcom-integration/yetone-magpie")
 	}
 	if a.Key != "" {
 		switch a.Vendor {

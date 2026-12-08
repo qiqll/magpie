@@ -111,9 +111,28 @@ func TestBrandRouterAsksAsTheBrand(t *testing.T) {
 	}
 }
 
+// Without a brand You.com is asked with its partner tag, byte for byte
+// as before, and another search API without it.
+func TestBrandUnsetYouKeepsItsPartnerTag(t *testing.T) {
+	withBrand(t, "")
+	ctx := context.Background()
+	s, y := youServer(t, 200, "free_search.json")
+	if _, err := s.askSearchAPI(ctx, provider.SearchAPI{Vendor: "you"}, "go context"); err != nil {
+		t.Fatal(err)
+	}
+	s.askSearchAPI(ctx, provider.SearchAPI{Vendor: "tavily", Key: "tvly-k"}, "go context")
+	y.mu.Lock()
+	asked := slices.Clone(y.asked)
+	y.mu.Unlock()
+	if len(asked) != 2 || asked[0].agent != "magpie-search/1 youdotcom-integration/yetone-magpie" || asked[1].agent != "magpie-search/1" {
+		t.Fatalf("asked %+v", asked)
+	}
+}
+
 // A search API, its quota and GLM's search MCP server are asked as the
 // brand's search (tools-search/1, the MCP client tools-search) under a
-// brand. You.com's partner tag is You.com's, and stays.
+// brand. You.com's partner tag names magpie, so it goes without a brand
+// only.
 func TestBrandSearchesAskAsTheBrand(t *testing.T) {
 	withBrand(t, "tools")
 	ctx := context.Background()
@@ -125,7 +144,7 @@ func TestBrandSearchesAskAsTheBrand(t *testing.T) {
 	y.mu.Lock()
 	asked := slices.Clone(y.asked)
 	y.mu.Unlock()
-	if len(asked) != 2 || asked[0].agent != "tools-search/1 youdotcom-integration/yetone-magpie" || asked[1].agent != "tools-search/1" {
+	if len(asked) != 2 || asked[0].agent != "tools-search/1" || asked[1].agent != "tools-search/1" {
 		t.Fatalf("asked %+v", asked)
 	}
 
