@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"runtime"
@@ -102,10 +103,12 @@ func (c claudeCLI) ctrEnv(env []string) []string {
 // their network's gateway address only; a var for tests.
 var ctrLinux = runtime.GOOS == "linux"
 
-// ctrProxied is proxied for a run in a container: the proxy on this
-// computer's loopback named by host.docker.internal, which the container
-// reaches it by, and a SOCKS proxy's HTTP bridge on the containers'
-// network's gateway address on a Linux host, where they reach it.
+// ctrProxied is proxied for a run in a container: its only way out, its
+// network being internal, is magpie's proxy (claudectr.Proxied) carrying
+// through the proxy for Claude, or straight out. On a Linux host it
+// listens on the containers' network's gateway address when that is this
+// computer's, else on the address claude-containers.json's callback
+// names, which the containers reach this computer at.
 func (c claudeCLI) ctrProxied(ctx context.Context, env []string) ([]string, error) {
 	choice := claudeProxy(ctx)
 	if err := egress.Hold(ctx, choice); err != nil {
@@ -114,6 +117,8 @@ func (c claudeCLI) ctrProxied(ctx context.Context, env []string) ([]string, erro
 	at := ""
 	if gw := c.ctr.Gateway; ctrLinux && gw != "" && ctrLocalAddr(gw) {
 		at = gw
+	} else if u, err := url.Parse(c.ctr.Callback); ctrLinux && err == nil && u.Hostname() != "host.docker.internal" && ctrLocalAddr(u.Hostname()) {
+		at = u.Hostname()
 	}
 	return claudectr.Proxied(choice, env, ctrLinux, at)
 }

@@ -8,25 +8,24 @@ import (
 	"github.com/yetone/magpie/internal/netproxy"
 )
 
-// Proxied is env told the proxy choice names (netproxy.EnvForBunWith) as
-// a container's Claude Code reaches it. On a Linux host (linux) a SOCKS
-// proxy's HTTP bridge listens on bridgeAt, the containers' network's
+// Proxied is env for a container's Claude Code: its only proxy is
+// magpie's (netproxy.EnvForBunOn), carrying through the proxy choice
+// names, or straight out with none. The container's network has no way
+// out of its own (internal), so magpie's proxy is the one way its
+// requests leave. On a Linux host (linux) it listens on at, the network's
 // gateway address and one of this computer's; with none ("": rootless
-// docker's networks are in RootlessKit's namespace) a SOCKS proxy is an
-// error. Elsewhere the bridge is on loopback, which Docker Desktop's
-// containers reach. A proxy on loopback is named host.docker.internal
-// (ProxyEnv).
-func Proxied(choice string, env []string, linux bool, bridgeAt string) ([]string, error) {
-	var out []string
-	var err error
-	if linux && bridgeAt != "" {
-		out, err = netproxy.EnvForBunOn(choice, env, bridgeAt)
-	} else {
-		out, err = netproxy.EnvForBunWith(choice, env, !linux)
-		if err != nil && strings.Contains(err.Error(), "SOCKS") {
-			return nil, errors.New("the proxy for Claude is SOCKS, which Claude Code can't use, and magpie's HTTP bridge to it is on this computer's loopback, which an account's container doesn't reach: set an http:// proxy for it instead")
+// docker's networks are in RootlessKit's namespace) the run is refused.
+// Elsewhere it is on loopback, which Docker Desktop's containers reach as
+// host.docker.internal (ProxyEnv).
+func Proxied(choice string, env []string, linux bool, at string) ([]string, error) {
+	host := "127.0.0.1"
+	if linux {
+		if at == "" {
+			return nil, errors.New("an account's container has no way out but magpie's proxy on its network's gateway, which is no address of this computer's here (rootless or remote docker): its runs can't reach Anthropic")
 		}
+		host = at
 	}
+	out, err := netproxy.EnvForBunOn(choice, env, host)
 	if err != nil {
 		return nil, err
 	}

@@ -51,6 +51,7 @@ type Target struct {
 	Spec    Spec
 	Docker  Docker
 	Image   string
+	// Network is the account's own: the file's network, then -<key>
 	Network string
 	// ConfigDir and RunRoot are the account's folders on the host; Tools
 	// the host's tools folder
@@ -132,6 +133,13 @@ func NewTarget(c Config, configDir, hostWork, version string) (*Target, error) {
 	if err := c.checkShared(t.Image, t.Network); err != nil {
 		return nil, fmt.Errorf("%s: %w", Path(), err)
 	}
+	// docker through magpie's guard, which makes a container of this
+	// image only, on a network of the account's own
+	d, err := c.Docker.guarded(policy{image: t.Image, network: t.Network})
+	if err != nil {
+		return nil, err
+	}
+	t.Docker, t.Network = d, t.Network+"-"+key
 	claude, err := newestClaude(t.Tools)
 	if err != nil {
 		return nil, err

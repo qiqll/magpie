@@ -1,29 +1,35 @@
 package netproxy
 
-// A Claude account's container on a Linux host doesn't reach this
-// computer's loopback, where Bridge listens: its runs reach the host at
-// their docker network's gateway address. BridgeOn stands a bridge there,
-// for them (claudectr). An address off loopback is reached by more than
-// the containers (another docker network's, a neighbour that routes to
-// it), and the SOCKS proxy behind it is the user's, often on this
-// computer, where it would carry a tunnel to this computer's loopback
-// (magpie's gateway, which takes a call from there without a key). So a
-// bridge here takes only a tunnel, to port 443 of a host that is no
-// loopback, link-local or private address, asked with the bridge's own
-// key.
+// A Claude account's container on a Linux host is on a docker network of
+// its own with no way out (internal): its runs reach the host at the
+// network's gateway address alone. BridgeOn stands magpie's proxy there,
+// for them (claudectr), the one way their requests leave: straight out,
+// or through the user's own proxy (SOCKS or http). An address off loopback
+// is reached by more than the containers (another docker network's, a
+// neighbour that routes to it), and the proxy behind it is the user's,
+// often on this computer, where it would carry a tunnel to this
+// computer's loopback (magpie's gateway, which takes a call from there
+// without a key). So a bridge here takes only a tunnel, to port 443 of a
+// host that is no loopback, link-local or private address, asked with the
+// bridge's own key; straight out, a name is taken to the addresses it
+// resolves to only when every one is public.
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -33,18 +39,22 @@ var listenAt = func(host string) (net.Listener, error) { return net.Listen("tcp"
 // bridgeUser is the user a bridge's key is asked under.
 const bridgeUser = "u"
 
-// BridgeOn is a bridge to the SOCKS5 proxy socks listening on host, one of
-// this computer's own addresses (a docker network's gateway), not
-// loopback: one for each proxy and address, kept while magpie runs. Its
-// address carries its key (http://u:<key>@host:port), which every tunnel
-// is asked for. An unspecified address, which would serve every network,
-// is refused.
-func BridgeOn(socks *url.URL, host string) (string, error) {
+// BridgeOn is a bridge listening on host, one of this computer's own
+// addresses (a docker network's gateway), that carries what it takes
+// through up: the SOCKS5 or http(s) proxy up, or straight out when up is
+// nil. One for each proxy and address, kept while magpie runs. Its address
+// carries its key (http://u:<key>@host:port), which every tunnel is asked
+// for. An unspecified address, which would serve every network, is
+// refused.
+func BridgeOn(up *url.URL, host string) (string, error) {
 	ip := net.ParseIP(host)
 	if ip == nil || ip.IsUnspecified() {
-		return "", fmt.Errorf("a SOCKS bridge listens on one address of this computer's, not %q", host)
+		return "", fmt.Errorf("a bridge listens on one address of this computer's, not %q", host)
 	}
-	key := socks.String() + "\x00" + ip.String()
+	key := "direct\x00" + ip.String()
+	if up != nil {
+		key = up.String() + "\x00" + ip.String()
+	}
 	bridgesMu.Lock()
 	defer bridgesMu.Unlock()
 	if a, ok := bridges[key]; ok {
@@ -59,11 +69,11 @@ func BridgeOn(socks *url.URL, host string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for tries := 0; carriesToItself(ln.Addr(), socks); tries++ {
+	for tries := 0; up != nil && carriesToItself(ln.Addr(), up); tries++ {
 		held := ln
 		if tries == 3 {
 			held.Close()
-			return "", fmt.Errorf("no port on %s apart from the SOCKS proxy's %s", host, socks.Host)
+			return "", fmt.Errorf("no port on %s apart from the proxy's %s", host, up.Host)
 		}
 		ln, err = listenAt(ip.String())
 		held.Close()
@@ -71,14 +81,14 @@ func BridgeOn(socks *url.URL, host string) (string, error) {
 			return "", err
 		}
 	}
-	s := *socks
+	dial := bridgeDialer(up)
 	go func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			go guardedConn(c, &s, secret)
+			go guardedConn(c, dial, secret)
 		}
 	}()
 	a := (&url.URL{Scheme: "http", User: url.UserPassword(bridgeUser, secret), Host: ln.Addr().String()}).String()
@@ -86,15 +96,87 @@ func BridgeOn(socks *url.URL, host string) (string, error) {
 	return a, nil
 }
 
-// guardedConn serves one client of a BridgeOn bridge: its first request
-// is read and judged (bridgeRefusal), and one it takes is handed to
-// bridgeConn as it came.
-func guardedConn(c net.Conn, socks *url.URL, secret string) {
+// bridgeDialer is how a BridgeOn bridge reaches a tunnel's host:port:
+// through the SOCKS or http(s) proxy up, or, with none, straight to the
+// addresses the host resolves to when every one is public (dialPublic),
+// so a name pointed at this computer or the owner's network reaches
+// nothing.
+func bridgeDialer(up *url.URL) func(ctx context.Context, addr string) (net.Conn, error) {
+	switch {
+	case up == nil:
+		return func(ctx context.Context, addr string) (net.Conn, error) {
+			return dialPublic(ctx, (&net.Dialer{Timeout: 15 * time.Second}).DialContext, "tcp", addr)
+		}
+	case IsSOCKS(up):
+		u := *up
+		return func(ctx context.Context, addr string) (net.Conn, error) { return DialSOCKS(ctx, &u, addr) }
+	}
+	u := *up
+	return func(ctx context.Context, addr string) (net.Conn, error) { return dialConnect(ctx, &u, addr) }
+}
+
+// dialConnect connects to addr through the http:// or https:// proxy u,
+// with a CONNECT asked with the user and password u's address holds.
+func dialConnect(ctx context.Context, u *url.URL, addr string) (net.Conn, error) {
+	proxy := proxyAddr(u)
+	fail := func(err error) error { return fmt.Errorf("proxyconnect tcp %s->%s: %w", proxy, addr, err) }
+	dial := (&net.Dialer{Timeout: 15 * time.Second}).DialContext
+	var c net.Conn
+	var err error
+	if heldPublic(ctx, u.String()) {
+		c, err = dialPublic(ctx, dial, "tcp", proxy)
+	} else {
+		c, err = dial(ctx, "tcp", proxy)
+	}
+	if err != nil {
+		return nil, fail(err)
+	}
+	if d, ok := ctx.Deadline(); ok {
+		_ = c.SetDeadline(d)
+	} else {
+		_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+	}
+	if u.Scheme == "https" {
+		tc := tls.Client(c, &tls.Config{ServerName: u.Hostname()})
+		if err := tc.HandshakeContext(ctx); err != nil {
+			c.Close()
+			return nil, fail(err)
+		}
+		c = tc
+	}
+	req := &http.Request{Method: http.MethodConnect, URL: &url.URL{Opaque: addr}, Host: addr, Header: http.Header{}}
+	if u.User != nil {
+		pw, _ := u.User.Password()
+		req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(u.User.Username()+":"+pw)))
+	}
+	if err := req.Write(c); err != nil {
+		c.Close()
+		return nil, fail(err)
+	}
 	br := bufio.NewReader(c)
+	res, err := http.ReadResponse(br, req)
+	if err != nil {
+		c.Close()
+		return nil, fail(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		c.Close()
+		return nil, fail(errors.New(strings.TrimSpace(res.Status)))
+	}
+	_ = c.SetDeadline(time.Time{})
+	return &replayConn{Conn: c, r: br}, nil
+}
+
+// guardedConn serves one client of a BridgeOn bridge: its first request
+// is read and judged (bridgeRefusal), and a tunnel it takes is made with
+// dial and carried.
+func guardedConn(c net.Conn, dial func(ctx context.Context, addr string) (net.Conn, error), secret string) {
+	defer c.Close()
+	var ended atomic.Bool
+	br := bufio.NewReader(lingerReader{c, &ended})
 	_ = c.SetReadDeadline(time.Now().Add(time.Minute))
 	req, err := http.ReadRequest(br)
 	if err != nil {
-		c.Close()
 		return
 	}
 	_ = c.SetReadDeadline(time.Time{})
@@ -105,11 +187,16 @@ func guardedConn(c net.Conn, socks *url.URL, secret string) {
 		}
 		fmt.Fprintf(c, "HTTP/1.1 %d %s\r\n%sContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
 			code, http.StatusText(code), extra, len(why), why)
-		c.Close()
 		return
 	}
-	head := "CONNECT " + req.Host + " HTTP/1.1\r\nHost: " + req.Host + "\r\n\r\n"
-	bridgeConn(&replayConn{Conn: c, r: io.MultiReader(strings.NewReader(head), br)}, socks)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	up, err := dial(ctx, req.Host)
+	cancel()
+	if err != nil {
+		refuse(c, err)
+		return
+	}
+	tunnel(c, br, up, &ended)
 }
 
 // bridgeRefusal is why a BridgeOn bridge turns req away, a status and its
@@ -189,31 +276,39 @@ func (c *replayConn) CloseWrite() error {
 	return nil
 }
 
-// EnvForBunOn is EnvForBunWith for a CLI that reaches this computer at
-// host only (a docker network's gateway address): a SOCKS proxy is bridged
-// there (BridgeOn), not on loopback.
+// EnvForBunOn is env for a CLI that reaches this computer at host only (a
+// docker network's gateway address, on a network with no way out): its
+// only proxy is a BridgeOn bridge there, carrying through the proxy choice
+// (or env's) names, or straight out with none. Every *_PROXY variable it
+// had is gone; HTTPS_PROXY, HTTP_PROXY and ALL_PROXY name the bridge.
 func EnvForBunOn(choice string, env []string, host string) ([]string, error) {
 	pinned, err := pinPublic(choice)
 	if err != nil {
 		return nil, err
 	}
 	env = EnvWith(pinned, env)
-	out := make([]string, 0, len(env))
-	for _, e := range env {
-		k, v, _ := strings.Cut(e, "=")
-		switch strings.ToUpper(k) {
-		case "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY":
-			u, err := Parse(v)
-			if strings.TrimSpace(v) == "" || err != nil || !IsSOCKS(u) {
-				break
-			}
-			a, err := BridgeOn(u, host)
-			if err != nil {
-				return nil, fmt.Errorf("the proxy %s is SOCKS, which Claude Code can't use (UnsupportedProxyProtocol), and magpie's HTTP bridge to it on %s didn't start (%v): set an http:// proxy for it instead", Redact(v), host, err)
-			}
-			e = k + "=" + a
+	var up *url.URL
+	if v := envProxy(env); v != "" {
+		u, err := Parse(v)
+		if err != nil {
+			return nil, fmt.Errorf("the proxy %s: %w", Redact(v), err)
 		}
-		out = append(out, e)
+		switch u.Scheme {
+		case "http", "https", "socks5", "socks5h":
+		default:
+			return nil, fmt.Errorf("the proxy %s is none magpie can carry to (http, https or socks5)", Redact(v))
+		}
+		up = u
 	}
-	return out, nil
+	a, err := BridgeOn(up, host)
+	if err != nil {
+		return nil, fmt.Errorf("magpie's proxy on %s, the only way out of the containers' network, didn't start: %w", host, err)
+	}
+	out := make([]string, 0, len(env)+3)
+	for _, e := range env {
+		if k, _, _ := strings.Cut(e, "="); !proxyVar(k) {
+			out = append(out, e)
+		}
+	}
+	return append(out, "HTTPS_PROXY="+a, "HTTP_PROXY="+a, "ALL_PROXY="+a), nil
 }

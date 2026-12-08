@@ -49,6 +49,9 @@ func Reconcile(ctx context.Context, version string, busy func(name string) bool)
 	if err != nil {
 		return nil, err
 	}
+	if c.Docker, err = c.Docker.guarded(c.policy()); err != nil {
+		return nil, err
+	}
 	ctrs, err := c.Docker.containers(ctx, Prefix())
 	if err != nil {
 		return nil, err
@@ -135,6 +138,8 @@ func (c Config) reconcileLocked(ctx context.Context, version, name, key, spec, s
 		if _, err := c.Docker.out(ctx, "rm", "-f", name); err != nil {
 			return "not removed: " + err.Error(), nil
 		}
+		// and its network, which nothing else is on
+		_, _ = c.Docker.out(ctx, "network", "rm", c.policy().network+"-"+key)
 		if gone {
 			return "removed: its account is gone", nil
 		}

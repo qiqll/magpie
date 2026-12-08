@@ -55,6 +55,22 @@ type Docker struct {
 	CLI     string `json:"cli,omitempty"`     // "docker" when ""
 	Context string `json:"context,omitempty"` // --context
 	Host    string `json:"host,omitempty"`    // -H
+	// Via is the socket of magpie's guard in front of the daemon
+	// (guard.go), which the CLI is pointed at: set by magpie for the
+	// shims, never read from the file (Load)
+	Via string `json:"via,omitempty"`
+}
+
+// policy is what c's containers are made from, for a guard.
+func (c Config) policy() policy {
+	p := policy{image: c.Image, network: c.Network}
+	if p.image == "" {
+		p.image = DefaultImage()
+	}
+	if p.network == "" {
+		p.network = DefaultNetwork()
+	}
+	return p
 }
 
 // Spec is what an account's container is: Defaults, an account's entry
@@ -156,6 +172,8 @@ func Load() (Config, error) {
 	if err := json.Unmarshal(b, &c); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", Path(), err)
 	}
+	// the guard is magpie's to set: a file naming one would go around it
+	c.Docker.Via = ""
 	return c, nil
 }
 
@@ -183,8 +201,12 @@ func Save(c Config) error {
 // (provider's claudeAccountDir): its email's SHA-256, lower-cased and
 // trimmed, the first 16 hex digits.
 func AccountKey(email string) string {
-	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(email))))
-	return hex.EncodeToString(sum[:])[:16]
+	return sha256Hex(strings.ToLower(strings.TrimSpace(email)))[:16]
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
 }
 
 // For is the spec of the account whose config directory is configDir,

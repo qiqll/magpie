@@ -206,6 +206,7 @@ var cliForRoute = map[string]string{
 	"POST /api/datafolder/{action}":        "magpie data move",
 	"POST /api/davsync/{action}":           "magpie webdav",
 	"GET /api/caller-keys":                 "magpie gateway-key list",
+	"GET /api/claude/containers":           "magpie claude-ctr status",
 	"POST /api/caller-keys/{action}":       "magpie gateway-key",
 	"GET /api/caller-keys/account-windows": "magpie quota", // the windows `gateway-key limit <id> account` takes
 	"GET /api/account-groups":              "magpie gateway-key groups",

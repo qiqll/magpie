@@ -3,9 +3,14 @@ package gateway
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/claudectr"
@@ -251,25 +257,68 @@ func TestCtrTUICommand(t *testing.T) {
 	}
 }
 
-// A proxy on this computer's loopback is reached from the container as
-// host.docker.internal, which never goes through it.
+// A run in a container has magpie's proxy alone, reached as
+// host.docker.internal with its key, which never goes through a proxy; a
+// tunnel through it goes on through the user's proxy on this computer's
+// loopback (T-308: the container's network has no way out of its own).
 func TestCtrProxyAddressRewritten(t *testing.T) {
 	tg, _ := ctrBox(t)
 	binary := claudeCLI{path: tg.Claude, ctr: tg}
-	env, err := binary.proxied(context.Background(), []string{"HTTPS_PROXY=http://127.0.0.1:7890", "http_proxy=http://localhost:7891", "PATH=/bin"})
+	asked := make(chan string, 1)
+	up, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"HTTPS_PROXY=http://host.docker.internal:7890", "http_proxy=http://host.docker.internal:7891"} {
-		if !slices.Contains(env, want) {
-			t.Errorf("no %s in %v", want, env)
+	defer up.Close()
+	go func() {
+		c, err := up.Accept()
+		if err != nil {
+			return
 		}
+		defer c.Close()
+		req, err := http.ReadRequest(bufio.NewReader(c))
+		if err == nil {
+			asked <- req.Method + " " + req.Host
+		}
+		io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n")
+	}()
+	env, err := binary.proxied(context.Background(), []string{"HTTPS_PROXY=http://" + up.Addr().String(), "http_proxy=http://localhost:7891", "PATH=/bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mine *url.URL
+	for _, e := range env {
+		k, v, _ := strings.Cut(e, "=")
+		switch {
+		case k == "HTTPS_PROXY":
+			mine, _ = url.Parse(v)
+		case strings.EqualFold(k, "http_proxy") && strings.Contains(v, "7891"):
+			t.Errorf("the user's proxy is given to the container: %v", env)
+		}
+	}
+	if mine == nil || mine.Hostname() != "host.docker.internal" || mine.User == nil {
+		t.Fatalf("not magpie's proxy: %v", env)
 	}
 	if !slices.ContainsFunc(env, func(e string) bool {
 		k, v, _ := strings.Cut(e, "=")
 		return strings.EqualFold(k, "NO_PROXY") && strings.Contains(v, "host.docker.internal")
 	}) {
 		t.Errorf("host.docker.internal goes through the proxy: %v", env)
+	}
+	c, err := net.Dial("tcp", "127.0.0.1:"+mine.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	key, _ := mine.User.Password()
+	fmt.Fprintf(c, "CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\nProxy-Authorization: Basic %s\r\n\r\n", base64.StdEncoding.EncodeToString([]byte("u:"+key)))
+	select {
+	case got := <-asked:
+		if got != "CONNECT api.anthropic.com:443" {
+			t.Fatalf("the user's proxy was asked %q", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the tunnel didn't go through the user's proxy")
 	}
 	if got := ctrHostAddr("http://user:pw@10.0.0.2:3128"); got != "http://user:pw@10.0.0.2:3128" {
 		t.Errorf("a proxy elsewhere became %s", got)

@@ -245,7 +245,7 @@ func TestCtrProxySOCKSBridgedOnTheGateway(t *testing.T) {
 		t.Fatalf("not bridged: %v", env)
 	}
 	ctrLocalAddr = func(string) bool { return false }
-	if _, err := binary.proxied(context.Background(), []string{"ALL_PROXY=socks5://127.0.0.1:1"}); err == nil || !strings.Contains(err.Error(), "SOCKS") {
+	if _, err := binary.proxied(context.Background(), []string{"ALL_PROXY=socks5://127.0.0.1:1"}); err == nil || !strings.Contains(err.Error(), "no way out") {
 		t.Fatalf("a gateway that isn't this computer's: %v", err)
 	}
 }

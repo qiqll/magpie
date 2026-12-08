@@ -79,8 +79,12 @@ func shim(args []string) int {
 			ex = append(ex, mapOr(spec.Maps, a))
 		}
 	}
-	c := spec.Docker.command(context.Background(), ex...)
-	c.Env = cliEnv
+	c, err := spec.Docker.command(context.Background(), ex...)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, ExecCommand+":", err)
+		return 125
+	}
+	withEnv(c, cliEnv)
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := c.Start(); err != nil {
 		fmt.Fprintln(os.Stderr, ExecCommand+":", err)
@@ -117,12 +121,14 @@ func shim(args []string) int {
 // every forwardEvery until it does or the run is over.
 func forward(spec ShimSpec, id, sig string, env []string, finished <-chan struct{}) {
 	for {
-		f := spec.Docker.command(context.Background(), "exec", "--user", spec.User, spec.Name, spec.Helper, RunCommand,
+		f, err := spec.Docker.command(context.Background(), "exec", "--user", spec.User, spec.Name, spec.Helper, RunCommand,
 			"--signal", sig, "--id", id, "--pids", spec.Pids)
-		f.Env = env
-		f.Stdout, f.Stderr = os.Stderr, os.Stderr
-		if f.Run() == nil {
-			return
+		if err == nil {
+			withEnv(f, env)
+			f.Stdout, f.Stderr = os.Stderr, os.Stderr
+			if f.Run() == nil {
+				return
+			}
 		}
 		select {
 		case <-finished:

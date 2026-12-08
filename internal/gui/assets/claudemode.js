@@ -84,7 +84,36 @@ window.claudeModeDraw = function (box, m) {
   else if (!on) said = t("Every request runs as claude -p");
   else if (last && last.tui) said = t("Last request {ago}: interactive mode", { ago: ago(last.at) });
   if (said) v.append(el("span", "cc-said" + (on && !m.tui ? " bad" : ""), said));
-  box.replaceChildren(...field(t("Claude Code runs as"), v, ""));
+  box.replaceChildren(...field(t("Claude Code runs as"), v, ""), ...(m.ctr ? ctrField() : []));
 };
+
+// ctrField: the accounts' containers (claude-containers.json), each one's
+// state; set in the file and `magpie claude-ctr`, never here (the owner,
+// 12-07). Read only when /api/claude/mode says the file turns them on
+// (m.ctr), and kept 30s as the mode is.
+const CTR_STATE = { running: "Running", "": "Not made yet", created: "Stopped", exited: "Stopped", dead: "Stopped" };
+let ctrSeen = null, ctrAt = 0, ctrRead = null;
+function ctrField() {
+  const list = el("div", "cc-ctrs");
+  const [l, wrap] = field(t("Accounts in containers"), list, "");
+  const gone = () => { l.remove(); wrap.remove(); };
+  const draw = (s) => {
+    if (!s?.on) return gone();
+    const rows = s.problem ? [el("span", "cc-said bad", s.problem)] : [];
+    for (const a of s.accounts || []) {
+      const r = el("div", "cc-ctr");
+      const state = a.state || "";
+      const st = !a.container ? t("On this machine") : state in CTR_STATE ? t(CTR_STATE[state]) : state;
+      r.append(el("span", "who", a.email), el("span", "st" + (a.state === "running" ? " on" : ""), st));
+      if (a.container) r.title = a.container;
+      if (a.error) r.append(el("span", "cc-said bad", a.error));
+      rows.push(r);
+    }
+    list.replaceChildren(...rows);
+  };
+  if (ctrSeen && Date.now() - ctrAt < 30000) draw(ctrSeen);
+  else (ctrRead ||= api("claude/containers").then((s) => { ctrSeen = s; ctrAt = Date.now(); return s; }).finally(() => { ctrRead = null; })).then(draw, gone);
+  return [l, wrap];
+}
 // the editor going away takes its tip with it
 addEventListener("pointerdown", (e) => { if (!e.target.closest?.(".cc-pick")) ccTipOff(); }, true);

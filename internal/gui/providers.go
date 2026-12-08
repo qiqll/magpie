@@ -3896,7 +3896,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 	// mode or -p, and why -p, for the Claude Code provider page; read when
 	// the page opens, not in /api/providers' polls
 	mux.HandleFunc("GET /api/claude/mode", func(rw http.ResponseWriter, r *http.Request) {
-		writeJSON(rw, gateway.ClaudeModeNow())
+		writeJSON(rw, claudeModeJSON()) // flyingfish: claudectr
 	})
 	// Codex's background app-server, left on the account before a switch
 	// or on the model list before a change (the Agents row's Restart):

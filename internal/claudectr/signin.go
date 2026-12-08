@@ -21,15 +21,16 @@ const LoginEnv = "MAGPIE_CTR_LOGIN"
 // The account isn't known until it has signed in, so nothing of one's is
 // here: the sign-in's own folder is mounted as the config folder.
 type LoginSpec struct {
-	Docker  Docker `json:"docker"`
-	Image   string `json:"image"`
+	Docker Docker `json:"docker"`
+	Image  string `json:"image"`
+	// Network is the sign-ins' own: the file's network, then -signin
 	Network string `json:"network"`
 	AddHost string `json:"addHost,omitempty"`
 	Spec    Spec   `json:"spec"`
 	Tools   string `json:"tools"`
 	Claude  string `json:"claude"`
-	// Gateway is the network's gateway address, where a SOCKS bridge for
-	// the sign-in listens on a Linux host
+	// Gateway is the network's gateway address, where magpie's proxy, the
+	// sign-in's one way out, listens on a Linux host
 	Gateway string `json:"-"`
 }
 
@@ -58,6 +59,12 @@ func NewSignIn(c Config) (*LoginSpec, error) {
 	if err := c.checkShared(l.Image, l.Network); err != nil {
 		return nil, fmt.Errorf("%s: %w", Path(), err)
 	}
+	d, err := c.Docker.guarded(policy{image: l.Image, network: l.Network})
+	if err != nil {
+		return nil, err
+	}
+	// the sign-ins' own network, apart from every account's
+	l.Docker, l.Network = d, l.Network+"-signin"
 	claude, err := newestClaude(l.Tools)
 	if err != nil {
 		return nil, err
@@ -71,6 +78,9 @@ func NewSignIn(c Config) (*LoginSpec, error) {
 func (l *LoginSpec) Prepare(ctx context.Context) error {
 	t := &Target{Name: Prefix() + "signin", Docker: l.Docker, Network: l.Network}
 	if err := t.daemonOK(ctx); err != nil {
+		return err
+	}
+	if err := doodOK(ctx, t.Docker); err != nil {
 		return err
 	}
 	if _, err := t.hostAddr(ctx); err != nil {

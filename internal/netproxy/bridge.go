@@ -127,28 +127,7 @@ func bridgeConn(c net.Conn, socks *url.URL) {
 			refuse(c, err)
 			return
 		}
-		defer up.Close()
-		if _, err := io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
-			return
-		}
-		// One way ended, the other is given tunnelLinger with nothing
-		// coming before both are closed: a SOCKS proxy that doesn't pass
-		// a half-close on leaves the host waiting for the client's end,
-		// and the tunnel, with its connection to the proxy, held for good
-		// (T-238).
-		done := make(chan struct{}, 2)
-		go func() { _, _ = io.Copy(up, br); closeWrite(up); done <- struct{}{} }()
-		go func() {
-			_, _ = io.Copy(c, lingerReader{up, &ended})
-			closeWrite(c)
-			done <- struct{}{}
-		}()
-		<-done
-		ended.Store(true)
-		d := time.Now().Add(time.Duration(tunnelLinger.Load()))
-		_ = c.SetReadDeadline(d)
-		_ = up.SetReadDeadline(d)
-		<-done
+		tunnel(c, br, up, &ended)
 		return
 	}
 	t := &http.Transport{
@@ -169,6 +148,34 @@ func bridgeConn(c net.Conn, socks *url.URL) {
 	defer res.Body.Close()
 	res.Close = true
 	_ = res.Write(c)
+}
+
+// tunnel carries a CONNECT taken, its client c (read through br, over
+// lingerReader{c, ended}) and up, the connection made for it, and closes
+// up.
+func tunnel(c net.Conn, br *bufio.Reader, up net.Conn, ended *atomic.Bool) {
+	defer up.Close()
+	if _, err := io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+		return
+	}
+	// One way ended, the other is given tunnelLinger with nothing
+	// coming before both are closed: a SOCKS proxy that doesn't pass
+	// a half-close on leaves the host waiting for the client's end,
+	// and the tunnel, with its connection to the proxy, held for good
+	// (T-238).
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(up, br); closeWrite(up); done <- struct{}{} }()
+	go func() {
+		_, _ = io.Copy(c, lingerReader{up, ended})
+		closeWrite(c)
+		done <- struct{}{}
+	}()
+	<-done
+	ended.Store(true)
+	d := time.Now().Add(time.Duration(tunnelLinger.Load()))
+	_ = c.SetReadDeadline(d)
+	_ = up.SetReadDeadline(d)
+	<-done
 }
 
 // tunnelLinger is how long, in nanoseconds, a CONNECT tunnel one way of

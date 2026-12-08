@@ -64,7 +64,8 @@ func realTarget(t *testing.T) *Target {
 	email := fmt.Sprintf("ctrreal-%d@example.com", time.Now().UnixNano())
 	c := Config{Enabled: true, Image: "debian:trixie-slim", Network: fmt.Sprintf("magpie-ctrreal-%d", time.Now().UnixNano()),
 		Accounts: map[string]Spec{email: {Enabled: on()}}}
-	configDir := filepath.Join(os.Getenv("HOME"), "claude-accounts", AccountKey(email))
+	// where the gateway keeps it: magpie's guard mounts no other folder
+	configDir := filepath.Join(AccountsDir(), AccountKey(email))
 	work := filepath.Join(os.Getenv("HOME"), "magpie-claude-work")
 	for _, d := range []string{configDir, work} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -199,5 +200,61 @@ func TestCtrRealReconcileReadsAndRunRSS(t *testing.T) {
 	}
 	if pid := RunPID(tg.RunRoot, "00ff00ff00ff00ff"); pid <= 1 {
 		t.Fatalf("the run's pid in the container: %d", pid)
+	}
+}
+
+// Through magpie's guard the real docker makes nothing it doesn't, and the
+// account's container is on a network with no way out of its own.
+func TestCtrRealGuardAndNoWayOut(t *testing.T) {
+	tg := realTarget(t)
+	ctx := context.Background()
+	for _, args := range [][]string{
+		{"run", "--rm", "-v", "/:/h", "debian:trixie-slim", "true"},
+		{"run", "--rm", "--privileged", "debian:trixie-slim", "true"},
+		{"exec", "--privileged", tg.Name, "true"},
+		{"network", "create", "magpie-ctrreal-out"},
+	} {
+		if out, err := tg.Docker.out(ctx, args...); err == nil || !strings.Contains(err.Error(), "guard") {
+			t.Errorf("%q: %q %v", args, out, err)
+		}
+	}
+	if out, err := exec.Command("docker", "exec", tg.Name, "bash", "-c", "timeout 5 bash -c 'echo > /dev/tcp/1.1.1.1/443' && echo out").CombinedOutput(); err == nil || strings.Contains(string(out), "out\n") {
+		t.Fatalf("the container reached out on its own: %s", out)
+	}
+}
+
+// A sign-in's one-off container (docker run --rm -i: attach, start, wait)
+// runs through magpie's guard on the real docker: its input goes in, its
+// output comes out, and it is removed.
+func TestCtrRealSignInThroughTheGuard(t *testing.T) {
+	realTarget(t) // the tools, and HostOK and desktopOK
+	net0 := fmt.Sprintf("magpie-ctrreal-%d", time.Now().UnixNano())
+	l, err := NewSignIn(Config{Enabled: true, SignIn: "container", Image: "debian:trixie-slim", Network: net0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = exec.Command("docker", "network", "rm", l.Network).Run() })
+	if err := l.Prepare(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	signin, err := os.MkdirTemp(AccountsDir(), "signin-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(signin, 0o777)
+	self, _ := os.Executable()
+	cmd := exec.Command(self, LoginCommand, "--", "pasted")
+	cmd.Env = append(os.Environ(), l.EnvValue(), "CLAUDE_CONFIG_DIR="+signin)
+	cmd.Stdin = strings.NewReader("the-code\n")
+	start := time.Now()
+	got, err := cmd.CombinedOutput()
+	// the stand-in writes its notes where it has no CLAUDE_FC_OUT (not
+	// passed in): only its echo counts
+	if err != nil || !strings.HasSuffix(string(got), "\nthe-code\n") {
+		t.Fatalf("%v: %q", err, got)
+	}
+	t.Logf("signed in %s", time.Since(start).Round(time.Millisecond))
+	if left, _ := exec.Command("docker", "ps", "-aq", "--filter", "label=magpie.claude.signin=1", "--filter", "network="+l.Network).Output(); len(bytes.TrimSpace(left)) > 0 {
+		t.Fatalf("the sign-in's container is left: %s", left)
 	}
 }

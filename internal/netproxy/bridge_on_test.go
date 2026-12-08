@@ -2,12 +2,16 @@ package netproxy
 
 import (
 	"bufio"
+	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -45,7 +49,7 @@ func TestCtrBridgeOnListensWhereContainersReach(t *testing.T) {
 		t.Fatalf("the bridge's key %q", p)
 	}
 	again, err := EnvForBunOn("", []string{"ALL_PROXY=socks5://198.51.100.7:1080"}, "172.30.0.1")
-	if err != nil || len(asked) != 1 || again[0] != "ALL_PROXY="+got {
+	if err != nil || len(asked) != 1 || !slices.Contains(again, "ALL_PROXY="+got) {
 		t.Fatalf("a second bridge: %v %v %q", again, err, asked)
 	}
 	socks, _ := url.Parse("socks5://198.51.100.7:1080")
@@ -54,8 +58,23 @@ func TestCtrBridgeOnListensWhereContainersReach(t *testing.T) {
 			t.Errorf("a bridge on %q", bad)
 		}
 	}
-	if env, err := EnvForBunOn("", []string{"HTTPS_PROXY=http://10.0.0.1:3128"}, "172.30.0.1"); err != nil || env[0] != "HTTPS_PROXY=http://10.0.0.1:3128" {
-		t.Fatalf("an http proxy: %v %v", env, err)
+	// an http proxy, and none, are carried by a bridge of their own too:
+	// the containers' network has no other way out
+	for _, in := range [][]string{{"HTTPS_PROXY=http://10.0.0.1:3128", "no_proxy=10.0.0.0/8"}, {"PATH=/bin"}} {
+		env, err := EnvForBunOn("", in, "172.30.0.1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		proxies := map[string]string{}
+		for _, e := range env {
+			if k, v, _ := strings.Cut(e, "="); proxyVar(k) {
+				proxies[k] = v
+			}
+		}
+		a := proxies["HTTPS_PROXY"]
+		if len(proxies) != 3 || !Bridged(a) || a == got || proxies["HTTP_PROXY"] != a || proxies["ALL_PROXY"] != a {
+			t.Fatalf("%v: %v", in, env)
+		}
 	}
 }
 
@@ -156,5 +175,100 @@ func TestCtrBridgeOnCarriesItsKeysTunnel(t *testing.T) {
 	res.Body.Close()
 	if string(got) != "tls /b" || n.Load() != 1 {
 		t.Fatalf("%q, %d carried", got, n.Load())
+	}
+}
+
+// With no proxy of the user's, the bridge is the containers' one way out:
+// a tunnel goes straight to the host's addresses, and only when every one
+// is public, so a name pointed at this computer or a private network
+// reaches nothing (T-308).
+func TestCtrBridgeOnStraightOutOnlyToPublicAddresses(t *testing.T) {
+	was, wasPort, wasLookup, wasDial := listenAt, bridgePort, LookupIP, DialPublicAddr
+	listenAt = func(string) (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") }
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "out "+r.URL.Path) }))
+	defer srv.Close()
+	srvAddr := strings.TrimPrefix(srv.URL, "https://")
+	_, bridgePort, _ = net.SplitHostPort(srvAddr)
+	LookupIP = func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "api.example.com":
+			return []netip.Addr{netip.MustParseAddr("160.79.104.10")}, nil
+		case "rebound.example.com":
+			return []netip.Addr{netip.MustParseAddr("160.79.104.10"), netip.MustParseAddr("127.0.0.1")}, nil
+		}
+		return nil, errors.New("no such host")
+	}
+	var dialed []string
+	DialPublicAddr = func(ctx context.Context, dial DialFunc, network, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		return dial(ctx, network, srvAddr)
+	}
+	t.Cleanup(func() { listenAt, bridgePort, LookupIP, DialPublicAddr = was, wasPort, wasLookup, wasDial })
+	a, err := BridgeOn(nil, "172.30.0.11")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pu, _ := url.Parse(a)
+	key, _ := pu.User.Password()
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.Proxy = http.ProxyURL(pu)
+	tr.TLSClientConfig.ServerName = "example.com"
+	tr.TLSClientConfig.InsecureSkipVerify = true
+	res, err := (&http.Client{Transport: tr}).Get("https://api.example.com:" + bridgePort + "/c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if string(got) != "out /c" || len(dialed) != 1 || dialed[0] != "160.79.104.10:"+bridgePort {
+		t.Fatalf("%q, dialed %q", got, dialed)
+	}
+	if code := askBridge(t, a, "CONNECT", "rebound.example.com:"+bridgePort, bridgeUser+":"+key); code != http.StatusBadGateway || len(dialed) != 1 {
+		t.Fatalf("a name with this computer's address among its own: %d, dialed %q", code, dialed)
+	}
+}
+
+// Through the user's http:// proxy, a tunnel is asked of it with its user
+// and password, and carried whole.
+func TestCtrBridgeOnCarriesThroughAnHTTPProxy(t *testing.T) {
+	was, wasPort, wasTo := listenAt, bridgePort, bridgeTo
+	listenAt = func(string) (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") }
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "via "+r.URL.Path) }))
+	defer srv.Close()
+	srvAddr := strings.TrimPrefix(srv.URL, "https://")
+	_, bridgePort, _ = net.SplitHostPort(srvAddr)
+	bridgeTo = func(h string) bool { return h == "127.0.0.1" }
+	t.Cleanup(func() { listenAt, bridgePort, bridgeTo = was, wasPort, wasTo })
+	var auth, target string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth, target = r.Header.Get("Proxy-Authorization"), r.Host
+		up, err := net.Dial("tcp", r.Host)
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		c, brw, _ := w.(http.Hijacker).Hijack()
+		go func() { _, _ = io.Copy(up, brw); up.Close() }()
+		_, _ = io.Copy(c, up)
+		c.Close()
+	}))
+	defer proxy.Close()
+	up, _ := url.Parse("http://me:pw@" + strings.TrimPrefix(proxy.URL, "http://"))
+	a, err := BridgeOn(up, "172.30.0.12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pu, _ := url.Parse(a)
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.Proxy = http.ProxyURL(pu)
+	res, err := (&http.Client{Transport: tr}).Get(srv.URL + "/d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if string(got) != "via /d" || target != srvAddr || auth != "Basic "+base64.StdEncoding.EncodeToString([]byte("me:pw")) {
+		t.Fatalf("%q, asked for %q with %q", got, target, auth)
 	}
 }

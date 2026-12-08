@@ -27,8 +27,57 @@ import (
 // own (T-312). A var for tests.
 var HostOK = runtime.GOOS == "linux"
 
-// cli is the docker CLI's command, with the file's context or host.
-func (d Docker) command(ctx context.Context, args ...string) *exec.Cmd {
+// command is the docker CLI's command, reaching the daemon through a
+// guard (guard.go) alone: d's own when it has one, else one that makes no
+// container (DOCKER_HOST is the guard's; the file's context or host say
+// which daemon the guard is in front of).
+func (d Docker) command(ctx context.Context, args ...string) (*exec.Cmd, error) {
+	if d.Via == "" {
+		var err error
+		if d, err = d.guarded(policy{}); err != nil {
+			return nil, err
+		}
+	}
+	name := d.CLI
+	if name == "" {
+		name = "docker"
+	}
+	cmd := proc.CommandContext(ctx, name, args...)
+	cmd.Env = append(dropDockerEnv(os.Environ()), "DOCKER_HOST=unix://"+d.Via)
+	return cmd, nil
+}
+
+// withEnv gives cmd, a docker CLI's command, env, keeping the guard it
+// reaches the daemon through.
+func withEnv(cmd *exec.Cmd, env []string) {
+	host := ""
+	for _, e := range cmd.Env {
+		if strings.HasPrefix(e, "DOCKER_HOST=") {
+			host = e
+		}
+	}
+	cmd.Env = append(dropDockerEnv(env), host)
+}
+
+// dropDockerEnv is env without what would point the docker CLI at a
+// daemon of its own.
+func dropDockerEnv(env []string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, e := range env {
+		k, _, _ := strings.Cut(e, "=")
+		switch k {
+		case "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_TLS":
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// rawCommand is the docker CLI's command straight to the daemon, with the
+// file's context or host: `magpie claude-ctr image build` alone, the
+// user's own build.
+func (d Docker) rawCommand(ctx context.Context, args ...string) *exec.Cmd {
 	name := d.CLI
 	if name == "" {
 		name = "docker"
@@ -45,11 +94,13 @@ func (d Docker) command(ctx context.Context, args ...string) *exec.Cmd {
 
 // out runs the CLI, its output trimmed; its error says what it printed.
 func (d Docker) out(ctx context.Context, args ...string) (string, error) {
-	cmd := d.command(ctx, args...)
+	cmd, err := d.command(ctx, args...)
+	if err != nil {
+		return "", err
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	if err != nil {
+	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = err.Error()
@@ -78,8 +129,9 @@ var healthy struct {
 	gw    map[string]string    // the network's gateway, by container
 }
 
-// Forget drops what is known of a container's health: the next run asks
-// again (recreate, disable).
+// Forget drops what is known of a container's health and its network:
+// the next run asks again, and has the network made again when it was
+// removed with the container (recreate, disable, Reconcile).
 func Forget(name string) {
 	healthy.Lock()
 	for k := range healthy.until {
@@ -87,6 +139,7 @@ func Forget(name string) {
 			delete(healthy.until, k)
 		}
 	}
+	delete(healthy.gw, name)
 	healthy.Unlock()
 }
 
@@ -108,6 +161,9 @@ func (t *Target) Ensure(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if err := t.daemonOK(ctx); err != nil {
+		return err
+	}
+	if err := doodOK(ctx, t.Docker); err != nil {
 		return err
 	}
 	t.dropStale()
@@ -264,25 +320,32 @@ func (t *Target) dropStale() {
 	}
 }
 
-// network has the containers' network made, and is its gateway address.
+// network has the container's network made, internal (its only way out
+// is magpie's proxy on its gateway, Proxied), and is its gateway address.
+// A network of the name that has a way out of its own is refused.
 func (t *Target) network(ctx context.Context) (string, error) {
-	format := "{{range .IPAM.Config}}{{.Gateway}} {{end}}"
+	format := "{{.Internal}} {{range .IPAM.Config}}{{.Gateway}} {{end}}"
 	out, err := t.Docker.out(ctx, "network", "inspect", "-f", format, t.Network)
 	if err != nil {
 		if !strings.Contains(strings.ToLower(err.Error()), "not found") && !strings.Contains(strings.ToLower(err.Error()), "no such") {
 			return "", err
 		}
-		// no container of one account talks to another's
-		if _, err := t.Docker.out(ctx, "network", "create", "--driver", "bridge", "--opt", "com.docker.network.bridge.enable_icc=false", t.Network); err != nil {
+		// no container of one account talks to another's, and none
+		// reaches anywhere but this computer
+		if _, err := t.Docker.out(ctx, "network", "create", "--driver", "bridge", "--internal", "--opt", "com.docker.network.bridge.enable_icc=false", t.Network); err != nil {
 			return "", err
 		}
 		if out, err = t.Docker.out(ctx, "network", "inspect", "-f", format, t.Network); err != nil {
 			return "", err
 		}
 	}
-	for _, f := range strings.Fields(out) {
-		if ip := net.ParseIP(f); ip != nil && ip.To4() != nil {
-			return f, nil
+	f := strings.Fields(out)
+	if len(f) == 0 || f[0] != "true" {
+		return "", fmt.Errorf("docker network %s has a way out of its own (not --internal): remove it (`docker network rm %s`) and magpie makes it again", t.Network, t.Network)
+	}
+	for _, g := range f[1:] {
+		if ip := net.ParseIP(g); ip != nil && ip.To4() != nil {
+			return g, nil
 		}
 	}
 	return "", nil

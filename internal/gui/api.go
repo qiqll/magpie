@@ -1783,6 +1783,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	callerKeyRoutes(mux)
 	areaRoutes(mux)
 	accountsKeyRoutes(mux)
+	claudeCtrRoutes(mux) // flyingfish: claudectr
 	gatewayUserRoutes(mux)
 	sessionRoutes(mux, w)
 	sessionManageRoutes(mux, w)

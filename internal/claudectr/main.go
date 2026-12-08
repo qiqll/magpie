@@ -15,10 +15,12 @@ func Main(args []string) (bool, int) {
 	}
 	switch args[0] {
 	case ExecCommand:
+		defer CloseGuards()
 		return true, shim(args[1:])
 	case RunCommand:
 		return true, wrapper(args[1:])
 	case LoginCommand:
+		defer CloseGuards()
 		return true, login(args[1:])
 	}
 	return false, 0

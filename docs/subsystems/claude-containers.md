@@ -9,11 +9,13 @@ container, and Claude Code inside keeps the sign-in fresh as it does on the
 host. The user's own account (Claude Code's own `~/.claude`) never runs in a
 container.
 
-Phases 1 and 2 of the design are what this page describes: the runs in
+Phases 1 to 3 of the design are what this page describes: the runs in
 containers, and the containers kept in step with the accounts
 (Reconciling), each with its own room and memory, the runs' pids there,
-sign-in in a one-off container when asked, and a SOCKS proxy's bridge on
-the containers' network.
+sign-in in a one-off container when asked; and (Phase 3) docker reached
+through magpie's guard alone, each account on a network of its own whose
+only way out is magpie's proxy, magpie itself in a container checked, and
+the containers' state in the window.
 
 ## Source of truth
 
@@ -33,7 +35,8 @@ the containers' network.
   account's run, never "off" (`claudectr.Load`).
 - `magpie claude-ctr status|enable <email>|disable [<email>]|recreate
   <email>|image build|tools update [--magpie <file>]` edits and reads it
-  (`internal/cli/claude_ctr_cli.go`).
+  (`internal/cli/claude_ctr_cli.go`). The window shows it and sets
+  nothing (see The window).
 
 ## Runtime path
 
@@ -50,8 +53,11 @@ Claude Code instead** (the owner's call, 2026-12-07).
 1. refuses anything but a Linux host (`HostOK`), a daemon that is Docker
    Desktop's on any host (`docker info` names Docker Desktop or
    linuxkit), and one reached over `tcp://` without TLS (see Security);
-2. makes the network when missing (inter-container traffic off) and reads
-   its gateway address;
+   with magpie itself in a container, one whose folders docker's host
+   doesn't see at the same paths (see magpie in a container);
+2. makes the account's own network when missing (`<network>-<key>`,
+   `--internal`, inter-container traffic off), refuses one of that name
+   that isn't internal, and reads its gateway address;
 3. inspects the container: none → `docker run` (`createArgs`); stopped →
    started, or made again when its `magpie.spec` label differs; running
    with another spec → kept, logged, until `magpie claude-ctr recreate`;
@@ -134,6 +140,55 @@ session's project and keys a trusted folder by `workDir`, so
 `claudeSessions`, `replaySession`'s cwd, `claudeTrustKeys` and `dropOneOff`
 go through `claudeCLI.inCtr`.
 
+### The guard in front of docker
+
+No docker CLI magpie runs for the containers reaches the daemon itself
+(`internal/claudectr/guard.go`). Each process that runs one (the gateway,
+the CLI, the shims when not given the gateway's) listens on a socket of
+its own, in a folder only its user reads, and the CLI is pointed at it
+(`DOCKER_HOST`; `DOCKER_CONTEXT` and the TLS variables dropped). Which
+daemon it is in front of comes from the file's `docker` (`host`,
+`context`), `DOCKER_HOST`, the current context in the CLI's config, or
+`/var/run/docker.sock`; only a unix socket is guarded, so a daemon over
+TCP or SSH is refused. The shims are given the gateway's guard
+(`Docker.Via`, in their spec); the file can't name one (`Load` drops it).
+`magpie claude-ctr image build` alone goes straight to docker: it is the
+user's own build.
+
+What it lets through, everything else answered 403 with why:
+
+- ping, version, info; a list of containers filtered by the accounts'
+  name prefix;
+- a container made (`POST /containers/create`) only by a guard given the
+  image and the networks (an account's Target, a sign-in's): named
+  `<brand>-claude-<key>` and labelled `magpie.claude.account=<key>` (or
+  `-signin-…` and `magpie.claude.signin=1`), from that image alone, on
+  `<network>-<key>` (`<network>-signin`) alone, every capability dropped,
+  no security option but no-new-privileges, extra hosts only
+  `host.docker.internal`, and mounts only the account's config folder and
+  run folder (a sign-in's `claude-accounts/signin-*` folder) and the tools
+  read-only. Any other HostConfig field set is refused: privileged, the
+  host's network, pid, ipc, uts or user namespace, an added capability or
+  device, a published port, `--mount`, another container's volumes, a
+  cgroup parent, sysctls;
+- inspect, start, stop, kill, wait, attach, resize, exec and remove of a
+  container that is an account's or a sign-in's (looked up on the daemon:
+  name and label both), an exec not privileged, and an exec's start,
+  resize and inspect when its container is one; magpie's own container's
+  inspect (see magpie in a container);
+- a network made, read or removed when it is one of the containers'
+  (`<network>-<16 hex>` or `<network>-signin`); made only internal, a
+  plain bridge with no option but enable_icc;
+- the image's own inspect.
+
+An attach or an exec's start is joined after the daemon's 101, each way
+closed on its own (a run's input ends before its output).
+
+The daemon's socket is still the host's root (unless rootless), and any
+process of the user's reaches it directly: the guard bounds what magpie's
+own code, and what a setting gets onto a docker command line, can do with
+it.
+
 ### MCP callback and proxy
 
 A run's MCP helper calls back on a listener of the containers' own
@@ -147,21 +202,24 @@ that asks for `callback`. A `callback` of `host:port` binds there and is
 reached at that address itself. An unspecified address (`0.0.0.0`) is
 refused.
 
-A proxy on the host's loopback is named `host.docker.internal` in the
-container, and `NO_PROXY` gets `host.docker.internal`. A SOCKS proxy's
-HTTP bridge (Claude Code takes http:// proxies only) listens on the
-containers' network's gateway address on Linux (`netproxy.BridgeOn`,
-`claudectr.Proxied`), where they reach this computer. That address is
-reached by more than the containers (another docker network's, a
-neighbour routing to it), and the SOCKS proxy behind it is often on this
-computer, where a tunnel to 127.0.0.1 would reach magpie's gateway
-without a key. So the bridge takes only CONNECT tunnels, to port 443, of
-a host that is no loopback, private or link-local address nor
-`localhost`/`*.internal`, asked with its own key (`http://u:<key>@…`, the
-value passed by name only). A name is passed on for the proxy to resolve
-(socks5h): one that resolves to this computer reaches its port 443 only.
-With a gateway that is none of this computer's (rootless docker), a SOCKS
-proxy is refused: set an http:// one.
+Each account's network is internal: its container reaches nothing but
+this computer at the gateway address. Its runs' only way out is magpie's
+proxy there (`netproxy.BridgeOn`, `claudectr.Proxied`), which every run is
+given as `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY`, with `NO_PROXY`
+`host.docker.internal`; the run's own proxy variables are dropped. It
+carries through the proxy for Claude (an http://, https:// or SOCKS5 one,
+the user's loopback one included, as this computer reaches it), or
+straight out with none. That address is reached by more than the
+containers (another docker network's, a neighbour routing to it), and a
+tunnel to 127.0.0.1 would reach magpie's gateway without a key. So it
+takes only CONNECT tunnels, to port 443, of a host that is no loopback,
+private or link-local address nor `localhost`/`*.internal`, asked with
+its own key (`http://u:<key>@…`, the value passed by name only).
+Through a proxy a name is passed on for it to resolve; straight out, a
+name is dialled at the addresses it resolves to only when every one is
+public (`dialPublic`). It listens on the gateway address when that is
+this computer's, else on the address `callback` names; with neither
+(rootless docker with `callback` auto) every run is refused.
 
 ### Room, memory and pids
 
@@ -200,7 +258,7 @@ docker nothing, and a file that can't be read changes nothing. For each
 container named `<brand>-claude-<key>`:
 
 - its account removed or handed over to Claude Code itself (no folder in
-  `claude-accounts`), or no longer turned on: removed;
+  `claude-accounts`), or no longer turned on: removed, and its network;
 - made from other settings (`magpie.spec`): removed, and made again at
   once when it was running;
 - idle past its `idleStopMinutes` (since a run last asked for it, or was
@@ -219,19 +277,49 @@ A sign-in's container left over an hour (`<brand>-claude-signin-<unix
 time>-…`) is removed. The tools past the two newest Claude Codes and
 magpies go, never this magpie's version, and copies left half-made.
 
+### magpie in a container
+
+magpie itself in a container, given its host's docker socket (docker out
+of docker), names the folders it mounts by its own paths, which the
+daemon reads as its host's. `doodOK` (`internal/claudectr/dood.go`) finds
+magpie's container (`.dockerenv` or `/run/.containerenv`; its id from
+`/proc/self/mountinfo`, else `/proc/self/cgroup`), reads its mounts
+through the guard, and needs each of `claude-accounts`,
+`claude-ctr-runs` and `claude-ctr-tools` in a bind mount whose source is
+its destination (`-v P:P`). Until then `Ensure` and a sign-in refuse,
+saying which to mount; so does `magpie claude-ctr enable`, and `status`
+and the window say why. A container whose id isn't found, or that this
+daemon doesn't know (another docker's), is refused too. Its callback and
+proxy also need the containers' gateway to be one of its addresses
+(`--network host`), or `callback`.
+
 ### Sign-in in a container
 
 With `"signIn": "container"`, a new account's `claude auth login`, and the
 `auth status` after it, run in a one-off container (`claudectr.NewSignIn`,
 the `claude-ctr-login` shim, `internal/provider/claude_signin_ctr.go`):
 `docker run --rm -i`, made as an account's container is from `defaults`,
-the same image and network, the sign-in's folder mounted as its config
+the same image, on the sign-ins' own internal network (`<network>-signin`)
+with magpie's proxy its way out, the sign-in's folder mounted as its config
 folder, the tools read-only, variables by name only. Nothing there opens
 the page, so Claude Code prints it and the page shows a code to paste,
 which goes in as the run's input. A sign-in canceled sends the shim
 SIGTERM, which removes the container. A container that can't be had, or
 a file that can't be read, is the sign-in's error, never a sign-in on this
 machine. Unset, sign-ins stay on this machine (the owner's first version).
+
+## The window
+
+The Claude Code provider's editor has an "Accounts in containers" row
+under "Claude Code runs as" (`claudemode.js`), only when
+`/api/claude/mode` says the file turns the containers on (`ctr`, also
+when it can't be read). `GET /api/claude/containers`
+(`internal/gui/claude_ctr.go`, `claudectr.StatusOf`; the CLI's `magpie
+claude-ctr status`) lists each account in the file with its container's
+state (Running, Not made yet, Stopped, docker's own word otherwise, or
+On this machine), the container's name on hover, why its runs fail, and
+why none runs from this magpie at all. Nothing there sets anything (the
+owner's call, 2026-12-07).
 
 ## Tools and image
 
@@ -253,34 +341,37 @@ digest; bash, ca-certificates, git, locales, tzdata; the default user).
   to `host.docker.internal` to the host as from 127.0.0.1, so a container
   reaches the gateway without a key (spike 3). A Mac needs an internal
   network and a sidecar first (T-312).
-- Each container mounts only its own account's folder and run folder; the
-  network keeps containers from talking to each other.
+- Each container mounts only its own account's folder and run folder, and
+  is on a network of its own with no way out but magpie's proxy; the
+  guard holds docker to that (see The guard in front of docker).
 - `image` and `network` are checked as docker names, never a flag; the
   `host`, `none`, `bridge` and `default` networks are refused.
 - Labels (`magpie.claude.account`, `magpie.spec`) stay on the host.
 
-## Known limits (Phase 1)
+## Known limits
 
 - Rootless docker maps the container's uid 0 to the host user and other
   uids to subordinate ids, which can't write the account's folder (0700).
   The health check says so; set `"uid": 0` there (Claude Code then runs as
   root with `IS_SANDBOX=1`), or grant the subordinate uid by ACL. Checked
   on a real host in H-012.
-- A proxy listening on the host's 127.0.0.1 only is not reachable from a
-  Linux container; give one that listens on the gateway address.
+- The shared network of Phases 1 and 2 (`<network>` itself) is left
+  behind: the guard removes only the accounts' own. `docker network rm`
+  it by hand.
 - The host still reads the account's folder as written in it (the sign-in
   file, `.claude.json`, the sessions): a link the container put there is
   followed. Claude Code in the container has no tools of its own, so this
   needs code run in it first; hardening those readers is a follow-up.
 - Rootless docker's callback: the default `auto` refuses (see above)
   until H-012 finds the address a rootless container reaches the host by;
-  a SOCKS proxy's bridge there likewise.
+  magpie's proxy there likewise, and whether an internal network reaches
+  the host at all under RootlessKit is untried.
+- A shim's docker CLI reaches the daemon through the gateway's guard; a
+  gateway that restarts mid-run takes the guard, and the run's stream,
+  with it (the lease then ends the run inside).
 - A container's room is sized by its memory alone; `claudeRunsMost`
   bounds this machine's runs only. Each run in a container still has its
   shim and a docker CLI on this machine, outside any room.
-- An http:// proxy the user runs on this computer's loopback and every
-  address (allow-LAN) is named `host.docker.internal` to the containers,
-  which could ask it for this computer's loopback (Phase 1).
 - That Claude Code passes a proxy's `user:key` from its address is
   checked on a real host in H-012.
 
@@ -289,6 +380,8 @@ digest; bash, ca-certificates, git, locales, tzdata; the default user).
 ```
 go test ./internal/claudectr ./internal/gateway -run 'Ctr|Shim|Wrapper|Ensure|Config|Create|Rewrite|Health'
 go test ./internal/provider ./internal/netproxy -run Ctr
+go test ./internal/gui -run 'ClaudeCtr|EveryRouteIsNamed'
+BROWSER=chromium node --test internal/gui/tests/claude-containers.test.cjs
 GOCACHE=$(go env GOCACHE) DOCKER_HOST=$(docker context inspect -f '{{.Endpoints.docker.Host}}') \
   go test -tags ctrreal -run CtrReal ./internal/claudectr
 ```
@@ -296,5 +389,8 @@ GOCACHE=$(go env GOCACHE) DOCKER_HOST=$(docker context inspect -f '{{.Endpoints.
 The unit tests use a fake docker on PATH that runs the wrapper (and a
 sign-in's Claude Code) on this machine, with only the `-e` names' values; `TestCtrHooksPresent` fails when
 a hook line in the bridge's files is gone. The `ctrreal` tests make a real
-container (debian:trixie-slim, a stand-in Claude Code) and check the
-environment, the work folder, the uid, a SIGTERM's end and a lease's.
+container (debian:trixie-slim, a stand-in Claude Code) through the guard
+and check the environment, the work folder, the uid, a SIGTERM's end and
+a lease's, a sign-in's one-off container, what the guard refuses, and
+that the container reaches nothing out on its own. `guard_test.go` puts a
+fake daemon behind the guard and sends it each refused request.

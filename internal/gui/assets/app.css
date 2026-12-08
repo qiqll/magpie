@@ -3165,6 +3165,11 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .cc-pick .opt { flex: none; }
 .cc-said { font-size: 12px; color: var(--muted); }
 .cc-said.bad { color: var(--red); }
+.cc-ctrs { display: flex; flex-direction: column; gap: 4px; min-height: 26px; justify-content: center; min-width: 0; }
+.cc-ctr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font-size: 13px; min-width: 0; }
+.cc-ctr .who { overflow-wrap: anywhere; }
+.cc-ctr .st { color: var(--muted); }
+.cc-ctr .st.on { color: var(--green); }
 .cc-tip { position: fixed; z-index: 1000; width: min(400px, calc(100vw - 16px)); padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line-2); background: var(--card); box-shadow: 0 12px 32px rgba(0, 0, 0, .18); font-size: 12px; line-height: 1.5; color: var(--fg); pointer-events: none; animation: mask-tip .16s var(--ease); }
 .cc-m + .cc-m { margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--line-2); }
 .cc-m .h { display: flex; align-items: center; gap: 8px; margin-bottom: 3px; }

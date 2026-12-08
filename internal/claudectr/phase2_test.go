@@ -43,7 +43,7 @@ ps)
 rm) touch "$dir/removed"; rm -f "$dir/state"; exit 0 ;;
 stop) exit 0 ;;
 info) echo "Debian GNU/Linux 13 (trixie) 6.12.43+deb13-amd64" ;;
-network) [ "$1" = inspect ] && echo "172.30.0.1 "; exit 0 ;;
+network) [ "$1" = inspect ] && echo "true 172.30.0.1 "; exit 0 ;;
 inspect)
   if [ -f "$dir/state" ]; then cat "$dir/state"; exit 0; fi
   echo "Error: No such container: x" >&2; exit 1 ;;
@@ -565,7 +565,7 @@ func TestCtrLoginRunsInAOneOffContainer(t *testing.T) {
 			runLine = line
 		}
 	}
-	for _, want := range []string{" --rm ", " -i ", " --cap-drop ALL ", " --read-only ", " --user 1000:1000 ", " --network " + DefaultNetwork() + " ",
+	for _, want := range []string{" --rm ", " -i ", " --cap-drop ALL ", " --read-only ", " --user 1000:1000 ", " --network " + DefaultNetwork() + "-signin ",
 		" -v " + signin + ":/home/dev/.claude:rw ", " -v " + ToolsDir() + ":" + ctrTools() + ":ro ", " -e CLAUDE_CONFIG_DIR ", " -e HTTPS_PROXY ",
 		" --label magpie.claude.signin=1 ", " " + l.Claude + " auth login --claudeai"} {
 		if !strings.Contains(runLine+" ", want) {
@@ -639,10 +639,28 @@ func TestCtrProxiedBridgesSOCKSOnTheGateway(t *testing.T) {
 	if _, err := strconv.Atoi(u.Port()); err != nil {
 		t.Fatalf("port %q", u.Port())
 	}
-	if _, err := Proxied("", env, true, ""); err == nil || !strings.Contains(err.Error(), "SOCKS") {
-		t.Fatalf("no gateway of this computer's: %v", err)
+	// with no gateway of this computer's (rootless docker) no run has a
+	// way out, whatever its proxy: the network has none of its own
+	for _, env := range [][]string{env, {"HTTPS_PROXY=http://10.1.1.1:8080"}, {"PATH=/bin"}} {
+		if _, err := Proxied("", env, true, ""); err == nil || !strings.Contains(err.Error(), "no way out") {
+			t.Fatalf("no gateway of this computer's, %v: %v", env, err)
+		}
 	}
-	if got, err := Proxied("", []string{"HTTPS_PROXY=http://10.1.1.1:8080"}, true, ""); err != nil || !slices.Contains(got, "HTTPS_PROXY=http://10.1.1.1:8080") {
-		t.Fatalf("an http proxy: %v %v", got, err)
+	// an http proxy, or none, is carried by magpie's proxy too
+	for _, env := range [][]string{{"HTTPS_PROXY=http://10.1.1.1:8080", "NO_PROXY=10.0.0.0/8"}, {"PATH=/bin"}} {
+		got, err := Proxied("", env, true, "127.0.0.1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var proxies []string
+		for _, e := range got {
+			if k, _, _ := strings.Cut(e, "="); strings.HasSuffix(strings.ToUpper(k), "_PROXY") {
+				proxies = append(proxies, e)
+			}
+		}
+		slices.Sort(proxies)
+		if len(proxies) != 4 || !strings.HasPrefix(proxies[1], "HTTPS_PROXY=http://u:") || proxies[3] != "NO_PROXY=host.docker.internal" {
+			t.Fatalf("%v: %v", env, got)
+		}
 	}
 }

@@ -58,7 +58,7 @@ inspect)
   echo "Error: No such container: x" >&2; exit 1 ;;
 network)
   case "$1" in
-    inspect) echo "172.30.0.1 " ;;
+    inspect) echo "true 172.30.0.1 " ;;
   esac
   exit 0 ;;
 run)
@@ -140,6 +140,10 @@ func newBox(t *testing.T) *box {
 	b.spec = ShimSpec{Name: "magpie-claude-0123456789abcdef", User: "1000:1000", Helper: self,
 		Maps: mapsOf([]Map{{Host: b.hostRun, Ctr: b.ctrRun, Mount: true}, {Host: b.hostCfg, Ctr: b.ctrCfg, Mount: true}, {Host: b.hostWork, Ctr: b.ctrWork}}),
 		Work: b.ctrWork, RunRoot: b.hostRun, Pids: filepath.Join(root, "ctr", "pids"), Every: 100, TTL: 15000}
+	// the gateway gives the shim its guard (NewTarget)
+	if b.spec.Docker, err = (Docker{}).guarded(policy{}); err != nil {
+		t.Fatal(err)
+	}
 	return b
 }
 

@@ -37,8 +37,13 @@ func login(args []string) int {
 		return 125
 	}
 	name := signInName(time.Now())
-	c := spec.Docker.command(context.Background(), loginArgs(spec, name, dir, args)...)
-	_, c.Env = loginEnv(spec, dir)
+	c, err := spec.Docker.command(context.Background(), loginArgs(spec, name, dir, args)...)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, LoginCommand+":", err)
+		return 125
+	}
+	_, env := loginEnv(spec, dir)
+	withEnv(c, env)
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := c.Start(); err != nil {
 		fmt.Fprintln(os.Stderr, LoginCommand+":", err)
@@ -51,9 +56,10 @@ func login(args []string) int {
 		return exitOf(err)
 	case <-sigs:
 		rm := func() {
-			r := spec.Docker.command(context.Background(), "rm", "-f", name)
-			r.Env = c.Env
-			_ = r.Run()
+			if r, err := spec.Docker.command(context.Background(), "rm", "-f", name); err == nil {
+				withEnv(r, env)
+				_ = r.Run()
+			}
 		}
 		rm()
 		// a TERM before docker made the container: the CLI still makes it,

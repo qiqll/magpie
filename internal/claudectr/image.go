@@ -27,7 +27,7 @@ func BuildImage(ctx context.Context, c Config) error {
 	if err := s.check(); err != nil {
 		return err
 	}
-	cmd := c.Docker.command(ctx, "build", "-t", DefaultImage(),
+	cmd := c.Docker.rawCommand(ctx, "build", "-t", DefaultImage(),
 		"--build-arg", "USER="+s.User, "--build-arg", "UID="+strconv.Itoa(*s.UID), "--build-arg", "GID="+strconv.Itoa(*s.GID),
 		"-")
 	cmd.Stdin = bytes.NewReader(dockerfile)

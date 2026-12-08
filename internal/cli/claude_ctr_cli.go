@@ -24,6 +24,7 @@ const claudeCtrUsage = "usage: magpie claude-ctr [status]                   the 
 // container of its own (claudectr): a Linux host with rootless docker,
 // the owner's call of 2026-12-07.
 func claudeCtrCmd(args []string) error {
+	defer claudectr.CloseGuards()
 	if len(args) == 0 {
 		return claudeCtrStatus()
 	}
@@ -84,6 +85,14 @@ func claudeCtrSet(email string, on bool) error {
 		c.Enabled = false
 	} else {
 		if on {
+			// magpie in a container whose folders docker's host sees
+			// elsewhere: no account turned on to fail every run
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			err := claudectr.HostReady(ctx, c)
+			cancel()
+			if err != nil {
+				return fmt.Errorf("%s isn't turned on: %w", email, err)
+			}
 			c.Enabled = true
 		}
 		key := ""
@@ -168,6 +177,8 @@ func claudeCtrStatus() error {
 	fmt.Println("Claude accounts in containers:", on, muted.Render("("+claudectr.Path()+")"))
 	if !claudectr.HostOK {
 		fmt.Println(muted.Render("  this machine runs none: a Linux host only"))
+	} else if err := claudectr.HostReady(context.Background(), c); err != nil {
+		fmt.Println(muted.Render("  this magpie runs none: " + err.Error()))
 	}
 	if c.SignIn == "container" {
 		fmt.Println(muted.Render("  a new account signs in in a container of its own (signIn), its page's code pasted"))

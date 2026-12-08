@@ -22,7 +22,7 @@ func ctrSignInBox(t *testing.T, config string) (told, ranHere string) {
 	host := filepath.Join(dir, "host-claude")
 	testenv.Program(t, host, "#!/bin/sh\ntouch '"+ranHere+"'\nexit 1\n")
 	claudeExecutable = func() string { return host }
-	testenv.Program(t, filepath.Join(dir, "docker"), "#!/bin/sh\ncase \"$1\" in info) echo 'Debian GNU/Linux 13 6.12' ;; network) echo '172.30.0.1 ' ;; esac\n")
+	testenv.Program(t, filepath.Join(dir, "docker"), "#!/bin/sh\ncase \"$1\" in info) echo 'Debian GNU/Linux 13 6.12' ;; network) echo 'true 172.30.0.1 ' ;; esac\n")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	was := claudectr.HostOK
 	claudectr.HostOK = true
