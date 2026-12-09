@@ -4263,20 +4263,20 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// T-041); a pin is to its one alone, as above
 		gt.spread(scope, stuck, leadOn)
 	}
-	if aff.afresh() && pin == "" && mode != provider.AffinityStrict {
+	sessionsMoved := false
+	if aff.afresh() && pin == "" && mode != provider.AffinityStrict && mode != provider.AffinityTurn && !strings.Contains(stuck, "|agent:") {
 		// a conversation starting, or starting over, doesn't go to an
 		// account the growth policy already holds at its sessions cap
 		// while another can take it (T-335): its account would have every
 		// new conversation at once. One answered keeps its account (affine
 		// keeps it: not afresh), a turn under way is "turn" (not afresh:
-		// its vendor sealed the reasoning of the turn where it is), a pin
-		// and Stays: Strict are the user's own, and with every account at
-		// its cap the order stands, served as before
+		// its vendor sealed the reasoning of the turn where it is), a
+		// subagent goes with its lead, a pin and Stays: Strict are the
+		// user's own, Stays: Turn routes every turn afresh by itself, and
+		// with every account at its cap the order stands, served as before
 		var ahead int
-		if cands, pl, ahead = sessionsAside(stuck, cands, pl); ahead > 0 && aff.Spread == 0 {
-			// the trace says how many were passed over, as leastHeld's does
-			aff.Spread = ahead
-		}
+		cands, pl, ahead = sessionsAside(stuck, cands, pl)
+		sessionsMoved = ahead > 0
 	}
 	if gt != nil && aff.Why == "strict" {
 		// its account resting, refused there with the user's limit, not
@@ -4464,7 +4464,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		poolRouting, poolGroup = g.Routing, &g
 	}
 	leastHeldIt := aff.Why == "first" && (rotate || spread)
-	reorder := !aff.Kept && aff.Why != "strict" && pin == "" && leadAccount == "" && checkpoint == nil && !leastHeldIt
+	reorder := !aff.Kept && aff.Why != "strict" && pin == "" && leadAccount == "" && checkpoint == nil && !leastHeldIt && !sessionsMoved
 	cands, pl, unburst := burstSpread(poolRouting, poolGroup, hit != nil && hit.Use != "", reorder, cands, pl)
 	defer unburst()
 	// of those resting, only the one back soonest is asked (#1799); the

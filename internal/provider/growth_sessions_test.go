@@ -14,7 +14,7 @@ import (
 	"github.com/yetone/magpie/internal/settings"
 )
 
-func TestSessionsCapOnlyWhileRamping(t *testing.T) {
+func TestGrowthSessionsCapOnlyWhileRamping(t *testing.T) {
 	firstUsedFixture(t, 2*24*time.Hour) // added two days ago: on its day 2
 	three := 3
 	growthDefault(t, "nocap",

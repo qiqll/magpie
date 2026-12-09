@@ -1189,63 +1189,84 @@ func sessionsCapOf(c candidate) int {
 
 // sessionsAside moves, for a conversation about to start or start over on
 // the key or account routing put first, that one behind the first
-// candidate whose account the growth policy doesn't already hold at its
-// sessions cap (T-335, settings.GrowthPolicy.Sessions): several
+// candidate the growth policy doesn't already hold at its sessions cap
+// (T-335, settings.GrowthPolicy.Sessions), one routing would put a new
+// conversation on as well (readyForNew: not resting, aside, reserved,
+// standing in, busy, unread, past lowShare or all but spent): several
 // conversations begun at once then don't all land on one new account and
-// spend its windows in minutes. The others keep their order after it; the
-// one moved to the front is the turn's. Nothing moves when the first
-// isn't at a cap, nor when every candidate that could take the request
-// is: the request is served there, as it was before the cap, rather than
-// refused. A conversation already answered keeps its account (affine's
-// "kept"), and a tool loop within its turn never moves; the caller asks
-// this only for one that is starting over and is neither pinned nor
-// Strict.
-func sessionsAside(key string, cs []candidate, pl planned) (_ []candidate, _ planned, ahead int) {
+// spend its windows in minutes. The others keep their order after it.
+// Nothing moves when the first isn't at a cap, nor when every candidate
+// that could take the request is: the request is served there, as it was
+// before the cap, rather than refused. Where it goes is counted at once
+// (sticks.opening, under key until opened ends it), so a conversation
+// begun beside it, before this one is answered, sees it there. A
+// conversation already answered keeps its account (affine's "kept"), a
+// turn under way is "turn", a subagent goes with its lead (the caller
+// leaves it out), and a pin and Stays: Strict are the user's own.
+func sessionsAside(key string, cs []candidate, pl planned) (_ []candidate, _ planned, moved int) {
 	if len(cs) < 2 || len(pl.order) < len(cs) || !provider.SessionsCapped() {
 		return cs, pl, 0
 	}
-	first := sessionsCapOf(cs[0])
-	if first == 0 {
+	// the cap each holds, read before sticks is locked: providers.json is
+	// read for it, and a read waits for files where nothing under this
+	// lock may
+	caps, capped := make([]int, len(cs)), false
+	for i, c := range cs {
+		if caps[i] = sessionsCapOf(c); caps[i] > 0 {
+			capped = true
+		}
+	}
+	if !capped {
 		return cs, pl, 0
 	}
-	held := heldOnAll(key, time.Now())
-	if held[cs[0].who()] < first {
-		return cs, pl, 0
-	}
-	for i := 1; i < len(cs); i++ {
-		if pl.order[i].Rest != nil || pl.order[i].Aside {
-			continue
-		}
-		if n := sessionsCapOf(cs[i]); n > 0 && held[cs[i].who()] >= n {
-			continue
-		}
-		cs = append(append([]candidate{cs[i]}, cs[:i]...), cs[i+1:]...)
-		pl.order = append(append([]Weighed{pl.order[i]}, pl.order[:i]...), pl.order[i+1:]...)
-		for j := range pl.order {
-			pl.order[j].Turn = j == 0
-		}
-		return cs, pl, i
-	}
-	return cs, pl, 0
-}
-
-// heldOnAll counts, by the key or account its stick names (stick.who),
-// the conversations the gateway holds on each now: those answered within
-// heldFor, and those whose first request is still out (sticks.opening),
-// each once. A conversation's own stick, under key, isn't counted: it is
-// the one moving (T-335).
-func heldOnAll(key string, now time.Time) map[string]int {
+	now := time.Now()
 	sticks.Lock()
 	defer sticks.Unlock()
-	return heldOnLocked(key, now)
+	held := heldOnLocked(key, now)
+	open := 0
+	if caps[0] > 0 && held[cs[0].who()] >= caps[0] {
+		for i := 1; i < len(cs); i++ {
+			if caps[i] > 0 && held[cs[i].who()] >= caps[i] {
+				continue
+			}
+			w := pl.order[i]
+			if !readyForNew(pl.order, i) || w.Reserve > 0 || w.Known && w.Used >= provider.SpentShareOf(cs[i].p.Routing) {
+				continue
+			}
+			open = i
+			break
+		}
+	}
+	if open > 0 {
+		turns := slices.ContainsFunc(pl.order, func(w Weighed) bool { return w.Turn })
+		cs = append(append([]candidate{cs[open]}, cs[:open]...), cs[open+1:]...)
+		pl.order = append(append([]Weighed{pl.order[open]}, pl.order[:open]...), pl.order[open+1:]...)
+		if turns {
+			// In turn marks the one it is this turn's; another routing
+			// keeps its marks as they were
+			for j := range pl.order {
+				pl.order[j].Turn = j == 0
+			}
+		}
+		moved = open
+	}
+	// counted from now until it is answered or ends
+	sticks.opening[key] = stick{rest: cs[0].rest, who: cs[0].who(), model: cs[0].model, effort: cs[0].effort, at: now}
+	return cs, pl, moved
 }
 
-// heldOnLocked is heldOnAll with sticks held.
+// heldOnLocked is how the conversations the gateway holds are counted by
+// the key or account its stick names (stick.who), from sticks.m and
+// sticks.opening, with sticks held: those answered within heldFor and
+// those whose first request is still out, each once. A conversation's own
+// stick, under key, isn't counted: it is the one moving. A subagent's
+// isn't either: it is part of its session's, and stays where that is
+// (#5655's count of leads, T-335).
 func heldOnLocked(key string, now time.Time) map[string]int {
 	out := map[string]int{}
 	for i, m := range []map[string]stick{sticks.m, sticks.opening} {
 		for k, st := range m {
-			if k == key || now.Sub(st.at) > heldFor {
+			if k == key || now.Sub(st.at) > heldFor || strings.Contains(k, "|agent:") {
 				continue
 			}
 			if _, sent := sticks.opening[k]; i == 0 && sent {

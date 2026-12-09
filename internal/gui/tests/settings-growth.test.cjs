@@ -178,8 +178,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
         // the conversations one account holds at once (T-335): empty for
         // none, out of range said in the page's language and nothing
-        // saved, and a number typed asks for its chart again and is saved
-        // with the policy
+        // saved, and a number typed saved with the policy (the chart
+        // doesn't count them, so it isn't asked for again)
         const ses = list.locator(".growth-sessions-n");
         assert.equal(await ses.inputValue(), "", "a policy made before the cap starts with none");
         assert.equal(await list.locator(".growth-sessions-note").count(), 1, "the cap has no note");
@@ -188,7 +188,6 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert((await list.locator(".growth-head .sub.err").textContent()).includes(w.ses), "0 at once isn't said");
         assert.deepEqual(saves, []);
         await ses.fill("3");
-        await until(() => previews.some((p) => p.sessions === 3));
 
         // the server's refusal, in the page's language
         await list.locator(".growth-name").fill("refused");

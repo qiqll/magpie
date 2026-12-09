@@ -614,7 +614,7 @@ function growthCountLine(p, edit, redraw) {
 // account to at once (T-335): empty for none, as before it
 function growthSessionsLine(p, edit) {
   const line = el("div", "gp-line growth-sessions");
-  const n = input(p.sessions ?? "", "3");
+  const n = input(p.sessions ?? "", "");
   n.className = "words growth-sessions-n";
   n.inputMode = "numeric";
   n.setAttribute("aria-label", t("Conversations at once, or empty for none"));
@@ -634,7 +634,7 @@ const growthCountNote = (p) => el("div", "gp-note growth-count-note", p.countDay
 // faded
 function growthAsk(p) {
   const [out] = growthOut(p);
-  const key = out ? JSON.stringify({ id: out.id, kind: out.kind, start: out.start, days: out.days, stages: out.stages, countDays: out.countDays, sessions: out.sessions }) : "";
+  const key = out ? JSON.stringify({ id: out.id, kind: out.kind, start: out.start, days: out.days, stages: out.stages, countDays: out.countDays }) : "";
   growthChart.want = key;
   growthChart.err = "";
   growthChart.policy = p;
