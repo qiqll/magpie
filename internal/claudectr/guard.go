@@ -288,6 +288,12 @@ func (g *guard) hijack(w http.ResponseWriter, r *http.Request, body []byte) {
 	out.RequestURI = ""
 	out.Body = io.NopCloser(bytes.NewReader(body))
 	out.ContentLength = int64(len(body))
+	if len(body) == 0 {
+		// no body at all: an empty one of unknown length goes chunked,
+		// and its end ("0\r\n\r\n") would reach the run as input once the
+		// daemon takes the connection over
+		out.Body = http.NoBody
+	}
 	if err := out.Write(up); err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return

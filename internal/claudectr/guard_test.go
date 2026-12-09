@@ -71,6 +71,14 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		fmt.Fprintf(w, `{"ContainerID":%q}`, id)
+	case strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/attach"):
+		// the daemon takes the connection over without reading a body: any
+		// bytes after the request's head are the run's input
+		c, brw, _ := w.(http.Hijacker).Hijack()
+		defer c.Close()
+		io.WriteString(c, "HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+		in, _ := io.ReadAll(brw)
+		io.WriteString(c, "got "+string(in)+" te "+strings.Join(r.TransferEncoding, ","))
 	case strings.HasPrefix(p, "/exec/") && strings.HasSuffix(p, "/start"):
 		_, _ = io.ReadAll(r.Body)
 		c, brw, _ := w.(http.Hijacker).Hijack()
@@ -309,6 +317,36 @@ func TestCtrGuardJoinsAnExecHalfClosed(t *testing.T) {
 	c.(*net.UnixConn).CloseWrite()
 	out, _ := io.ReadAll(br)
 	if string(out) != "got the prompt" {
+		t.Fatalf("%q", out)
+	}
+}
+
+// An attach (docker run -i's, with no body) is sent on with no body: a
+// chunked one's end ("0\r\n\r\n") would reach the run as its input,
+// ahead of the sign-in's pasted code.
+func TestCtrGuardAttachSendsNoBody(t *testing.T) {
+	d := newFakeDaemon(t)
+	key := AccountKey("a@x.io")
+	d.ctrs[strings.Repeat("a", 64)] = map[string]any{"Name": "/" + Prefix() + key, "Config": map[string]any{"Labels": map[string]string{"magpie.claude.account": key}}}
+	g, err := (Docker{Host: "unix://" + d.sock}).guarded(policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := net.Dial("unix", g.Via)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	io.WriteString(c, "POST /v1.47/containers/"+strings.Repeat("a", 64)+"/attach?stdin=1&stdout=1&stream=1 HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+	br := bufio.NewReader(c)
+	res, err := http.ReadResponse(br, nil)
+	if err != nil || res.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("%v %v", res, err)
+	}
+	io.WriteString(c, "the-code\n")
+	c.(*net.UnixConn).CloseWrite()
+	out, _ := io.ReadAll(br)
+	if string(out) != "got the-code\n te " {
 		t.Fatalf("%q", out)
 	}
 }

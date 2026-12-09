@@ -34,10 +34,12 @@ import (
 
 // realClaude stands in for Claude Code in the container: --version, a
 // "hang" that writes got-term on SIGTERM, else its input echoed; each
-// run writes its environment, folder and uid to $CLAUDE_FC_OUT.
+// run writes its environment, folder and uid to $CLAUDE_FC_OUT, or to
+// its config folder where it has none (a sign-in's container, whose root
+// is read-only: nothing passes CLAUDE_FC_OUT in).
 const realClaude = `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "2.1.999 (Claude Code)"; exit 0; fi
-out=$CLAUDE_FC_OUT
+out=${CLAUDE_FC_OUT:-$CLAUDE_CONFIG_DIR}
 env > "$out/env"
 pwd > "$out/pwd"
 id -u > "$out/uid"
@@ -254,14 +256,20 @@ func TestCtrRealSignInThroughTheGuard(t *testing.T) {
 	cmd := exec.Command(self, LoginCommand, "--", "pasted")
 	cmd.Env = append(os.Environ(), l.EnvValue(), "CLAUDE_CONFIG_DIR="+signin)
 	cmd.Stdin = strings.NewReader("the-code\n")
+	// stdout and stderr apart: docker attach writes the two streams in no
+	// set order, so only stdout is the stand-in's echo
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	start := time.Now()
-	got, err := cmd.CombinedOutput()
-	// the stand-in writes its notes where it has no CLAUDE_FC_OUT (not
-	// passed in): only its echo counts
-	if err != nil || !strings.HasSuffix(string(got), "\nthe-code\n") {
-		t.Fatalf("%v: %q", err, got)
+	err = cmd.Run()
+	if err != nil || stdout.String() != "the-code\n" || strings.Contains(stderr.String(), "cannot create") {
+		t.Fatalf("%v: stdout %q stderr %q", err, stdout.String(), stderr.String())
 	}
 	t.Logf("signed in %s", time.Since(start).Round(time.Millisecond))
+	// its notes are in the sign-in's folder, mounted as its config folder
+	if b, err := os.ReadFile(filepath.Join(signin, "pwd")); err != nil || len(bytes.TrimSpace(b)) == 0 {
+		t.Fatalf("the stand-in's notes aren't in the sign-in's folder: %q %v", b, err)
+	}
 	if left, _ := exec.Command("docker", "ps", "-aq", "--filter", "label=magpie.claude.signin=1", "--filter", "network="+l.Network).Output(); len(bytes.TrimSpace(left)) > 0 {
 		t.Fatalf("the sign-in's container is left: %s", left)
 	}
