@@ -3,6 +3,7 @@ package claudectr
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -37,7 +38,8 @@ var ctrTmp = "/tmp"
 // with a run in it (busy, or a lease touched lately: a run of another
 // process) is left as it is until its next look. Old tools are removed. A
 // machine that never had the file asks docker nothing, and a file that
-// can't be read changes nothing: which accounts are on is unknown.
+// can't be read changes nothing: which accounts are on is unknown. The
+// fences of networks gone are removed (sweep).
 func Reconcile(ctx context.Context, version string, busy func(name string) bool) ([]string, error) {
 	if !HostOK {
 		return nil, nil
@@ -63,8 +65,29 @@ func Reconcile(ctx context.Context, version string, busy func(name string) bool)
 			did = append(did, name+": "+what)
 		}
 	}
+	c.sweep(ctx)
 	cleanTools(version)
 	return did, nil
+}
+
+// sweep removes the fences of networks that are gone (fence.go): those
+// this look removed, an account's turned off, or one removed by hand.
+func (c Config) sweep(ctx context.Context) {
+	probe := &Target{Docker: c.Docker}
+	rootless, err := probe.rootless(ctx)
+	if err != nil {
+		return
+	}
+	ns := NetNS{}
+	if rootless {
+		if ns, err = probe.rootlessNS(); err != nil {
+			log.Printf("claudectr: the fences of removed networks are left: %v", err)
+			return
+		}
+	}
+	if err := sweepFences(ctx, ns); err != nil {
+		log.Printf("claudectr: the fences of removed networks are left: %v", err)
+	}
 }
 
 // containers are the containers whose names start with prefix: each its

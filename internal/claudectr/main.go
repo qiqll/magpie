@@ -1,7 +1,7 @@
 package claudectr
 
 // The internal commands: the shim on the host, the wrapper in a container
-// (and ListenCommand, in rootless docker's namespace).
+// (and ListenCommand and FenceCommand, in rootless docker's namespace).
 const (
 	ExecCommand = "claude-ctr-exec"
 	RunCommand  = "claude-ctr-run"
@@ -25,6 +25,8 @@ func Main(args []string) (bool, int) {
 		return true, login(args[1:])
 	case ListenCommand:
 		return true, listenHelper(args[1:])
+	case FenceCommand:
+		return true, fenceHelper(args[1:])
 	}
 	return false, 0
 }

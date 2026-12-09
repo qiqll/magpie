@@ -23,7 +23,7 @@ dir=@DIR@
 case "$1 $2" in
 "network inspect")
   [ -f "$dir/net" ] || { echo "Error: network $5 not found" >&2; exit 1; }
-  if [ -f "$dir/outside" ]; then echo "false 172.31.0.1 "; else echo "true 172.31.0.1 "; fi ;;
+  if [ -f "$dir/outside" ]; then echo "false 172.31.0.1 "; else echo "true 172.31.0.1 "; fi; echo "0123456789abcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd " ;;
 "network create") touch "$dir/net" ;;
 "inspect --type")
   if [ -f "$dir/mounts" ]; then cat "$dir/mounts"; exit 0; fi

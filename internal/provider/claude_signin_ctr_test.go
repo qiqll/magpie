@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,11 +23,14 @@ func ctrSignInBox(t *testing.T, config string) (told, ranHere string) {
 	host := filepath.Join(dir, "host-claude")
 	testenv.Program(t, host, "#!/bin/sh\ntouch '"+ranHere+"'\nexit 1\n")
 	claudeExecutable = func() string { return host }
-	testenv.Program(t, filepath.Join(dir, "docker"), "#!/bin/sh\ncase \"$1\" in info) echo 'Debian GNU/Linux 13 6.12' ;; network) echo 'true 172.30.0.1 ' ;; esac\n")
+	testenv.Program(t, filepath.Join(dir, "docker"), "#!/bin/sh\ncase \"$1\" in info) echo 'Debian GNU/Linux 13 6.12' ;; network) printf 'true 172.30.0.1 \\n0123456789abcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd \\n' ;; esac\n")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	was := claudectr.HostOK
+	was, wasFirewall := claudectr.HostOK, claudectr.Firewall
 	claudectr.HostOK = true
-	t.Cleanup(func() { claudectr.HostOK = was })
+	// this computer's firewall is left alone: the fence's rules are
+	// claudectr's tests'
+	claudectr.Firewall = func(context.Context, claudectr.NetNS, claudectr.FenceOp) error { return nil }
+	t.Cleanup(func() { claudectr.HostOK, claudectr.Firewall = was, wasFirewall })
 	testenv.Program(t, filepath.Join(claudectr.ToolsDir(), "claude", "2.1.10", "claude"), "#!/bin/sh\n")
 	if err := os.MkdirAll(filepath.Dir(claudectr.Path()), 0o700); err != nil {
 		t.Fatal(err)

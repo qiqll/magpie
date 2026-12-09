@@ -59,7 +59,9 @@ Claude Code instead** (the owner's call, 2026-12-07).
    doesn't see at the same paths (see magpie in a container);
 2. makes the account's own network when missing (`<network>-<key>`,
    `--internal`, inter-container traffic off), refuses one of that name
-   that isn't internal, and reads its gateway address;
+   that isn't internal, reads its gateway address and bridge, and has
+   its fence up (see The fence); a fence that can't go up is the run's
+   error, and no container is made;
 3. inspects the container: none → `docker run` (`createArgs`); stopped →
    started, or made again when its `magpie.spec` label differs; running
    with another spec → kept, logged, until `magpie claude-ctr recreate`;
@@ -237,6 +239,54 @@ name is dialled at the addresses it resolves to only when every one is
 public (`dialPublic`). It listens on the gateway address when that is
 this computer's, or in RootlessKit's namespace with `callback` auto, else
 on the address `callback` names; with none every run is refused.
+
+### The fence
+
+An internal network stops what a container sends past this computer,
+not what it sends to it: every service here listening on every address
+(sshd, a proxy with allow-LAN, another magpie) answered at the gateway
+address (ECS, 2026-12-08: 22 and another magpie's 3430 were reached). So
+each account's network, and the sign-ins', is fenced (`fence.go`): a
+chain `CLAUDECTR-<bridge>` in the filter table, which INPUT's first rule
+(`-i <bridge>`) jumps to, holds one `RETURN` per listener magpie made for
+the network (`-d <address>/32 -p tcp --dport <port>`) and ends in a DROP;
+ip6tables gets the same chain, with no listener (nothing is served on
+IPv6). A RETURN goes on to INPUT's other rules, so the user's own
+firewall still has its say on what is let through.
+
+- `hostAddr` has it up (`fenceNet`) before the container is made, and
+  every run's `Ensure` mends it: a DROP or jump another program removed is
+  put back, and a chain this magpie hasn't rebuilt since it started is
+  rebuilt (an earlier magpie's ports may be another program's now).
+  Rules it doesn't know are otherwise kept: another magpie on the same
+  network keeps its listeners.
+- The callback listener (`Target.OpenCallback`, after `ctrCallbackIn`)
+  and magpie's proxy (`ProxiedIn`, `openProxy`) are let through as they
+  are made, for each run (`OpenFence`); a network with no fence up lets
+  nothing through, so a listener is never served to a network that
+  reaches more.
+- The DROP goes in before the rules it replaces are taken out, and the
+  jump only once the chain ends in it, so the fence is never open on the
+  way (`TestFenceMendedAndRebuiltClosed`).
+- On rootless docker the bridge is in RootlessKit's namespace, where
+  services this user starts there (rootlesskit's port driver, a
+  `--net=host` container) listen too: the rules are made there, by
+  magpie's helper (`magpie claude-ctr-fence <namespace> <op>`) under
+  `nsenter -U --preserve-credentials -m -n -t <pid>`, which checks it is in
+  the namespace found; `-m` so iptables takes the lock dockerd there
+  takes. RootlessKit's user namespace is root there, so no privilege of
+  this computer's is needed.
+- Rootful, magpie changes this computer's firewall: it runs as root, or
+  with `CAP_NET_ADMIN` and `CAP_NET_RAW` (systemd's
+  `AmbientCapabilities=`). Without, with no iptables (iptables-nft or
+  -legacy, `/usr/sbin` and `/sbin` before PATH), with no ip6tables on a
+  network with IPv6, or with the bridge in no namespace here (a remote
+  daemon, magpie in a container of its own network), the run is refused,
+  never one whose network reaches more.
+- Reconcile's look ends with a sweep (`sweepFences`): every
+  `CLAUDECTR-` chain whose bridge is gone (a network the same look
+  removed, an account turned off by `disable` among them, or one removed
+  by hand) is taken out, jump and chain.
 
 ### Rootless docker
 
@@ -417,12 +467,16 @@ digest; bash, ca-certificates, git, locales, tzdata; the default user).
   RootlessKit's namespace at its internal network's gateway, and that
   uid 0 writes the account's folder, are checked on a real host in
   H-012. Under uid 0 the container's `id` says root, not `user`.
-- An internal network stops what a container sends past this computer,
-  not what it sends to it: a service on this computer listening on every
-  address (a proxy with allow-LAN, another account's network's gateway
-  address) is reached at the gateway address. Such a proxy could carry a
-  tunnel to this computer's loopback, magpie's gateway included. Only
-  rules on the host's INPUT chain or a sidecar would close it (follow-up).
+- The fence is iptables' (nft through iptables-nft, or legacy); a
+  firewall that rewrites the filter table on its own (firewalld reloading,
+  `iptables-restore` of a saved set) takes it out until the next run's
+  `Ensure` puts it back, and a network removed by hand keeps its chain
+  until Reconcile's next look. A run already in the container while the
+  fence was out was open to this computer meanwhile.
+- The fence covers what comes in on the network's bridge to this
+  computer (INPUT); a rootful daemon's published ports of other
+  containers are DNAT'd before it and stay as docker sets them (the
+  ECS check found them closed already).
 - A container still running with Phase 2's settings keeps its shared
   network, with a way out, until it is idle and Reconcile makes it again.
 - Through a proxy of the user's, a name is resolved by that proxy: one
@@ -451,7 +505,7 @@ digest; bash, ca-certificates, git, locales, tzdata; the default user).
 ## Verification
 
 ```
-go test ./internal/claudectr ./internal/gateway -run 'Ctr|Shim|Wrapper|Ensure|Config|Create|Rewrite|Health|Rootless'
+go test ./internal/claudectr ./internal/gateway -run 'Ctr|Shim|Wrapper|Ensure|Config|Create|Rewrite|Health|Rootless|Fence'
 go test ./internal/provider ./internal/netproxy -run Ctr
 go test ./internal/gui -run 'ClaudeCtr|EveryRouteIsNamed'
 BROWSER=chromium node --test internal/gui/tests/claude-containers.test.cjs
@@ -465,5 +519,9 @@ a hook line in the bridge's files is gone. The `ctrreal` tests make a real
 container (debian:trixie-slim, a stand-in Claude Code) through the guard
 and check the environment, the work folder, the uid, a SIGTERM's end and
 a lease's, a sign-in's one-off container, what the guard refuses, and
-that the container reaches nothing out on its own. `guard_test.go` puts a
+that the container reaches nothing out on its own, and on a Linux host
+that it reaches a listener let through its fence but not one on every
+address (`TestCtrRealFenceStopsTheHost`, `TestCtrRealFenceRulesHere` as
+root). `fence_test.go` holds the rules against a stand-in table that
+fails whenever INPUT jumps to a chain not ending in a DROP. `guard_test.go` puts a
 fake daemon behind the guard and sends it each refused request.

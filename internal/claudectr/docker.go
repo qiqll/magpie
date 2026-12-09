@@ -128,7 +128,7 @@ var ensuring sync.Map // a *sync.Mutex by container
 var healthy struct {
 	sync.Mutex
 	until map[string]time.Time // by container and spec
-	gw    map[string]string    // the network's gateway, by container
+	gw    map[string]netInfo   // the network's, by container
 }
 
 // Forget drops what is known of a container's health and its network:
@@ -170,8 +170,7 @@ func (t *Target) Ensure(ctx context.Context) error {
 	}
 	t.dropStale()
 	used(t.Name)
-	gw, err := t.hostAddr(ctx)
-	if err != nil {
+	if _, err := t.hostAddr(ctx); err != nil {
 		return err
 	}
 	key := t.Name + "\x00" + t.Hash()
@@ -196,26 +195,29 @@ func (t *Target) Ensure(ctx context.Context) error {
 	}
 	healthy.Lock()
 	if healthy.until == nil {
-		healthy.until, healthy.gw = map[string]time.Time{}, map[string]string{}
+		healthy.until, healthy.gw = map[string]time.Time{}, map[string]netInfo{}
 	}
 	healthy.until[key] = time.Now().Add(healthyFor)
-	healthy.gw[t.Name] = gw
+	healthy.gw[t.Name] = t.net
 	healthy.Unlock()
 	return nil
 }
 
-// hostAddr has the containers' network made, and sets Gateway and
-// AddHost from it, as the container is made; it is the gateway address.
+// hostAddr has the containers' network made and fenced (fenceNet), and
+// sets Gateway and AddHost from it, as the container is made; it is the
+// gateway address.
 func (t *Target) hostAddr(ctx context.Context) (string, error) {
 	healthy.Lock()
-	gw := healthy.gw[t.Name]
+	n, ok := healthy.gw[t.Name]
 	healthy.Unlock()
-	if gw == "" {
+	if !ok {
 		var err error
-		if gw, err = t.network(ctx); err != nil {
+		if n, err = t.network(ctx); err != nil {
 			return "", err
 		}
 	}
+	t.net = n
+	gw := n.gw
 	t.Gateway = gw
 	t.AddHost = "host-gateway"
 	if runtime.GOOS == "linux" && gw != "" {
@@ -236,6 +238,11 @@ func (t *Target) hostAddr(ctx context.Context) (string, error) {
 			return "", err
 		}
 		t.Spec = t.Spec.rootless()
+	}
+	// before the container is made or a run goes in: what it sends this
+	// computer reaches the callback and the proxy alone
+	if err := fenceNet(ctx, t.NetNS, gw, n.bridge, n.v6); err != nil {
+		return "", err
 	}
 	return gw, nil
 }
@@ -399,34 +406,61 @@ func (t *Target) dropStale() {
 }
 
 // network has the container's network made, internal (its only way out
-// is magpie's proxy on its gateway, Proxied), and is its gateway address.
-// A network of the name that has a way out of its own is refused.
-func (t *Target) network(ctx context.Context) (string, error) {
-	format := "{{.Internal}} {{range .IPAM.Config}}{{.Gateway}} {{end}}"
+// is magpie's proxy on its gateway, Proxied): its IPv4 gateway address,
+// its bridge's name (the fence's, fenceNet) and whether it has IPv6. A
+// network of the name that has a way out of its own is refused.
+func (t *Target) network(ctx context.Context) (netInfo, error) {
+	// the bridge is br- and the id's first 12, unless the network names
+	// its own
+	format := "{{.Internal}} {{range .IPAM.Config}}{{.Gateway}} {{end}}\n{{.Id}} {{index .Options \"com.docker.network.bridge.name\"}}"
 	out, err := t.Docker.out(ctx, "network", "inspect", "-f", format, t.Network)
 	if err != nil {
 		if !strings.Contains(strings.ToLower(err.Error()), "not found") && !strings.Contains(strings.ToLower(err.Error()), "no such") {
-			return "", err
+			return netInfo{}, err
 		}
 		// no container of one account talks to another's, and none
 		// reaches anywhere but this computer
 		if _, err := t.Docker.out(ctx, "network", "create", "--driver", "bridge", "--internal", "--opt", "com.docker.network.bridge.enable_icc=false", t.Network); err != nil {
-			return "", err
+			return netInfo{}, err
 		}
 		if out, err = t.Docker.out(ctx, "network", "inspect", "-f", format, t.Network); err != nil {
-			return "", err
+			return netInfo{}, err
 		}
 	}
-	f := strings.Fields(out)
+	first, second, _ := strings.Cut(out, "\n")
+	f := strings.Fields(first)
 	if len(f) == 0 || f[0] != "true" {
-		return "", fmt.Errorf("docker network %s has a way out of its own (not --internal): remove it (`docker network rm %s`) and magpie makes it again", t.Network, t.Network)
+		return netInfo{}, fmt.Errorf("docker network %s has a way out of its own (not --internal): remove it (`docker network rm %s`) and magpie makes it again", t.Network, t.Network)
 	}
+	var n netInfo
 	for _, g := range f[1:] {
 		if ip := net.ParseIP(g); ip != nil && ip.To4() != nil {
-			return g, nil
+			if n.gw == "" {
+				n.gw = g
+			}
+		} else if ip != nil {
+			n.v6 = true
 		}
 	}
-	return "", nil
+	// a network that names no bridge of its own: docker's template prints
+	// "<no value>" for the option (or nothing)
+	id := strings.Fields(strings.ReplaceAll(second, "<no value>", ""))
+	switch {
+	case len(id) == 2:
+		n.bridge = id[1]
+	case len(id) == 1 && len(id[0]) >= 12:
+		n.bridge = "br-" + id[0][:12]
+	}
+	if !bridgeName.MatchString(n.bridge) {
+		return netInfo{}, fmt.Errorf("docker network %s: its bridge isn't known (%q), so it can't be fenced off this computer's other services", t.Network, clip(second))
+	}
+	return n, nil
+}
+
+// netInfo is what network found of a network.
+type netInfo struct {
+	gw, bridge string
+	v6         bool
 }
 
 // up has the container running: made, started, or made again from the

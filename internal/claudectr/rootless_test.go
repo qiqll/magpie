@@ -261,6 +261,7 @@ func TestRootlessSignInRunsAsTheUser(t *testing.T) {
 func TestRootlessProxyListensInTheNamespace(t *testing.T) {
 	dir := nsenterHere(t)
 	ns := NetNS{PID: 4242, ID: hereNS(t)}
+	ops := fenceAt(t, ns, "127.0.0.1")
 	got, err := ProxiedIn("", []string{"PATH=/bin"}, true, "127.0.0.1", ns)
 	if err != nil {
 		t.Fatal(err)
@@ -279,6 +280,13 @@ func TestRootlessProxyListensInTheNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Close()
+	// let through the namespace's fence, not this computer's
+	if all, nses := ops(); !opened(all, "127.0.0.1:"+u.Port()) || nses[len(nses)-1] != ns {
+		t.Fatalf("the proxy isn't let through the namespace's fence: %+v %+v", all, nses)
+	}
+	if err := fenceNet(context.Background(), NetNS{}, "127.0.0.1", "br-0123456789ab", false); err != nil {
+		t.Fatal(err)
+	}
 	own, err := Proxied("", []string{"PATH=/bin"}, true, "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)

@@ -25,6 +25,13 @@ func Proxied(choice string, env []string, linux bool, at string) ([]string, erro
 // rootless daemon's namespace, where its network's gateway is
 // (NetNS.Listen), or this computer's own for the zero NetNS.
 func ProxiedIn(choice string, env []string, linux bool, at string, ns NetNS) ([]string, error) {
+	return ProxiedVia(choice, env, linux, at, ns, at)
+}
+
+// ProxiedVia is ProxiedIn for the containers of the network whose gateway
+// is gw, whose fence lets them reach the proxy at at (claude-containers.json's
+// callback address, when it isn't the gateway).
+func ProxiedVia(choice string, env []string, linux bool, at string, ns NetNS, gw string) ([]string, error) {
 	host := "127.0.0.1"
 	if linux {
 		if at == "" {
@@ -39,6 +46,13 @@ func ProxiedIn(choice string, env []string, linux bool, at string, ns NetNS) ([]
 	out, err := netproxy.EnvForBunIn(choice, env, host, ns.ID, listen)
 	if err != nil {
 		return nil, err
+	}
+	if linux {
+		// the network's fence lets the containers reach it, and nothing
+		// else of this computer's (fence.go)
+		if err := openProxy(ns, gw, out); err != nil {
+			return nil, err
+		}
 	}
 	return ProxyEnv(out), nil
 }

@@ -82,7 +82,11 @@ func ctrBox(t *testing.T) (*ctrTarget, string) {
 	wasFor, wasShim := ctrFor, ctrShim
 	ctrFor = func(string) (*ctrTarget, error) { return tg, nil }
 	ctrShim = shim
-	t.Cleanup(func() { ctrFor, ctrShim = wasFor, wasShim })
+	// the box's network has no fence of its own (Ensure isn't run): its
+	// proxy is let through, as a fenced network's is
+	wasOpen := claudectr.OpenFence
+	claudectr.OpenFence = func(claudectr.NetNS, string, string) error { return nil }
+	t.Cleanup(func() { ctrFor, ctrShim, claudectr.OpenFence = wasFor, wasShim, wasOpen })
 	runsEndWithTest(t, dir)
 	return tg, dir
 }

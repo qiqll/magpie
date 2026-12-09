@@ -43,7 +43,7 @@ ps)
 rm) touch "$dir/removed"; rm -f "$dir/state"; exit 0 ;;
 stop) exit 0 ;;
 info) echo "Debian GNU/Linux 13 (trixie) 6.12.43+deb13-amd64" ;;
-network) [ "$1" = inspect ] && echo "true 172.30.0.1 "; exit 0 ;;
+network) [ "$1" = inspect ] && printf 'true 172.30.0.1 \n%s <no value>\n' 0123456789abcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd; exit 0 ;;
 inspect)
   if [ -f "$dir/state" ]; then cat "$dir/state"; exit 0; fi
   echo "Error: No such container: x" >&2; exit 1 ;;
@@ -623,10 +623,15 @@ func TestCtrLoginCanceledRemovesItsContainer(t *testing.T) {
 // host, where they reach this computer; with none (rootless docker) it is
 // an error, and a loopback proxy is named host.docker.internal.
 func TestCtrProxiedBridgesSOCKSOnTheGateway(t *testing.T) {
+	ops := fenceAt(t, NetNS{}, "127.0.0.1")
 	env := []string{"ALL_PROXY=socks5://127.0.0.1:1", "PATH=/bin"}
 	got, err := Proxied("", env, true, "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
+	}
+	// the network's fence lets the containers reach it
+	if u, _ := url.Parse(strings.TrimPrefix(got[slices.IndexFunc(got, func(e string) bool { return strings.HasPrefix(e, "ALL_PROXY=") })], "ALL_PROXY=")); u == nil || !opened(mustOps(ops), "127.0.0.1:"+u.Port()) {
+		t.Fatalf("the proxy isn't let through the fence: %v", got)
 	}
 	i := slices.IndexFunc(got, func(e string) bool { return strings.HasPrefix(e, "ALL_PROXY=") })
 	if i < 0 {

@@ -59,7 +59,7 @@ inspect)
   echo "Error: No such container: x" >&2; exit 1 ;;
 network)
   case "$1" in
-    inspect) echo "true 172.30.0.1 " ;;
+    inspect) printf 'true 172.30.0.1 \n%s <no value>\n' 0123456789abcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd ;;
   esac
   exit 0 ;;
 run)

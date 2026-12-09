@@ -71,6 +71,8 @@ type Target struct {
 	// NetNS is the rootless daemon's namespace the network is in, the
 	// zero NetNS for this computer's own (hostAddr)
 	NetNS NetNS
+	// net is the network as hostAddr found it
+	net netInfo
 	// Callback is the base URL a run's MCP helper calls back on, set
 	// once the listener is up
 	Callback string

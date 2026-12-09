@@ -50,6 +50,11 @@ var ctrFor = func(configDir string) (*ctrTarget, error) {
 	if t.Callback, err = ctrCallbackIn(c.Callback, t.Gateway, t.NetNS); err != nil {
 		return nil, err
 	}
+	// the network's fence lets its containers reach the listener, and
+	// nothing else of this computer's
+	if err := t.OpenCallback(); err != nil {
+		return nil, err
+	}
 	return t, nil
 }
 
@@ -128,7 +133,8 @@ func (c claudeCLI) ctrProxied(ctx context.Context, env []string) ([]string, erro
 	} else if ctrLinux && err == nil && !auto && ctrLocalAddr(u.Hostname()) {
 		at = u.Hostname()
 	}
-	return claudectr.Proxied(choice, env, ctrLinux, at)
+	// let through the fence of the account's network, at its gateway
+	return claudectr.ProxiedVia(choice, env, ctrLinux, at, claudectr.NetNS{}, gw)
 }
 
 // ctrProxyEnv and ctrHostAddr are claudectr's, a sign-in's container's too.

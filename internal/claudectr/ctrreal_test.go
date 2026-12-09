@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,9 +52,16 @@ func realTarget(t *testing.T) *Target {
 	if out, err := exec.Command("docker", "run", "--rm", "--pull", "never", "debian:trixie-slim", "true").CombinedOutput(); err != nil {
 		t.Skipf("no docker, or no debian:trixie-slim image (the test's HOME is its own: pass DOCKER_HOST): %v %.300s", err, out)
 	}
-	was, wasDesktop := HostOK, desktopOK
+	was, wasDesktop, wasFirewall := HostOK, desktopOK, Firewall
 	HostOK, desktopOK = true, true
-	t.Cleanup(func() { HostOK, desktopOK = was, wasDesktop })
+	// on a Linux host the network is fenced for real (magpie as root, or
+	// with CAP_NET_ADMIN and CAP_NET_RAW); Docker Desktop's bridges are
+	// in its VM, where nothing here reaches
+	Firewall = realFirewall
+	if runtime.GOOS != "linux" {
+		Firewall = func(context.Context, NetNS, FenceOp) error { return nil }
+	}
+	t.Cleanup(func() { HostOK, desktopOK, Firewall = was, wasDesktop, wasFirewall })
 	helper := filepath.Join(ToolsDir(), "bin", "1.2.3", brand.Name())
 	build := exec.Command("go", "build", "-o", helper, "./testdata/ctrhelper")
 	build.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
@@ -256,5 +264,112 @@ func TestCtrRealSignInThroughTheGuard(t *testing.T) {
 	t.Logf("signed in %s", time.Since(start).Round(time.Millisecond))
 	if left, _ := exec.Command("docker", "ps", "-aq", "--filter", "label=magpie.claude.signin=1", "--filter", "network="+l.Network).Output(); len(bytes.TrimSpace(left)) > 0 {
 		t.Fatalf("the sign-in's container is left: %s", left)
+	}
+}
+
+// On a Linux host an account's container reaches this computer at its
+// network's gateway on the listeners magpie lets through alone: a service
+// listening on every address (sshd, another magpie) is dropped, a
+// listener let through answers, and the fence is gone once the network
+// is removed and Reconcile's sweep has run.
+func TestCtrRealFenceStopsTheHost(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Docker Desktop's bridges are in its VM: the fence is a Linux host's")
+	}
+	tg := realTarget(t)
+	ctx := context.Background()
+	every, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer every.Close()
+	let, err := tg.NetNS.Listen(tg.Gateway)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer let.Close()
+	for _, ln := range []net.Listener{every, let} {
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				c.Close()
+			}
+		}()
+	}
+	_, everyPort, _ := net.SplitHostPort(every.Addr().String())
+	if err := OpenFence(tg.NetNS, tg.Gateway, let.Addr().String()); err != nil {
+		t.Fatal(err)
+	}
+	reach := func(port string) bool {
+		out, err := exec.Command("docker", "exec", tg.Name, "bash", "-c", "timeout 5 bash -c 'echo > /dev/tcp/"+tg.Gateway+"/"+port+"' && echo in").CombinedOutput()
+		return err == nil && strings.Contains(string(out), "in\n")
+	}
+	_, letPort, _ := net.SplitHostPort(let.Addr().String())
+	if !reach(letPort) {
+		t.Fatalf("the listener let through isn't reached at %s:%s", tg.Gateway, letPort)
+	}
+	if reach(everyPort) {
+		t.Fatalf("a service on every address is reached at %s:%s", tg.Gateway, everyPort)
+	}
+	if reach("22") {
+		t.Errorf("sshd's port is reached at %s:22", tg.Gateway)
+	}
+	chain := fenceChain + tg.net.bridge
+	if out, err := exec.Command("iptables", "-w", "5", "-S", chain).CombinedOutput(); !tg.NetNS.Rootless() && (err != nil || !strings.Contains(string(out), "-j DROP")) {
+		t.Fatalf("no chain %s: %v %s", chain, err, out)
+	}
+	_ = exec.Command("docker", "rm", "-f", tg.Name).Run()
+	if out, err := exec.Command("docker", "network", "rm", tg.Network).CombinedOutput(); err != nil {
+		t.Fatalf("network rm: %v %s", err, out)
+	}
+	if err := sweepFences(ctx, tg.NetNS); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("iptables", "-w", "5", "-S").CombinedOutput(); !tg.NetNS.Rootless() && (err != nil || strings.Contains(string(out), chain)) {
+		t.Fatalf("the fence of the network removed is left: %v %s", err, out)
+	}
+}
+
+// fenceHere's rules are iptables' own (iptables-nft or -legacy): run as
+// root on Linux, with a bridge of the test's own, it puts the chain and
+// INPUT's jump as -S prints them, and a sweep removes them once the
+// bridge is gone.
+func TestCtrRealFenceRulesHere(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 || iptablesBin("iptables") == "" {
+		t.Skip("root on Linux, with iptables")
+	}
+	br := fmt.Sprintf("br-ct%d", time.Now().UnixNano()%1e9)
+	if out, err := exec.Command("ip", "link", "add", "name", br, "type", "bridge").CombinedOutput(); err != nil {
+		t.Skipf("no bridge made: %v %s", err, out)
+	}
+	t.Cleanup(func() { _ = exec.Command("ip", "link", "del", br).Run() })
+	op := FenceOp{Do: "up", Bridge: br, Allow: []string{"172.21.0.1:39851"}, Rebuild: true}
+	for range 2 {
+		if err := fenceHere(op); err != nil {
+			t.Fatal(err)
+		}
+		op.Rebuild = false
+	}
+	chain := fenceChain + br
+	out, err := exec.Command("iptables", "-w", "5", "-S").CombinedOutput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"-A INPUT -i " + br + " -j " + chain + "\n", "-A " + chain + " " + allowRule("172.21.0.1/32", 39851) + "\n", "-A " + chain + " -j DROP\n"} {
+		if strings.Count(string(out), want) != 1 {
+			t.Errorf("not once %q in\n%s", want, out)
+		}
+	}
+	if err := exec.Command("ip", "link", "del", br).Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := fenceHere(FenceOp{Do: "sweep"}); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := exec.Command("iptables", "-w", "5", "-S").CombinedOutput(); strings.Contains(string(out), chain) {
+		t.Fatalf("left after the sweep:\n%s", out)
 	}
 }
