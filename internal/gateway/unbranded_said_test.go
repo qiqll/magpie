@@ -105,10 +105,10 @@ func TestCodexWebRunSaysNoMagpie(t *testing.T) {
 }
 
 // A search that fails is told to the model as its tool result, which goes
-// to its vendor and is said on to the caller as the model likes: a caller
-// that isn't magpie's has it said without magpie, the owner and another
-// magpie as it was. The searcher's words are an error's, said as T-118
-// says one.
+// to its vendor and is said on to the caller as the model likes: every
+// caller, the owner and another magpie too, has it said as one neutral
+// sentence with no magpie, Settings path or searcher address in it; the
+// reason, the searcher's words included, goes to the log (T-324).
 func TestSearchFailureToModelSaysNoMagpie(t *testing.T) {
 	fresh(t)
 	searchSandbox(t)
@@ -129,6 +129,7 @@ func TestSearchFailureToModelSaysNoMagpie(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, secrets := newCaller(t, "Laptop")
+	logged := logsOf(t)
 	h := New().Front()
 	body := `{"model":"glm/glm-flash","max_tokens":3000,"stream":true,"messages":[{"role":"user","content":"search the web: today's weather"}],"tools":[{"type":"web_search_20250305","name":"web_search"}]}`
 	for _, c := range brandCallers(secrets[0]) {
@@ -136,9 +137,13 @@ func TestSearchFailureToModelSaysNoMagpie(t *testing.T) {
 			t.Fatalf("%s: %d %.400s", c.name, code, got)
 		}
 		got := result()
-		if !strings.Contains(got, "search failed") || saysMagpie(got) != c.keeps {
+		if !strings.Contains(got, bridgeSearchFailed) || saysMagpie(got) || strings.Contains(got, api.URL) || strings.Contains(got, "revoked") {
 			t.Errorf("%s: the model was told %q", c.name, got)
 		}
+	}
+	// why is still the gateway's to read
+	if l := logged(); !strings.Contains(l, "a model's web search failed") || !strings.Contains(l, "401") {
+		t.Errorf("logged %q", l)
 	}
 }
 

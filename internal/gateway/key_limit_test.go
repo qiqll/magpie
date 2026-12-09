@@ -817,7 +817,7 @@ func TestKeyLimitHoldsTheTurnsWebSearch(t *testing.T) {
 	if n := len(searched("deepseek-flash")); n != 0 {
 		t.Fatalf("the searcher was asked %d times for a key with nothing left", n)
 	}
-	if got := result(); !strings.Contains(got, "search failed: web search is unavailable") || strings.Contains(got, "Capped") || strings.Contains(strings.ToLower(got), "magpie") {
+	if got := result(); got != bridgeSearchFailed || strings.Contains(got, "Capped") || strings.Contains(strings.ToLower(got), "magpie") {
 		t.Fatalf("the model was told %q", got)
 	}
 	if code, out := keyedPostTo(s, secrets[1], "/v1/messages", body); code != 200 {

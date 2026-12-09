@@ -205,12 +205,17 @@ func TestGLMCodingPlanSearchesForItsModels(t *testing.T) {
 		t.Fatalf("tool results %q", g.results)
 	}
 
-	// the tool refuses: what it said reaches the model, the key masked
+	// the tool refuses: the model is told only that the search failed,
+	// what the tool said is in the log, the key masked (T-324)
 	g.mcp, g.results = nil, nil
 	g.reply = `{"content":[{"type":"text","text":"sk-glm: search quota used up"}],"isError":true}`
+	logged := logsOf(t)
 	ask()
-	if len(g.results) != 1 || !strings.Contains(g.results[0], "search quota used up") || strings.Contains(g.results[0], "sk-glm") {
+	if len(g.results) != 1 || g.results[0] != bridgeSearchFailed {
 		t.Fatalf("tool results %q", g.results)
+	}
+	if l := logged(); !strings.Contains(l, "search quota used up") || strings.Contains(l, "sk-glm") {
+		t.Fatalf("logged %q", l)
 	}
 	g.reply = ""
 

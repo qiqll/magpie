@@ -203,10 +203,10 @@ answer without it.` under any brand (`bridgeSearchFailed`); why it failed
 never into the tool result, which reaches Anthropic, and the log has it as
 a search's record does, the query and a GET API's URL left out
 (`searchErrSaid`, `TestClaudeBridgeSearchFailureSaysNoWhyUnderAnyBrand`). The other
-routes' search tool (`searchRounds`) still tells the model why, its
-words through `ownWords`, when no brand is set; under a brand it says
-the same sentence and logs why (T-302,
-`TestBrandSearchFailureToModelSaysNoWhy`).
+routes' search tool (`searchRounds`) says the same sentence and logs why,
+whatever the brand and whoever the caller (T-302, T-324,
+`TestBrandSearchFailureToModelSaysNoWhy`,
+`TestSearchFailureToModelSaysNoMagpie`).
 
 ### The bridge's own words (`claude-words.json`, T-303)
 

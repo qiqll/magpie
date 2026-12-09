@@ -104,12 +104,14 @@ func TestPickedSearcherThatCantServeGivesWay(t *testing.T) {
 		t.Fatalf("out of its allowance, the picked searcher asked %d times, ds2 %q", asked.Load(), next.searches())
 	}
 
-	// no other searcher that can: the turn goes on, the model told why
+	// no other searcher that can: the turn goes on, the model told only
+	// that the search failed; why is in Settings (SearcherFailed above)
+	// and the log, never in the tool result its vendor reads (T-324)
 	if err := provider.Delete("ds2"); err != nil {
 		t.Fatal(err)
 	}
 	searchForGLM(t, New())
-	if r := result(); strings.Contains(r, "22/17℃") || !strings.Contains(r, "search failed") || !strings.Contains(r, "usage limit") {
+	if r := result(); strings.Contains(r, "22/17℃") || !strings.Contains(r, bridgeSearchFailed) || strings.Contains(r, "usage limit") {
 		t.Fatalf("the model was told %q", r)
 	}
 }

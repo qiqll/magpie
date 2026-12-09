@@ -1521,15 +1521,11 @@ func (s *Server) searchRounds(ctx context.Context, q *Request, tool string, in <
 				}
 				found, hits, err := s.webSearch(context.WithValue(ctx, searchCallKey{}, c.ID), a.Query)
 				if err != nil {
-					if !brand.IsDefault() {
-						// under a brand the reason, which can name
-						// magpie's Settings and the searcher's address,
-						// goes to the log, never to the vendor (T-302)
-						log.Printf("search: a model's web search failed: %s", searchErrSaid(err, a.Query))
-						results[i].Text, results[i].IsError = bridgeSearchFailed, true
-						return
-					}
-					results[i].Text, results[i].IsError = ownWords(ctx, "search failed: "+sideSaid(err)), true
+					// the reason, which can name magpie's Settings and the
+					// searcher's address, goes to the log, never to the vendor,
+					// whatever the brand (T-302, T-324)
+					log.Printf("search: a model's web search failed: %s", searchErrSaid(err, a.Query))
+					results[i].Text, results[i].IsError = bridgeSearchFailed, true
 					return
 				}
 				results[i].Text = found

@@ -71,7 +71,8 @@ func searchForGLM(t *testing.T, s *Server) {
 // searching, gives way to no other provider: Gearclickist on Discord
 // picked Grok, whose grok-4.7 answered without searching, and every search
 // went on to Codex's gpt-6-astra, a pricier model never picked. The model
-// is told the search failed, Settings says why (SearcherFailed), and only
+// is told only that the search failed (why is in the log, T-324),
+// Settings says why (SearcherFailed), and only
 // the search APIs, when set up, search in its place.
 func TestPickedSearcherIsNotHandedOn(t *testing.T) {
 	for _, tc := range []struct {
@@ -86,13 +87,17 @@ func TestPickedSearcherIsNotHandedOn(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			logged := logsOf(t)
 			s := New()
 			searchForGLM(t, s)
 			if got := next.searches(); len(got) != 0 {
 				t.Fatalf("another provider searched in place of the picked one: %q", got)
 			}
-			if r := result(); strings.Contains(r, "22/17℃") || !strings.Contains(r, "no other provider searches in its place") {
+			if r := result(); r != bridgeSearchFailed {
 				t.Fatalf("the model was told %q", r)
+			}
+			if l := logged(); !strings.Contains(l, "no other provider searches in its place") {
+				t.Fatalf("logged %q", l)
 			}
 			for _, r := range s.Trace(context.Background(), 0, 0).Routes {
 				if r.Kind == "web_search" && strings.HasPrefix(r.Model, "ds2/") {

@@ -43,12 +43,17 @@ func TestPickedSearchersInTheirOrder(t *testing.T) {
 			if err := settings.Save(st); err != nil {
 				t.Fatal(err)
 			}
+			logged := logsOf(t)
 			searchForGLM(t, New())
 			if got := next.searches(); len(got) != 1 {
 				t.Fatalf("ds2, not named, searched %q", got)
 			}
-			if r := result(); strings.Contains(r, "22/17℃") || !strings.Contains(r, "no other provider searches in their place") {
+			// the model is told only that it failed, why is in the log (T-324)
+			if r := result(); r != bridgeSearchFailed {
 				t.Fatalf("the model was told %q", r)
+			}
+			if l := logged(); !strings.Contains(l, "no other provider searches in their place") {
+				t.Fatalf("logged %q", l)
 			}
 			if f, ok := SearcherFailed(); !ok || f.Instead != "" {
 				t.Fatalf("SearcherFailed = %+v %v", f, ok)
