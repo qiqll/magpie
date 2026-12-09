@@ -29,13 +29,15 @@ type table struct {
 func newTable(t *testing.T) *table {
 	tb := &table{t: t, chains: map[string]map[string][]string{}}
 	for _, bin := range []string{"iptables", "ip6tables"} {
-		tb.chains[bin] = map[string][]string{"INPUT": nil}
+		tb.chains[bin] = map[string][]string{"INPUT": nil, "FORWARD": nil}
 	}
-	was, wasBin, wasIface := iptables, iptablesBin, ifaceHere
+	was, wasBin, wasIface, wasV6, wasBr := iptables, iptablesBin, ifaceHere, ifaceV6, isBridge
 	iptables = tb.run
 	iptablesBin = func(name string) string { return name }
 	ifaceHere = func(string) bool { return true }
-	t.Cleanup(func() { iptables, iptablesBin, ifaceHere = was, wasBin, wasIface })
+	ifaceV6 = func(string) bool { return true }
+	isBridge = func(name string) bool { return name != "eth0" }
+	t.Cleanup(func() { iptables, iptablesBin, ifaceHere, ifaceV6, isBridge = was, wasBin, wasIface, wasV6, wasBr })
 	return tb
 }
 
@@ -161,6 +163,12 @@ func TestFenceDropsAllButItsListeners(t *testing.T) {
 	}
 	if got := tb.chains["iptables"]["INPUT"]; len(got) != 2 || got[0] != "-i br-0123456789ab -j "+chain {
 		t.Fatalf("INPUT %q: the fence isn't its first rule", got)
+	}
+	// nothing from the bridge is forwarded by this computer
+	for _, bin := range []string{"iptables", "ip6tables"} {
+		if got := tb.chains[bin]["FORWARD"]; !slices.Equal(got, []string{"-i br-0123456789ab -j DROP"}) {
+			t.Fatalf("%s FORWARD %q", bin, got)
+		}
 	}
 	// IPv6 to this computer is dropped too: nothing listens there for it
 	if got := tb.chains["ip6tables"][chain]; !slices.Equal(got, []string{dropRule}) || len(tb.chains["ip6tables"]["INPUT"]) != 1 {
@@ -390,8 +398,11 @@ func TestReconcileSweepsFences(t *testing.T) {
 // gateway; with no fence up there, the run is refused.
 func TestProxyOnTheCallbackAddressLetThrough(t *testing.T) {
 	ops := fenceAt(t, NetNS{}, "172.30.0.1")
-	got, err := ProxiedVia("", []string{"PATH=/bin"}, true, "127.0.0.1", NetNS{}, "172.30.0.1")
+	got, err := ProxiedIn("", []string{"PATH=/bin"}, true, "127.0.0.1", NetNS{})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := OpenProxy(NetNS{}, "172.30.0.1", got); err != nil {
 		t.Fatal(err)
 	}
 	i := slices.IndexFunc(got, func(e string) bool { return strings.HasPrefix(e, "HTTPS_PROXY=") })
@@ -399,10 +410,11 @@ func TestProxyOnTheCallbackAddressLetThrough(t *testing.T) {
 		t.Fatalf("no proxy: %v", got)
 	}
 	_, port, _ := strings.Cut(got[i][strings.LastIndex(got[i], "@")+1:], ":")
-	if !opened(mustOps(ops), "127.0.0.1:"+port) {
+	// host.docker.internal is the network's gateway, and the fence lets it
+	if !opened(mustOps(ops), "172.30.0.1:"+port) {
 		t.Fatalf("not let through: %+v", mustOps(ops))
 	}
-	if _, err := ProxiedVia("", []string{"PATH=/bin"}, true, "127.0.0.1", NetNS{}, "172.30.9.1"); err == nil || !strings.Contains(err.Error(), "no fence is up") {
+	if err := OpenProxy(NetNS{}, "172.30.9.1", got); err == nil || !strings.Contains(err.Error(), "no fence is up") {
 		t.Fatalf("no fence: %v", err)
 	}
 }
@@ -436,5 +448,110 @@ func TestNetworkBridgeName(t *testing.T) {
 		if err != nil || n.bridge != c.bridge || n.gw != "172.21.0.1" || n.v6 != strings.Contains(c.out, "fd00") {
 			t.Errorf("%q: %+v %v", c.out, n, err)
 		}
+	}
+}
+
+// The helper is handed an interface's name: one that is no bridge (eth0)
+// is refused, never fenced.
+func TestFenceOnlyABridge(t *testing.T) {
+	tb := newTable(t)
+	if err := fenceHere(FenceOp{Do: "up", Bridge: "eth0", Rebuild: true}); err == nil || !strings.Contains(err.Error(), "no bridge") {
+		t.Fatalf("eth0: %v", err)
+	}
+	if len(tb.chains["iptables"]["INPUT"]) != 0 {
+		t.Fatalf("INPUT %q", tb.chains["iptables"]["INPUT"])
+	}
+}
+
+// A container whose network can't be fenced is stopped, and the look says
+// why: no run may go into one that reaches more.
+func TestReconcileStopsWhatItCannotFence(t *testing.T) {
+	dir := ctrDocker(t)
+	ctrToolsHere(t, "1.2.3")
+	forgetUse(t)
+	c := Config{Enabled: true, Accounts: map[string]Spec{"a@x.io": {Enabled: on()}}}
+	saveConfig(t, c)
+	saved(t, "a@x.io")
+	t.Cleanup(func() { Forget(Prefix() + AccountKey("a@x.io")) })
+	name := Prefix() + AccountKey("a@x.io")
+	if err := os.WriteFile(filepath.Join(dir, "ps"), []byte(psLine("a@x.io", hashOf(t, c, "a@x.io"), "running")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fenced(t, errors.New("iptables: Permission denied (you must be root)"))
+	did, err := Reconcile(context.Background(), "1.2.3", func(string) bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(did, func(d string) bool { return strings.HasPrefix(d, name+": stopped: its network can't be fenced") }) {
+		t.Fatalf("did %q", did)
+	}
+	if log := read(t, filepath.Join(dir, "log")); !strings.Contains(log, "ARGV stop "+name) {
+		t.Fatalf("not stopped:\n%s", log)
+	}
+}
+
+// A rule another program inserted ahead of the fence (ufw-docker's ACCEPT,
+// an ESTABLISHED jump) is displaced: the jump is INPUT's first rule again,
+// and one kept twice is kept once.
+func TestFenceJumpPutFirstAgain(t *testing.T) {
+	tb := newTable(t)
+	chain := fenceChain + "br-0123456789ab"
+	op := FenceOp{Do: "up", Bridge: "br-0123456789ab", Allow: []string{"172.21.0.1:6000"}, Rebuild: true}
+	if err := fenceHere(op); err != nil {
+		t.Fatal(err)
+	}
+	op.Rebuild = false
+	tb.chains["iptables"]["INPUT"] = slices.Insert(tb.chains["iptables"]["INPUT"], 0, "-i br-0123456789ab -j ACCEPT")
+	if err := fenceHere(op); err != nil {
+		t.Fatal(err)
+	}
+	if got := tb.chains["iptables"]["INPUT"]; len(got) != 2 || got[0] != "-i br-0123456789ab -j "+chain || got[1] != "-i br-0123456789ab -j ACCEPT" {
+		t.Fatalf("INPUT %q", got)
+	}
+	tb.chains["iptables"]["INPUT"] = append(tb.chains["iptables"]["INPUT"], "-i br-0123456789ab -j "+chain)
+	if err := fenceHere(op); err != nil {
+		t.Fatal(err)
+	}
+	if got := tb.chains["iptables"]["INPUT"]; slices.Contains(got[1:], "-i br-0123456789ab -j "+chain) {
+		t.Fatalf("INPUT %q: the jump twice", got)
+	}
+}
+
+// An empty chain still jumped to (a flush whose delete failed) is not an
+// open bridge: it is put back ending in a DROP.
+func TestFenceEmptiedIsClosedAgain(t *testing.T) {
+	tb := newTable(t)
+	chain := fenceChain + "br-0123456789ab"
+	op := FenceOp{Do: "up", Bridge: "br-0123456789ab", Allow: []string{"172.21.0.1:6000"}, Rebuild: true}
+	if err := fenceHere(op); err != nil {
+		t.Fatal(err)
+	}
+	tb.chains["iptables"][chain] = nil
+	op.Rebuild = false
+	if err := fenceHere(op); err != nil {
+		t.Fatal(err)
+	}
+	if got := tb.chains["iptables"][chain]; !slices.Equal(got, []string{allowRule("172.21.0.1/32", 6000), dropRule}) {
+		t.Fatalf("chain %q", got)
+	}
+}
+
+// An ip6tables this kernel can't run is no error for a network whose
+// bridge has no IPv6 address (no container sends through it); with IPv6
+// on the network or the bridge, it is.
+func TestFenceNoIPv6IsFine(t *testing.T) {
+	tb := newTable(t)
+	ifaceV6 = func(string) bool { return false }
+	tb.fail = "ip6tables -N"
+	op := FenceOp{Do: "up", Bridge: "br-0123456789ab", Allow: []string{"172.21.0.1:6000"}}
+	if err := fenceHere(op); err != nil {
+		t.Fatalf("IPv6 nowhere: %v", err)
+	}
+	if got := tb.chains["iptables"][fenceChain+"br-0123456789ab"]; !slices.Contains(got, dropRule) {
+		t.Fatalf("IPv4 %q", got)
+	}
+	ifaceV6 = func(string) bool { return true }
+	if err := fenceHere(op); err == nil {
+		t.Fatal("IPv6 on the bridge, ip6tables broken: no error")
 	}
 }

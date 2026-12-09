@@ -168,19 +168,29 @@ func (c Config) reconcileLocked(ctx context.Context, version, name, key, spec, s
 		}
 		return "removed: its account doesn't run in a container", nil
 	}
+	nt, err := NewTarget(c, dir, "", version)
+	if err != nil || nt == nil {
+		return "", nil
+	}
+	running := state == "running"
+	// its network's fence, mended even while the container is in use (a
+	// run's long turn doesn't ask again); a network that can't be fenced
+	// stops its container, since no run may go into one that reaches more
+	if _, err := nt.hostAddr(ctx); err != nil {
+		log.Printf("claudectr: %s: %v", name, err)
+		if running {
+			if _, err := c.Docker.out(ctx, "stop", name); err != nil {
+				return "not stopped: its network can't be fenced: " + err.Error(), nil
+			}
+			return "stopped: its network can't be fenced", nil
+		}
+		return "", nil
+	}
 	if inUse || leaseFresh(filepath.Join(runsDir(), key)) {
 		// in use now: its idle time counts from here
 		used(name)
 		return "", nil
 	}
-	nt, err := NewTarget(c, dir, "", version)
-	if err != nil || nt == nil {
-		return "", nil
-	}
-	if _, err := nt.hostAddr(ctx); err != nil {
-		return "", nil
-	}
-	running := state == "running"
 	if spec != nt.Hash() {
 		Forget(name)
 		if _, err := c.Docker.out(ctx, "rm", "-f", name); err != nil {

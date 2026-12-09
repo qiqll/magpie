@@ -110,10 +110,24 @@ func (s *claudeSignInCtr) proxied(choice string, env []string) ([]string, error)
 	if ctrSignInLinux && gw != "" && s.spec.NetNS.Rootless() {
 		// rootless docker's gateway is in RootlessKit's namespace, where
 		// magpie's proxy is made
-		return ctrSignInProxiedIn(choice, env, true, gw, s.spec.NetNS)
+		out, err := ctrSignInProxiedIn(choice, env, true, gw, s.spec.NetNS)
+		if err != nil {
+			return nil, err
+		}
+		return out, claudectr.OpenProxy(s.spec.NetNS, gw, out)
 	}
 	if ctrSignInLinux && gw != "" && claudectr.LocalAddr(gw) {
 		at = gw
 	}
-	return claudectr.Proxied(choice, env, ctrSignInLinux, at)
+	out, err := claudectr.Proxied(choice, env, ctrSignInLinux, at)
+	if err != nil {
+		return nil, err
+	}
+	if ctrSignInLinux {
+		// let through the fence of the sign-ins' network
+		if err := claudectr.OpenProxy(s.spec.NetNS, gw, out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }

@@ -126,15 +126,29 @@ func (c claudeCLI) ctrProxied(ctx context.Context, env []string) ([]string, erro
 	if ctrLinux && gw != "" && auto && c.ctr.NetNS.Rootless() {
 		// rootless docker's gateway is in RootlessKit's namespace, where
 		// the proxy is made, beside the callback listener
-		return ctrProxiedIn(choice, env, true, gw, c.ctr.NetNS)
+		out, err := ctrProxiedIn(choice, env, true, gw, c.ctr.NetNS)
+		if err != nil {
+			return nil, err
+		}
+		return out, claudectr.OpenProxy(c.ctr.NetNS, gw, out)
 	}
 	if ctrLinux && gw != "" && !c.ctr.NetNS.Rootless() && ctrLocalAddr(gw) {
 		at = gw
 	} else if ctrLinux && err == nil && !auto && ctrLocalAddr(u.Hostname()) {
 		at = u.Hostname()
 	}
-	// let through the fence of the account's network, at its gateway
-	return claudectr.ProxiedVia(choice, env, ctrLinux, at, claudectr.NetNS{}, gw)
+	out, err := claudectr.Proxied(choice, env, ctrLinux, at)
+	if err != nil {
+		return nil, err
+	}
+	// let through the fence of the account's network, at its gateway, in
+	// the namespace the fence is in (rootless docker's)
+	if ctrLinux {
+		if err := claudectr.OpenProxy(c.ctr.NetNS, gw, out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // ctrProxyEnv and ctrHostAddr are claudectr's, a sign-in's container's too.

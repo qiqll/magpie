@@ -141,7 +141,11 @@ func Forget(name string) {
 			delete(healthy.until, k)
 		}
 	}
-	delete(healthy.gw, name)
+	for k := range healthy.gw {
+		if strings.HasPrefix(k, name+"\x00") {
+			delete(healthy.gw, k)
+		}
+	}
 	healthy.Unlock()
 }
 
@@ -198,17 +202,34 @@ func (t *Target) Ensure(ctx context.Context) error {
 		healthy.until, healthy.gw = map[string]time.Time{}, map[string]netInfo{}
 	}
 	healthy.until[key] = time.Now().Add(healthyFor)
-	healthy.gw[t.Name] = t.net
+	healthy.gw[t.Name+"\x00"+t.Network] = t.net
 	healthy.Unlock()
 	return nil
 }
 
 // hostAddr has the containers' network made and fenced (fenceNet), and
 // sets Gateway and AddHost from it, as the container is made; it is the
-// gateway address.
+// gateway address. What is kept of the network (a run's before) is read
+// again once when its fence can't go up: the network may have been made
+// again (another bridge), or named another in the file.
 func (t *Target) hostAddr(ctx context.Context) (string, error) {
+	gw, err := t.hostAddrOnce(ctx)
+	if err == nil {
+		return gw, nil
+	}
 	healthy.Lock()
-	n, ok := healthy.gw[t.Name]
+	delete(healthy.gw, t.Name+"\x00"+t.Network)
+	healthy.Unlock()
+	if gw, err2 := t.hostAddrOnce(ctx); err2 == nil {
+		return gw, nil
+	}
+	return "", err
+}
+
+// hostAddrOnce is hostAddr with what is kept of the network as it is.
+func (t *Target) hostAddrOnce(ctx context.Context) (string, error) {
+	healthy.Lock()
+	n, ok := healthy.gw[t.Name+"\x00"+t.Network]
 	healthy.Unlock()
 	if !ok {
 		var err error

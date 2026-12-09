@@ -22,7 +22,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,7 +40,8 @@ const FenceCommand = "claude-ctr-fence"
 // it (15 at most: 25 of the 28 a chain's name may have).
 const fenceChain = "CLAUDECTR-"
 
-// bridgeName is a bridge's name as Linux takes one, never a flag.
+// bridgeName is a bridge's name as Linux takes one, never a flag; that it
+// is a bridge, not a physical interface, the helper checks (isBridge).
 var bridgeName = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$`)
 
 // FenceOp is what Firewall does to one network's fence, or to all.
@@ -122,6 +122,28 @@ var ifaceHere = func(name string) bool {
 	return err == nil
 }
 
+// ifaceV6 is whether interface name has an IPv6 address here, from
+// /proc/net/if_inet6; a var for tests (true: what a filter can't say).
+var ifaceV6 = func(name string) bool {
+	b, err := os.ReadFile("/proc/net/if_inet6")
+	if err != nil {
+		return true
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(line); len(f) >= 6 && f[5] == name {
+			return true
+		}
+	}
+	return false
+}
+
+// isBridge is whether interface name here is a bridge (a network's, not
+// eth0 or lo: the helper is handed the name); a var for tests.
+var isBridge = func(name string) bool {
+	_, err := os.Stat("/sys/class/net/" + name + "/bridge")
+	return err == nil
+}
+
 // iptables runs bin (iptables or ip6tables) with args, waiting for the
 // table's lock; its output, or what it said as its error. A var for tests.
 var iptables = func(bin string, args ...string) (string, error) {
@@ -141,7 +163,8 @@ var iptables = func(bin string, args ...string) (string, error) {
 }
 
 // iptablesBin is where name (iptables, ip6tables) is, "" when nowhere: the
-// system's folders first, then PATH. A var for tests.
+// system's own folders, never PATH's (magpie changes this computer's
+// firewall as root, and PATH's is whoever's). A var for tests.
 var iptablesBin = func(name string) string {
 	for _, d := range []string{"/usr/sbin", "/sbin", "/usr/bin", "/bin"} {
 		p := d + "/" + name
@@ -149,8 +172,7 @@ var iptablesBin = func(name string) string {
 			return p
 		}
 	}
-	p, _ := exec.LookPath(name)
-	return p
+	return ""
 }
 
 // noFirewall is why a network can't be fenced here.
@@ -192,6 +214,9 @@ func fenceUpHere(op FenceOp) error {
 		// fenced: rules here would match nothing
 		return fmt.Errorf("%sits bridge %s isn't in this network namespace (a remote docker, or magpie in a container of its own network)", noFirewall, op.Bridge)
 	}
+	if !isBridge(op.Bridge) {
+		return fmt.Errorf("%s%s is no bridge", noFirewall, op.Bridge)
+	}
 	var v4, v6 []string
 	for _, a := range op.Allow {
 		ap, err := netip.ParseAddrPort(a)
@@ -215,9 +240,16 @@ func fenceUpHere(op FenceOp) error {
 	bin6 := iptablesBin("ip6tables")
 	switch {
 	case bin6 != "":
-		if err := fenceUp(bin6, op.Bridge, v6, op.Rebuild); err != nil {
-			return fmt.Errorf("%s%w%s", noFirewall, err, privilegeHint())
+		err6 := fenceUp(bin6, op.Bridge, v6, op.Rebuild)
+		if err6 == nil {
+			return nil
 		}
+		if op.V6 || len(v6) > 0 || ifaceV6(op.Bridge) {
+			return fmt.Errorf("%s%w%s", noFirewall, err6, privilegeHint())
+		}
+		// the bridge has no IPv6 address, so no container sends IPv6
+		// through it: an ip6tables this kernel can't run filters what
+		// cannot come
 	case op.V6 || len(v6) > 0:
 		return errors.New(noFirewall + "the network has IPv6, and no ip6tables is here")
 	}
@@ -241,7 +273,8 @@ func allowRule(dst string, port uint16) string {
 const dropRule = "-j DROP"
 
 // fenceUp has bridge's chain in bin's filter table hold allow then a DROP,
-// and INPUT jump to it for what comes in on bridge. Every step leaves
+// INPUT jump to it for what comes in on bridge (its first rule), and
+// FORWARD drop what comes from bridge. Every step leaves
 // the chain as closed as it was, or more: the DROP goes in before the
 // rules it replaces are removed, and INPUT jumps to the chain only once
 // it ends in it. Rules an allow doesn't name are kept unless rebuild
@@ -274,13 +307,49 @@ func fenceUp(bin, bridge string, allow []string, rebuild bool) error {
 			return err
 		}
 	}
-	if _, err := iptables(bin, "-C", "INPUT", "-i", bridge, "-j", chain); err != nil {
-		// first: an ACCEPT ahead of it would let the bridge through
-		if _, err := iptables(bin, "-I", "INPUT", "1", "-i", bridge, "-j", chain); err != nil {
+	// first, both: an ACCEPT inserted ahead would let the bridge past,
+	// and nothing from the bridge is forwarded by this computer (an
+	// internal network routes nowhere, and a DNAT elsewhere would route
+	// it)
+	if err := fenceFirst(bin, "INPUT", bridge, chain); err != nil {
+		return err
+	}
+	return fenceFirst(bin, "FORWARD", bridge, "DROP")
+}
+
+// fenceFirst has the rule "-i bridge -j jump" the first of bin's table's
+// target, and alone there: an ACCEPT another program inserted ahead of it
+// lets the bridge past, so its place is part of the fence.
+func fenceFirst(bin, target, bridge, jump string) error {
+	out, err := iptables(bin, "-S", target)
+	if err != nil {
+		return err
+	}
+	want := "-i " + bridge + " -j " + jump
+	var rules []string
+	for _, line := range strings.Split(out, "\n") {
+		if r, ok := strings.CutPrefix(strings.TrimSpace(line), "-A "+target+" "); ok {
+			rules = append(rules, r)
+		}
+	}
+	n := 0
+	for _, r := range rules {
+		if r == want {
+			n++
+		}
+	}
+	if n == 1 && rules[0] == want {
+		return nil
+	}
+	// out, then in at the first: what displaced it let the bridge
+	// through already
+	for range n {
+		if _, err := iptables(bin, "-D", target, "-i", bridge, "-j", jump); err != nil {
 			return err
 		}
 	}
-	return nil
+	_, err = iptables(bin, "-I", target, "1", "-i", bridge, "-j", jump)
+	return err
 }
 
 // chainRules are chain's rules as iptables -S prints them, without the
@@ -303,9 +372,17 @@ func chainRules(bin, chain string) ([]string, error) {
 // whatever isn't there is not an error.
 func fenceDown(bin, bridge string) {
 	chain := fenceChain + bridge
-	for range 8 {
-		if _, err := iptables(bin, "-D", "INPUT", "-i", bridge, "-j", chain); err != nil {
-			break
+	rules := [][2]string{{"INPUT", chain}, {"FORWARD", "DROP"}}
+	for _, r := range rules {
+		for range 8 {
+			if _, err := iptables(bin, "-D", r[0], "-i", bridge, "-j", r[1]); err != nil {
+				break
+			}
+		}
+		// flushed only once nothing jumps to it: an empty chain, still
+		// jumped to, sits on nothing at all
+		if _, err := iptables(bin, "-C", r[0], "-i", bridge, "-j", r[1]); err == nil {
+			return
 		}
 	}
 	_, _ = iptables(bin, "-F", chain)
@@ -363,35 +440,50 @@ func fenceNet(ctx context.Context, ns NetNS, gw, bridge string, v6 bool) error {
 // network has no fence up, so nothing is listened on for a network that
 // reaches more. A var for tests.
 var OpenFence = func(ns NetNS, gw, addr string) error {
-	fences.Lock()
-	f := fences.by[fenceKey(ns, gw)]
-	fences.Unlock()
-	if f == nil {
-		return fmt.Errorf("%sno fence is up for the network at %s", noFirewall, gw)
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if slices.Contains(f.allow, addr) {
+	for range 2 {
+		fences.Lock()
+		f := fences.by[fenceKey(ns, gw)]
+		fences.Unlock()
+		if f == nil {
+			return fmt.Errorf("%sno fence is up for the network at %s", noFirewall, gw)
+		}
+		f.mu.Lock()
+		if fences.by[fenceKey(ns, gw)] != f {
+			// the network was made again meanwhile: that fence, its
+			// bridge and its listeners
+			f.mu.Unlock()
+			continue
+		}
+		defer f.mu.Unlock()
+		if slices.Contains(f.allow, addr) {
+			return nil
+		}
+		allow := append(slices.Clone(f.allow), addr)
+		if err := Firewall(context.Background(), ns, FenceOp{Do: "up", Bridge: f.bridge, Allow: allow, V6: f.v6, Rebuild: !f.built}); err != nil {
+			return err
+		}
+		f.allow, f.built = allow, true
 		return nil
 	}
-	allow := append(slices.Clone(f.allow), addr)
-	if err := Firewall(context.Background(), ns, FenceOp{Do: "up", Bridge: f.bridge, Allow: allow, V6: f.v6, Rebuild: !f.built}); err != nil {
-		return err
-	}
-	f.allow, f.built = allow, true
-	return nil
+	return fmt.Errorf("%sthe network at %s was made again while its fence opened: this run asks again", noFirewall, gw)
 }
 
-// openProxy is OpenFence for the proxy env names (HTTPS_PROXY), in the
-// fence of the network whose gateway is gw.
-func openProxy(ns NetNS, gw string, env []string) error {
+// OpenProxy is OpenFence for magpie's proxy env's names (HTTPS_PROXY), in
+// the fence of the network whose gateway is gw: the containers reach it
+// there. A var for tests.
+var OpenProxy = func(ns NetNS, gw string, env []string) error {
 	for _, e := range env {
 		if v, ok := strings.CutPrefix(e, "HTTPS_PROXY="); ok {
 			u, err := url.Parse(v)
 			if err != nil || u.Port() == "" {
 				return fmt.Errorf("%smagpie's proxy %q has no port", noFirewall, u.Redacted())
 			}
-			return OpenFence(ns, gw, net.JoinHostPort(u.Hostname(), u.Port()))
+			// the containers reach the gateway as host.docker.internal
+			host := u.Hostname()
+			if host == "host.docker.internal" {
+				host = gw
+			}
+			return OpenFence(ns, gw, net.JoinHostPort(host, u.Port()))
 		}
 	}
 	return errors.New(noFirewall + "magpie's proxy has no address")

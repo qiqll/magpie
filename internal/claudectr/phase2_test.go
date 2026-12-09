@@ -630,7 +630,11 @@ func TestCtrProxiedBridgesSOCKSOnTheGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 	// the network's fence lets the containers reach it
-	if u, _ := url.Parse(strings.TrimPrefix(got[slices.IndexFunc(got, func(e string) bool { return strings.HasPrefix(e, "ALL_PROXY=") })], "ALL_PROXY=")); u == nil || !opened(mustOps(ops), "127.0.0.1:"+u.Port()) {
+	if err := OpenProxy(NetNS{}, "127.0.0.1", got); err != nil {
+		t.Fatal(err)
+	}
+	pu, _ := url.Parse(strings.TrimPrefix(got[slices.IndexFunc(got, func(e string) bool { return strings.HasPrefix(e, "ALL_PROXY=") })], "ALL_PROXY="))
+	if pu == nil || !opened(mustOps(ops), "127.0.0.1:"+pu.Port()) {
 		t.Fatalf("the proxy isn't let through the fence: %v", got)
 	}
 	i := slices.IndexFunc(got, func(e string) bool { return strings.HasPrefix(e, "ALL_PROXY=") })

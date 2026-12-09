@@ -76,10 +76,18 @@ func TestCtrCallbackInRootlessNamespace(t *testing.T) {
 func TestCtrProxyInRootlessNamespace(t *testing.T) {
 	tg, _ := ctrBox(t)
 	ns := claudectr.NetNS{PID: 4242, ID: "net:[4026532999]"}
-	wasLinux, wasLocal, wasIn, wasGW, wasNS, wasCB := ctrLinux, ctrLocalAddr, ctrProxiedIn, tg.Gateway, tg.NetNS, tg.Callback
+	wasLinux, wasLocal, wasIn, wasOpen, wasGW, wasNS, wasCB := ctrLinux, ctrLocalAddr, ctrProxiedIn, claudectr.OpenProxy, tg.Gateway, tg.NetNS, tg.Callback
 	t.Cleanup(func() {
-		ctrLinux, ctrLocalAddr, ctrProxiedIn, tg.Gateway, tg.NetNS, tg.Callback = wasLinux, wasLocal, wasIn, wasGW, wasNS, wasCB
+		ctrLinux, ctrLocalAddr, ctrProxiedIn = wasLinux, wasLocal, wasIn
+		tg.Gateway, tg.NetNS, tg.Callback = wasGW, wasNS, wasCB
+		claudectr.OpenProxy = wasOpen
 	})
+	var fenceNS claudectr.NetNS
+	var fenceGW string
+	claudectr.OpenProxy = func(got claudectr.NetNS, gw string, env []string) error {
+		fenceNS, fenceGW = got, gw
+		return nil
+	}
 	ctrLinux, tg.Gateway, tg.NetNS = true, "172.31.255.1", ns
 	// a rootful docker's bridge of the same address here is no matter
 	ctrLocalAddr = func(string) bool { return true }
@@ -93,8 +101,8 @@ func TestCtrProxyInRootlessNamespace(t *testing.T) {
 	if _, err := binary.proxied(context.Background(), []string{"PATH=/bin"}); err != nil {
 		t.Fatal(err)
 	}
-	if at != "172.31.255.1" || in != ns {
-		t.Fatalf("proxy on %q in %+v, want the gateway in RootlessKit's namespace", at, in)
+	if at != "172.31.255.1" || in != ns || fenceNS != ns || fenceGW != "172.31.255.1" {
+		t.Fatalf("proxy on %q in %+v, let through %+v %q, want the gateway in RootlessKit's namespace", at, in, fenceNS, fenceGW)
 	}
 	at, tg.Callback = "", "http://127.0.0.1:4242"
 	env, err := binary.proxied(context.Background(), []string{"PATH=/bin"})
@@ -148,4 +156,75 @@ func TestCtrCallbackInNamespaceMadeOutsideTheLock(t *testing.T) {
 	}
 	close(release)
 	<-first
+}
+
+// The listener a run calls back on, and the proxy its container goes
+// out through, are let through the fence of the account's network, in
+// the namespace that fence is in and for the network's gateway: a run
+// whose fence can't be opened is refused.
+func TestCtrFenceOpensTheCallbacksOf(t *testing.T) {
+	tg, _ := ctrBox(t)
+	wasOpen, wasProxiedIn, wasLinux, wasLocal, wasGW := claudectr.OpenFence, ctrProxiedIn, ctrLinux, ctrLocalAddr, tg.Gateway
+	t.Cleanup(func() {
+		claudectr.OpenFence, ctrProxiedIn, ctrLinux, ctrLocalAddr, tg.Gateway = wasOpen, wasProxiedIn, wasLinux, wasLocal, wasGW
+	})
+	type open struct {
+		ns   claudectr.NetNS
+		gw   string
+		addr string
+	}
+	var opened []open
+	claudectr.OpenFence = func(ns claudectr.NetNS, gw, addr string) error {
+		opened = append(opened, open{ns, gw, addr})
+		return nil
+	}
+	tg.Gateway = "172.31.255.1"
+	tg.Callback = "http://host.docker.internal:4242"
+	if err := tg.OpenCallback(); err != nil {
+		t.Fatal(err)
+	}
+	if len(opened) != 1 || opened[0] != (open{claudectr.NetNS{}, "172.31.255.1", "172.31.255.1:4242"}) {
+		t.Fatalf("callback let through %+v", opened)
+	}
+	// a callback the file names is let through at its own address
+	tg.Callback = "http://172.17.0.1:4343"
+	if err := tg.OpenCallback(); err != nil {
+		t.Fatal(err)
+	}
+	if opened[1] != (open{claudectr.NetNS{}, "172.31.255.1", "172.17.0.1:4343"}) {
+		t.Fatalf("named callback let through %+v", opened[1])
+	}
+	// rootless docker's fence is in RootlessKit's namespace
+	ns := claudectr.NetNS{PID: 4242, ID: "net:[4026532999]"}
+	tg.Gateway, tg.Callback = "172.30.0.1", "http://host.docker.internal:4343"
+	tg.NetNS, ctrLinux = ns, true
+	ctrProxiedIn = func(choice string, env []string, linux bool, host string, got claudectr.NetNS) ([]string, error) {
+		if got != ns {
+			t.Fatalf("namespace %+v", got)
+		}
+		return env, nil
+	}
+	wasProxy := claudectr.OpenProxy
+	claudectr.OpenProxy = func(got claudectr.NetNS, gw string, env []string) error {
+		if got != ns || gw != "172.30.0.1" {
+			t.Fatalf("rootless proxy let through %+v %q", got, gw)
+		}
+		return nil
+	}
+	t.Cleanup(func() { claudectr.OpenProxy = wasProxy })
+	binary := claudeCLI{path: tg.Claude, ctr: tg}
+	if _, err := binary.proxied(context.Background(), []string{"PATH=/bin"}); err != nil {
+		t.Fatal(err)
+	}
+	// and a rootful network's proxy is let through in this namespace
+	tg.Gateway, tg.NetNS, ctrLocalAddr = "127.0.0.1", claudectr.NetNS{}, func(string) bool { return true }
+	claudectr.OpenProxy = func(got claudectr.NetNS, gw string, env []string) error {
+		if got.Rootless() || gw != "127.0.0.1" {
+			t.Fatalf("proxy let through %+v %s", got, gw)
+		}
+		return nil
+	}
+	if _, err := binary.proxied(context.Background(), []string{"PATH=/bin"}); err != nil {
+		t.Fatal(err)
+	}
 }

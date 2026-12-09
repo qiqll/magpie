@@ -247,24 +247,28 @@ not what it sends to it: every service here listening on every address
 (sshd, a proxy with allow-LAN, another magpie) answered at the gateway
 address (ECS, 2026-12-08: 22 and another magpie's 3430 were reached). So
 each account's network, and the sign-ins', is fenced (`fence.go`): a
-chain `CLAUDECTR-<bridge>` in the filter table, which INPUT's first rule
-(`-i <bridge>`) jumps to, holds one `RETURN` per listener magpie made for
-the network (`-d <address>/32 -p tcp --dport <port>`) and ends in a DROP;
-ip6tables gets the same chain, with no listener (nothing is served on
-IPv6). A RETURN goes on to INPUT's other rules, so the user's own
-firewall still has its say on what is let through.
+chain `CLAUDECTR-<bridge>` in the filter table, which INPUT's *first*
+rule (`-i <bridge>`) jumps to, holds one `RETURN` per listener magpie made
+for the network (`-d <address>/32 -p tcp --dport <port>`) and ends in a
+DROP; ip6tables gets the same chain, with no listener (nothing is served
+on IPv6; a callback the file names on an IPv6 address is added there).
+FORWARD's first rule drops what comes from the bridge, so a NAT rule
+elsewhere can't route it to a service this computer forwards to. A
+RETURN goes on to INPUT's other rules, so the user's own firewall still
+has its say on what is let through.
 
 - `hostAddr` has it up (`fenceNet`) before the container is made, and
-  every run's `Ensure` mends it: a DROP or jump another program removed is
-  put back, and a chain this magpie hasn't rebuilt since it started is
-  rebuilt (an earlier magpie's ports may be another program's now).
-  Rules it doesn't know are otherwise kept: another magpie on the same
-  network keeps its listeners.
+  every run's `Ensure` and every Reconcile look mend it: a DROP or jump
+  another program removed, and a jump another program pushed off the
+  first rule (a "docker with ufw" ACCEPT, an ESTABLISHED jump), are put
+  back, and a chain this magpie hasn't rebuilt since it started is
+  rebuilt. That rebuild is the one thing that drops another magpie's
+  listeners on the same network: its next run puts them back.
 - The callback listener (`Target.OpenCallback`, after `ctrCallbackIn`)
-  and magpie's proxy (`ProxiedIn`, `openProxy`) are let through as they
-  are made, for each run (`OpenFence`); a network with no fence up lets
-  nothing through, so a listener is never served to a network that
-  reaches more.
+  and magpie's proxy (`claudectr.OpenProxy`, the run's env's
+  `HTTPS_PROXY`) are let through as they are made, for each run
+  (`OpenFence`); a network with no fence up lets nothing through, so a
+  listener is never served to a network that reaches more.
 - The DROP goes in before the rules it replaces are taken out, and the
   jump only once the chain ends in it, so the fence is never open on the
   way (`TestFenceMendedAndRebuiltClosed`).
@@ -278,15 +282,20 @@ firewall still has its say on what is let through.
   this computer's is needed.
 - Rootful, magpie changes this computer's firewall: it runs as root, or
   with `CAP_NET_ADMIN` and `CAP_NET_RAW` (systemd's
-  `AmbientCapabilities=`). Without, with no iptables (iptables-nft or
-  -legacy, `/usr/sbin` and `/sbin` before PATH), with no ip6tables on a
-  network with IPv6, or with the bridge in no namespace here (a remote
-  daemon, magpie in a container of its own network), the run is refused,
-  never one whose network reaches more.
+  `AmbientCapabilities=`; iptables-legacy's `/run/xtables.lock` is root's
+  alone, so -legacy needs root). Without, with no iptables (iptables-nft
+  or -legacy, looked for in `/usr/sbin`, `/sbin`, `/usr/bin`, `/bin` only,
+  never PATH), with no ip6tables on a network with IPv6 (a bridge with no
+  IPv6 address needs none), or with the bridge in no namespace here (a
+  remote daemon, magpie in a container of its own network), the run is
+  refused, never one whose network reaches more. The helper refuses a name
+  that is no bridge (`/sys/class/net/<name>/bridge`), so magpie's own
+  binary isn't a way to drop a physical interface's traffic.
 - Reconcile's look ends with a sweep (`sweepFences`): every
   `CLAUDECTR-` chain whose bridge is gone (a network the same look
   removed, an account turned off by `disable` among them, or one removed
-  by hand) is taken out, jump and chain.
+  by hand) is taken out, jump and chain. A container whose network can't
+  be fenced is stopped, and logged, so one that reaches more runs nothing.
 
 ### Rootless docker
 
@@ -470,9 +479,11 @@ digest; bash, ca-certificates, git, locales, tzdata; the default user).
 - The fence is iptables' (nft through iptables-nft, or legacy); a
   firewall that rewrites the filter table on its own (firewalld reloading,
   `iptables-restore` of a saved set) takes it out until the next run's
-  `Ensure` puts it back, and a network removed by hand keeps its chain
-  until Reconcile's next look. A run already in the container while the
-  fence was out was open to this computer meanwhile.
+  `Ensure` or Reconcile's next look (10 minutes) puts it back, and a
+  network removed by hand keeps its chain until that look. Between the
+  two, a run already in the container is open to this computer, and
+  containers come back from a reboot (`--restart unless-stopped`) before
+  any fence is up, until magpie starts.
 - The fence covers what comes in on the network's bridge to this
   computer (INPUT); a rootful daemon's published ports of other
   containers are DNAT'd before it and stay as docker sets them (the
@@ -523,5 +534,7 @@ that the container reaches nothing out on its own, and on a Linux host
 that it reaches a listener let through its fence but not one on every
 address (`TestCtrRealFenceStopsTheHost`, `TestCtrRealFenceRulesHere` as
 root). `fence_test.go` holds the rules against a stand-in table that
-fails whenever INPUT jumps to a chain not ending in a DROP. `guard_test.go` puts a
+fails whenever INPUT jumps to a chain not ending in a DROP, and
+`TestFenceJumpPutFirstAgain` displaces the jump as another program would.
+`guard_test.go` puts a
 fake daemon behind the guard and sends it each refused request.

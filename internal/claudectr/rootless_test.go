@@ -281,6 +281,9 @@ func TestRootlessProxyListensInTheNamespace(t *testing.T) {
 	}
 	c.Close()
 	// let through the namespace's fence, not this computer's
+	if err := OpenProxy(ns, "127.0.0.1", got); err != nil {
+		t.Fatal(err)
+	}
 	if all, nses := ops(); !opened(all, "127.0.0.1:"+u.Port()) || nses[len(nses)-1] != ns {
 		t.Fatalf("the proxy isn't let through the namespace's fence: %+v %+v", all, nses)
 	}

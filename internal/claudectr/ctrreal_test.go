@@ -318,8 +318,11 @@ func TestCtrRealFenceStopsTheHost(t *testing.T) {
 		t.Errorf("sshd's port is reached at %s:22", tg.Gateway)
 	}
 	chain := fenceChain + tg.net.bridge
-	if out, err := exec.Command("iptables", "-w", "5", "-S", chain).CombinedOutput(); !tg.NetNS.Rootless() && (err != nil || !strings.Contains(string(out), "-j DROP")) {
-		t.Fatalf("no chain %s: %v %s", chain, err, out)
+	if out, err := exec.Command("iptables", "-w", "5", "-S").CombinedOutput(); !tg.NetNS.Rootless() && (err != nil ||
+		!strings.Contains(string(out), "-A INPUT -i "+tg.net.bridge+" -j "+chain+"\n") ||
+		!strings.Contains(string(out), "-A "+chain+" -j DROP\n") ||
+		!strings.Contains(string(out), "-A FORWARD -i "+tg.net.bridge+" -j DROP\n")) {
+		t.Fatalf("no fence of %s: %v\n%s", tg.net.bridge, err, out)
 	}
 	_ = exec.Command("docker", "rm", "-f", tg.Name).Run()
 	if out, err := exec.Command("docker", "network", "rm", tg.Network).CombinedOutput(); err != nil {
@@ -358,7 +361,7 @@ func TestCtrRealFenceRulesHere(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"-A INPUT -i " + br + " -j " + chain + "\n", "-A " + chain + " " + allowRule("172.21.0.1/32", 39851) + "\n", "-A " + chain + " -j DROP\n"} {
+	for _, want := range []string{"-A INPUT -i " + br + " -j " + chain + "\n", "-A FORWARD -i " + br + " -j DROP\n", "-A " + chain + " " + allowRule("172.21.0.1/32", 39851) + "\n", "-A " + chain + " -j DROP\n"} {
 		if strings.Count(string(out), want) != 1 {
 			t.Errorf("not once %q in\n%s", want, out)
 		}

@@ -10,8 +10,17 @@ import (
 // RootlessKit's namespace, at its network's gateway address there.
 func TestCtrSignInProxyInRootlessNamespace(t *testing.T) {
 	ns := claudectr.NetNS{PID: 4242, ID: "net:[4026532999]"}
-	wasLinux, wasIn := ctrSignInLinux, ctrSignInProxiedIn
-	t.Cleanup(func() { ctrSignInLinux, ctrSignInProxiedIn = wasLinux, wasIn })
+	wasLinux, wasIn, wasOpen := ctrSignInLinux, ctrSignInProxiedIn, claudectr.OpenProxy
+	t.Cleanup(func() {
+		ctrSignInLinux, ctrSignInProxiedIn = wasLinux, wasIn
+		claudectr.OpenProxy = wasOpen
+	})
+	var fenceNS claudectr.NetNS
+	var fenceGW string
+	claudectr.OpenProxy = func(got claudectr.NetNS, gw string, env []string) error {
+		fenceNS, fenceGW = got, gw
+		return nil
+	}
 	ctrSignInLinux = true
 	var at string
 	var in claudectr.NetNS
@@ -23,7 +32,7 @@ func TestCtrSignInProxyInRootlessNamespace(t *testing.T) {
 	if _, err := s.proxied("", []string{"PATH=/bin"}); err != nil {
 		t.Fatal(err)
 	}
-	if at != "172.31.255.1" || in != ns {
-		t.Fatalf("proxy on %q in %+v", at, in)
+	if at != "172.31.255.1" || in != ns || fenceNS != ns || fenceGW != "172.31.255.1" {
+		t.Fatalf("proxy on %q in %+v, let through %+v %q", at, in, fenceNS, fenceGW)
 	}
 }
