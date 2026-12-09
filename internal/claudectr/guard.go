@@ -286,13 +286,15 @@ func (g *guard) hijack(w http.ResponseWriter, r *http.Request, body []byte) {
 	out.URL = &url.URL{Path: r.URL.Path, RawQuery: r.URL.RawQuery}
 	out.Host = "docker"
 	out.RequestURI = ""
-	out.Body = io.NopCloser(bytes.NewReader(body))
+	// the body is sent on at its known length, never chunked (as it came,
+	// or as Go writes a POST whose Body isn't NoBody at length 0): the
+	// daemon takes the connection over without reading to a chunked end,
+	// so "0\r\n\r\n" would reach the run as its input
+	out.TransferEncoding = nil
 	out.ContentLength = int64(len(body))
-	if len(body) == 0 {
-		// no body at all: an empty one of unknown length goes chunked,
-		// and its end ("0\r\n\r\n") would reach the run as input once the
-		// daemon takes the connection over
-		out.Body = http.NoBody
+	out.Body = http.NoBody
+	if len(body) > 0 {
+		out.Body = io.NopCloser(bytes.NewReader(body))
 	}
 	if err := out.Write(up); err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)

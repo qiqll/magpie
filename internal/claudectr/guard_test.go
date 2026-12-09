@@ -321,7 +321,8 @@ func TestCtrGuardJoinsAnExecHalfClosed(t *testing.T) {
 	}
 }
 
-// An attach (docker run -i's, with no body) is sent on with no body: a
+// An attach (docker run -i's, with no body) is sent on with no body,
+// whether it came with a length of 0 (the docker CLI) or chunked: a
 // chunked one's end ("0\r\n\r\n") would reach the run as its input,
 // ahead of the sign-in's pasted code.
 func TestCtrGuardAttachSendsNoBody(t *testing.T) {
@@ -332,22 +333,30 @@ func TestCtrGuardAttachSendsNoBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := net.Dial("unix", g.Via)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	io.WriteString(c, "POST /v1.47/containers/"+strings.Repeat("a", 64)+"/attach?stdin=1&stdout=1&stream=1 HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
-	br := bufio.NewReader(c)
-	res, err := http.ReadResponse(br, nil)
-	if err != nil || res.StatusCode != http.StatusSwitchingProtocols {
-		t.Fatalf("%v %v", res, err)
-	}
-	io.WriteString(c, "the-code\n")
-	c.(*net.UnixConn).CloseWrite()
-	out, _ := io.ReadAll(br)
-	if string(out) != "got the-code\n te " {
-		t.Fatalf("%q", out)
+	for name, rest := range map[string]string{
+		"no length": "\r\n",
+		"length 0":  "Content-Length: 0\r\n\r\n",
+		"chunked":   "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, err := net.Dial("unix", g.Via)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			io.WriteString(c, "POST /v1.47/containers/"+strings.Repeat("a", 64)+"/attach?stdin=1&stdout=1&stream=1 HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n"+rest)
+			br := bufio.NewReader(c)
+			res, err := http.ReadResponse(br, nil)
+			if err != nil || res.StatusCode != http.StatusSwitchingProtocols {
+				t.Fatalf("%v %v", res, err)
+			}
+			io.WriteString(c, "the-code\n")
+			c.(*net.UnixConn).CloseWrite()
+			out, _ := io.ReadAll(br)
+			if string(out) != "got the-code\n te " {
+				t.Fatalf("%q", out)
+			}
+		})
 	}
 }
 

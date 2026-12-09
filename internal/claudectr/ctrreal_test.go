@@ -257,7 +257,8 @@ func TestCtrRealSignInThroughTheGuard(t *testing.T) {
 	cmd.Env = append(os.Environ(), l.EnvValue(), "CLAUDE_CONFIG_DIR="+signin)
 	cmd.Stdin = strings.NewReader("the-code\n")
 	// stdout and stderr apart: docker attach writes the two streams in no
-	// set order, so only stdout is the stand-in's echo
+	// set order. stdout is the stand-in's echo exactly, so nothing else
+	// (a chunked body's end) reached its input
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	start := time.Now()
