@@ -296,3 +296,50 @@ func TestGrowthCountDays(t *testing.T) {
 		t.Fatalf("settings.json: %s", b)
 	}
 }
+
+// The most conversations a policy holds one account to at once (T-335) is
+// 1 to 100, or none (nil), which every policy kept before it is: an
+// explicit 0 is refused, since a save can't mean "no cap" by a number a
+// typo makes. It is saved with the policy, read back as it was, and left
+// out of settings.json while it is none.
+func TestGrowthSessionsCap(t *testing.T) {
+	three := 3
+	if err := CheckGrowthShape(GrowthPolicy{ID: "r", Name: "R", Kind: GrowthRamp, Start: 50, Days: 14, Sessions: &three}); err != nil {
+		t.Fatalf("3 at once: %v", err)
+	}
+	most := GrowthSessionsMost
+	if err := CheckGrowthShape(GrowthPolicy{ID: "r", Name: "R", Kind: GrowthStaged, Sessions: &most}); err != nil {
+		t.Fatalf("%d at once: %v", GrowthSessionsMost, err)
+	}
+	if err := CheckGrowthShape(GrowthPolicy{ID: "r", Name: "R", Kind: GrowthRamp, Start: 50, Days: 14}); err != nil {
+		t.Fatalf("none: %v", err)
+	}
+	if g := (GrowthPolicy{}).SessionsCap(); g != 0 {
+		t.Fatalf("none reads as %d", g)
+	}
+	growthHome(t)
+	if err := EditGrowth(func([]GrowthPolicy, string) ([]GrowthPolicy, string, error) {
+		return []GrowthPolicy{{ID: "few", Name: "Few at once", Kind: GrowthRamp, Start: 50, Days: 14, Sessions: &three}}, "few", nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if g := Load().GrowthInEffect(); g.SessionsCap() != 3 {
+		t.Fatalf("saved 3 at once, read back %+v", g)
+	}
+	if b, err := os.ReadFile(Path()); err != nil || !strings.Contains(string(b), `"sessions": 3`) {
+		t.Fatalf("settings.json: %s %v", b, err)
+	}
+	// a policy whose cap is removed saves without it, and reads back none:
+	// not a 0 a later page would show as a cap
+	if err := EditGrowth(func([]GrowthPolicy, string) ([]GrowthPolicy, string, error) {
+		return []GrowthPolicy{{ID: "few", Name: "Few at once", Kind: GrowthRamp, Start: 50, Days: 14}}, "few", nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if g := Load().GrowthInEffect(); g.SessionsCap() != 0 || g.Sessions != nil {
+		t.Fatalf("removed, read back %+v", g)
+	}
+	if b, err := os.ReadFile(Path()); err != nil || strings.Contains(string(b), `"sessions"`) {
+		t.Fatalf("settings.json: %s %v", b, err)
+	}
+}

@@ -1175,6 +1175,88 @@ func standsInFor(c candidate, cs []candidate, order []Weighed) bool {
 // typing is still going.
 const heldFor = 30 * time.Minute
 
+// sessionsCapOf is the most conversations at once the growth policy
+// holds the account of c to (provider.SessionsCap, T-335), 0 for no cap
+// and for a key. Its callers ask provider.SessionsCapped first, so a
+// magpie that set no cap reads nothing here.
+func sessionsCapOf(c candidate) int {
+	a := c.p.Account
+	if a == nil {
+		return 0
+	}
+	return c.p.SessionsCap(a.User, time.Now())
+}
+
+// sessionsAside moves, for a conversation about to start or start over on
+// the key or account routing put first, that one behind the first
+// candidate whose account the growth policy doesn't already hold at its
+// sessions cap (T-335, settings.GrowthPolicy.Sessions): several
+// conversations begun at once then don't all land on one new account and
+// spend its windows in minutes. The others keep their order after it; the
+// one moved to the front is the turn's. Nothing moves when the first
+// isn't at a cap, nor when every candidate that could take the request
+// is: the request is served there, as it was before the cap, rather than
+// refused. A conversation already answered keeps its account (affine's
+// "kept"), and a tool loop within its turn never moves; the caller asks
+// this only for one that is starting over and is neither pinned nor
+// Strict.
+func sessionsAside(key string, cs []candidate, pl planned) (_ []candidate, _ planned, ahead int) {
+	if len(cs) < 2 || len(pl.order) < len(cs) || !provider.SessionsCapped() {
+		return cs, pl, 0
+	}
+	first := sessionsCapOf(cs[0])
+	if first == 0 {
+		return cs, pl, 0
+	}
+	held := heldOnAll(key, time.Now())
+	if held[cs[0].who()] < first {
+		return cs, pl, 0
+	}
+	for i := 1; i < len(cs); i++ {
+		if pl.order[i].Rest != nil || pl.order[i].Aside {
+			continue
+		}
+		if n := sessionsCapOf(cs[i]); n > 0 && held[cs[i].who()] >= n {
+			continue
+		}
+		cs = append(append([]candidate{cs[i]}, cs[:i]...), cs[i+1:]...)
+		pl.order = append(append([]Weighed{pl.order[i]}, pl.order[:i]...), pl.order[i+1:]...)
+		for j := range pl.order {
+			pl.order[j].Turn = j == 0
+		}
+		return cs, pl, i
+	}
+	return cs, pl, 0
+}
+
+// heldOnAll counts, by the key or account its stick names (stick.who),
+// the conversations the gateway holds on each now: those answered within
+// heldFor, and those whose first request is still out (sticks.opening),
+// each once. A conversation's own stick, under key, isn't counted: it is
+// the one moving (T-335).
+func heldOnAll(key string, now time.Time) map[string]int {
+	sticks.Lock()
+	defer sticks.Unlock()
+	return heldOnLocked(key, now)
+}
+
+// heldOnLocked is heldOnAll with sticks held.
+func heldOnLocked(key string, now time.Time) map[string]int {
+	out := map[string]int{}
+	for i, m := range []map[string]stick{sticks.m, sticks.opening} {
+		for k, st := range m {
+			if k == key || now.Sub(st.at) > heldFor {
+				continue
+			}
+			if _, sent := sticks.opening[k]; i == 0 && sent {
+				continue // routed afresh and sent: counted where it went, once
+			}
+			out[st.who]++
+		}
+	}
+	return out
+}
+
 // leastHeld puts first, for a conversation nobody has answered yet, the
 // one in turn that the fewest other conversations in scope are held on
 // (#946): in turn counts requests, not conversations, so a second session
@@ -1262,6 +1344,20 @@ func leastHeldAt(scope, key string, cs []candidate, pl planned, spentLast, ready
 		}
 		return member(who, model, effort)
 	}
+	// the sessions cap each key or account is held to, read before sticks
+	// is locked (T-335): providers.json is read for it, and a read waits
+	// for files where nothing under this lock may
+	var caps map[string]int
+	if provider.SessionsCapped() {
+		for _, c := range cs {
+			if n := sessionsCapOf(c); n > 0 {
+				if caps == nil {
+					caps = map[string]int{}
+				}
+				caps[c.who()] = n
+			}
+		}
+	}
 	held := map[string]int{}
 	sticks.Lock()
 	defer sticks.Unlock()
@@ -1274,6 +1370,10 @@ func leastHeldAt(scope, key string, cs []candidate, pl planned, spentLast, ready
 				held[seatOf(st.who, st.model, st.effort)]++
 			}
 		}
+	}
+	var onAll map[string]int
+	if caps != nil {
+		onAll = heldOnLocked(key, now)
 	}
 	defer func() {
 		// counted from now until it is answered or ends
@@ -1303,6 +1403,15 @@ func leastHeldAt(scope, key string, cs []candidate, pl planned, spentLast, ready
 			// credits first, the user's first too: ownedBy's order is the
 			// user's, not Quota first's, which puts it behind (T-052)
 			continue
+		}
+		if onAll != nil {
+			if n := caps[c.who()]; n > 0 && onAll[c.who()] >= n {
+				// at the sessions cap its growth policy holds: a
+				// conversation starting here goes to one that isn't
+				// (T-335). With every open one at its cap, none is
+				// picked here and the order stands, never refused
+				continue
+			}
 		}
 		open = append(open, i)
 		if own < 0 && seat(c) == was {

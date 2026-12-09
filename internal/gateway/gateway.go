@@ -4263,6 +4263,21 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// T-041); a pin is to its one alone, as above
 		gt.spread(scope, stuck, leadOn)
 	}
+	if aff.afresh() && pin == "" && mode != provider.AffinityStrict {
+		// a conversation starting, or starting over, doesn't go to an
+		// account the growth policy already holds at its sessions cap
+		// while another can take it (T-335): its account would have every
+		// new conversation at once. One answered keeps its account (affine
+		// keeps it: not afresh), a turn under way is "turn" (not afresh:
+		// its vendor sealed the reasoning of the turn where it is), a pin
+		// and Stays: Strict are the user's own, and with every account at
+		// its cap the order stands, served as before
+		var ahead int
+		if cands, pl, ahead = sessionsAside(stuck, cands, pl); ahead > 0 && aff.Spread == 0 {
+			// the trace says how many were passed over, as leastHeld's does
+			aff.Spread = ahead
+		}
+	}
 	if gt != nil && aff.Why == "strict" {
 		// its account resting, refused there with the user's limit, not
 		// as none of the user's able to answer (groupTurn.restsOut)

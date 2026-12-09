@@ -186,6 +186,45 @@ func letGo(s Provider, k string) bool {
 	return skipped || graduated
 }
 
+// SessionsCapped says whether a growth policy holds an account to a
+// number of conversations at once (settings.GrowthPolicy.Sessions,
+// T-335): false while none does, as none of magpie's own and none saved
+// before T-335 does, so the gateway's count of them costs nothing then.
+func SessionsCapped() bool {
+	for _, p := range settings.Shared().GrowthPolicies {
+		if p.SessionsCap() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// SessionsCap is the most conversations at once the growth policy the
+// account user of p is held by (growthPolicyFor) holds it to at now
+// (settings.GrowthPolicy.Sessions, T-335), 0 for no cap: a policy with
+// none, and an account the policy holds no window of, as withGrowth
+// finds it (from before, let go, a cap of its own, past its ramp-up, a
+// subscription turned off). The cap is the ramp-up's: an account done
+// ramping takes conversations as any other. providers.json is read once.
+func (p Provider) SessionsCap(user string, now time.Time) int {
+	f := storedFile()
+	s, ok := picksIn(f, p.ID)
+	k := accountKey(user)
+	if !ok || s.Off || s.AccountCaps[k] > 0 || letGo(s, k) {
+		return 0
+	}
+	pol := settings.Shared().GrowthFor(s.AccountGrowthPolicy[k], s.GrowthPolicy)
+	n := pol.SessionsCap()
+	if n <= 0 {
+		return 0
+	}
+	from, _ := countIn(f, s, k, now, func() settings.GrowthPolicy { return pol })
+	if len(policyCaps(pol, from, now)) == 0 {
+		return 0
+	}
+	return n
+}
+
 // growthPolicyOf is the policy the accounts of the subscription id are
 // held by (T-131): the one it picked (Provider.GrowthPolicy), the default
 // when it picked none or one no policy has (settings.GrowthOf). The

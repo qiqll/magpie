@@ -46,6 +46,8 @@ func TestGrowthRefusalsHaveCodes(t *testing.T) {
 		{[]GrowthPolicy{ramp("r", "R", 0, 14)}, "", "ramp_start", map[string]string{"got": "0"}, "a growth ramp starts at 1% to 99%, not 0%"},
 		{[]GrowthPolicy{ramp("r", "R", 60, 366)}, "", "ramp_days", map[string]string{"got": "366"}, "a growth ramp reaches 100% in 1 to 365 days, not 366"},
 		{[]GrowthPolicy{{ID: "r", Name: "R", Kind: GrowthOff}}, "", "kind", map[string]string{"got": "off"}, `a growth policy ramps ("ramp") or has stages ("stages"), not "off"`},
+		{[]GrowthPolicy{{ID: "r", Name: "R", Kind: GrowthRamp, Start: 60, Days: 14, Sessions: new(0)}}, "", "sessions", map[string]string{"got": "0"}, "a growth policy holds an account to 1 to 100 conversations at once, not 0 (leave it out for no cap)"},
+		{[]GrowthPolicy{{ID: "r", Name: "R", Kind: GrowthRamp, Start: 60, Days: 14, Sessions: new(101)}}, "", "sessions", map[string]string{"got": "101"}, "a growth policy holds an account to 1 to 100 conversations at once, not 101 (leave it out for no cap)"},
 	} {
 		err := CheckGrowthPolicies(c.own, c.def)
 		var ge *GrowthError

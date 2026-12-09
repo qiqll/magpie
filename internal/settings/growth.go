@@ -35,6 +35,11 @@ var GrowthWindows = []string{GrowthFiveHours, GrowthWeek}
 // GrowthDaysMost is the latest day a stage can start on.
 const GrowthDaysMost = 365
 
+// GrowthSessionsMost is the most conversations a policy can hold one
+// account to at once (GrowthPolicy.Sessions). A cap this high is no cap:
+// no account is on that many conversations at once.
+const GrowthSessionsMost = 100
+
 // GrowthStage holds Window of an account at Cap percent (1–99) from day
 // From after the account was added, until the next stage that holds the
 // same window starts.
@@ -81,6 +86,7 @@ var GrowthCodes = []string{
 	"stage_day", "stage_window", "stage_cap", "stage_twice",
 	"builtin", "id", "id_twice", "name_needed", "name_long", "name_twice",
 	"default_gone", "count_days", "ramp_start", "ramp_days", "kind",
+	"sessions",
 	GrowthUnreadable,
 }
 
@@ -160,8 +166,13 @@ const GrowthUsedDays = "used"
 // GrowthPolicy is a growth policy: a ramp from Start% on day 0 to 100% on
 // day Days, or stages, or none. CountDays is how its days are counted: ""
 // (calendar days, every policy of the user's saved before T-134) or
-// GrowthUsedDays (every built-in ramp's). Builtin is set on magpie's own,
-// which are never saved and can't be changed or removed.
+// GrowthUsedDays (every built-in ramp's). Sessions is the most
+// conversations of each account the policy holds at once (T-335): a new
+// one goes to another account of the user's while it is reached, and is
+// taken by it again, as no cap had it, when every account is there. nil
+// is no cap, as every policy kept before T-335 and magpie's own have.
+// Builtin is set on magpie's own, which are never saved and can't be
+// changed or removed.
 type GrowthPolicy struct {
 	ID        string        `json:"id"`
 	Name      string        `json:"name"`
@@ -170,7 +181,17 @@ type GrowthPolicy struct {
 	Days      int           `json:"days,omitempty"`
 	Stages    []GrowthStage `json:"stages,omitempty"`
 	CountDays string        `json:"countDays,omitempty"`
+	Sessions  *int          `json:"sessions,omitempty"`
 	Builtin   bool          `json:"builtin,omitempty"`
+}
+
+// SessionsCap is the most conversations of each account p holds at once
+// (Sessions), 0 for no cap.
+func (p GrowthPolicy) SessionsCap() int {
+	if p.Sessions == nil {
+		return 0
+	}
+	return *p.Sessions
 }
 
 // BuiltinGrowth are magpie's own policies, read only: Standard (50% to
@@ -301,9 +322,19 @@ func (s Settings) GrowthPoliciesAll() []GrowthPolicy {
 	out := BuiltinGrowth()
 	for _, p := range m.GrowthPolicies {
 		p.Stages = slices.Clone(p.Stages)
+		p.Sessions = cloneInt(p.Sessions)
 		out = append(out, p)
 	}
 	return out
+}
+
+// cloneInt is a copy of n, nil for nil.
+func cloneInt(n *int) *int {
+	if n == nil {
+		return nil
+	}
+	v := *n
+	return &v
 }
 
 // migratedName is the name the stages from before policies were kept are
@@ -469,11 +500,15 @@ func CheckGrowthPolicies(own []GrowthPolicy, def string) error {
 // CheckGrowthShape says what is wrong with how p holds an account, nil
 // when nothing is: a ramp starts at 1–99% and reaches 100% in
 // 1–GrowthDaysMost days, and stages pass CheckGrowth; its days are counted
-// on the calendar ("") or by use (GrowthUsedDays). A user's policy is one
+// on the calendar ("") or by use (GrowthUsedDays); its Sessions (T-335)
+// are none (no cap) or 1–GrowthSessionsMost. A user's policy is one
 // or the other; Off is magpie's alone.
 func CheckGrowthShape(p GrowthPolicy) error {
 	if p.CountDays != "" && p.CountDays != GrowthUsedDays {
 		return growthRefused("count_days", vals{"got": p.CountDays}, "a growth policy counts calendar days (\"\") or the days used (%q), not %q", GrowthUsedDays, p.CountDays)
+	}
+	if n := p.Sessions; n != nil && (*n < 1 || *n > GrowthSessionsMost) {
+		return growthRefused("sessions", vals{"got": strconv.Itoa(*n)}, "a growth policy holds an account to 1 to %d conversations at once, not %d (leave it out for no cap)", GrowthSessionsMost, *n)
 	}
 	switch p.Kind {
 	case GrowthRamp:
@@ -498,6 +533,7 @@ func NormalGrowthPolicies(own []GrowthPolicy) []GrowthPolicy {
 	var out []GrowthPolicy
 	for _, p := range own {
 		p.Name, p.Builtin = strings.TrimSpace(p.Name), false
+		p.Sessions = cloneInt(p.Sessions)
 		switch p.Kind {
 		case GrowthRamp:
 			p.Stages = nil

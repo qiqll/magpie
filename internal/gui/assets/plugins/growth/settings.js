@@ -34,6 +34,7 @@ const growthName = (p) => (p.builtin ? t(GROWTH_BUILTIN[p.id] || p.name) : p.nam
 // a policy of the user's as the inputs hold it: numbers as typed
 const growthEditable = (p) => ({
   id: p.id, name: p.name, kind: p.kind, start: String(p.start ?? ""), days: String(p.days ?? ""), countDays: p.countDays || "",
+  sessions: p.sessions == null ? "" : String(p.sessions),
   stages: (p.stages || []).map((g) => ({ from: String(g.from), window: g.window, cap: String(g.cap) })),
 });
 
@@ -54,11 +55,18 @@ function growthOut(p) {
   const name = p.name.trim();
   if (!name) return [null, t("A policy needs a name")];
   if ([...name].length > 64) return [null, t("A policy's name is up to 64 characters")];
+  // the conversations one account is held to at once (T-335): empty for
+  // none, 1 to 100 (provider GrowthSessionsMost)
+  const ses = String(p.sessions ?? "").trim();
+  if (ses !== "" && (!/^\d+$/.test(ses) || +ses < 1 || +ses > 100)) {
+    return [null, t("Conversations at once are 1 to 100, or none")];
+  }
+  const cap = ses === "" ? {} : { sessions: +ses };
   if (p.kind === "ramp") {
     if (!/^\d+$/.test(p.start) || +p.start < 1 || +p.start > 99 || !/^\d+$/.test(p.days) || +p.days < 1 || +p.days > 365) {
       return [null, t("A ramp starts at 1% to 99% and reaches 100% in 1 to 365 days")];
     }
-    return [{ id: p.id, name, kind: "ramp", start: +p.start, days: +p.days, ...growthCounted(p) }];
+    return [{ id: p.id, name, kind: "ramp", start: +p.start, days: +p.days, ...growthCounted(p), ...cap }];
   }
   const stages = [], seen = new Set();
   for (const g of p.stages) {
@@ -69,7 +77,7 @@ function growthOut(p) {
     seen.add(+g.from + g.window);
     stages.push({ from: +g.from, window: g.window, cap: +g.cap });
   }
-  return [{ id: p.id, name, kind: "stages", stages, ...growthCounted(p) }];
+  return [{ id: p.id, name, kind: "stages", stages, ...growthCounted(p), ...cap }];
 }
 
 // growthWhy is why the server refused a policy, in the page's language:
@@ -94,6 +102,7 @@ function growthWhy(e) {
     ramp_start: () => t("A ramp starts at 1% to 99% and reaches 100% in 1 to 365 days"),
     ramp_days: () => t("A ramp starts at 1% to 99% and reaches 100% in 1 to 365 days"),
     kind: () => t("A policy ramps or has stages, not {got}", v),
+    sessions: () => t("Conversations at once are 1 to 100, or none"),
     unreadable: () => t("magpie can't read {path}, so what it holds is unknown: {why}", { path: v.path, why: v.cause }),
     picked: () => t("{subs} picked the policy {policy}: pick another in its editor, or on its account's row, before deleting this one", v),
     picks_unreadable: () => t("magpie can't read which subscriptions picked a policy, so none is deleted: {why}", { why: v.cause }),
@@ -105,7 +114,8 @@ function growthSummary(p) {
   const said = p.kind === "ramp" ? t("{start}% to 100% in {days} days", { start: p.start, days: p.days })
     : p.kind === "stages" ? (p.stages.length === 1 ? t("1 stage") : t("{n} stages", { n: p.stages.length }))
     : t("Holds nothing");
-  return p.kind !== "off" && p.countDays === "used" ? t("{said} · days used", { said }) : said;
+  const both = p.kind !== "off" && p.countDays === "used" ? t("{said} · days used", { said }) : said;
+  return p.kind !== "off" && p.sessions ? t("{said} · {n} at once", { said: both, n: p.sessions }) : both;
 }
 
 // a name no policy has: name, or name 2, name 3…
@@ -517,6 +527,7 @@ function growthEditor(p, d, all, edit, redraw) {
   kind.setAttribute("aria-label", t("How it grows"));
   ed.append(kind);
   ed.append(...growthCountLine(p, edit, redraw));
+  ed.append(...growthSessionsLine(p, edit));
 
   if (p.kind === "ramp") {
     const line = el("div", "gp-line gp-ramp");
@@ -599,6 +610,19 @@ function growthCountLine(p, edit, redraw) {
   return [line, growthCountNote(p)];
 }
 
+// growthSessionsLine is the most conversations the policy p holds one
+// account to at once (T-335): empty for none, as before it
+function growthSessionsLine(p, edit) {
+  const line = el("div", "gp-line growth-sessions");
+  const n = input(p.sessions ?? "", "3");
+  n.className = "words growth-sessions-n";
+  n.inputMode = "numeric";
+  n.setAttribute("aria-label", t("Conversations at once, or empty for none"));
+  n.oninput = () => { p.sessions = n.value.trim(); edit(); };
+  line.append(el("span", "gp-lab", t("Conversations at once")), n);
+  return [line, el("div", "gp-note growth-sessions-note", t("At most this many conversations are held on one account at once: a new one starts on another of your accounts the policy reaches while this one is there, and comes back to it once every account is. One already under way keeps its account, and a tool call within a turn never moves. Empty leaves each account uncapped, as before; it holds only while the policy still holds the account's windows, so an account done ramping takes conversations as any other."))];
+}
+
 // growthCountNote says what p's way of counting days means; a built-in
 // ramp's too, which counts the days used (需求方 2026-11-11)
 const growthCountNote = (p) => el("div", "gp-note growth-count-note", p.countDays === "used"
@@ -610,7 +634,7 @@ const growthCountNote = (p) => el("div", "gp-note growth-count-note", p.countDay
 // faded
 function growthAsk(p) {
   const [out] = growthOut(p);
-  const key = out ? JSON.stringify({ id: out.id, kind: out.kind, start: out.start, days: out.days, stages: out.stages, countDays: out.countDays }) : "";
+  const key = out ? JSON.stringify({ id: out.id, kind: out.kind, start: out.start, days: out.days, stages: out.stages, countDays: out.countDays, sessions: out.sessions }) : "";
   growthChart.want = key;
   growthChart.err = "";
   growthChart.policy = p;
