@@ -148,7 +148,7 @@ func (tb *table) check(bin string) {
 // listeners it lets through, at their own address and port, in iptables
 // and ip6tables, INPUT's first rule jumping to it; it is never open on the
 // way, and asking again changes nothing.
-func TestFenceDropsAllButItsListeners(t *testing.T) {
+func TestCtrFenceDropsAllButItsListeners(t *testing.T) {
 	tb := newTable(t)
 	// what an earlier sshd rule of the user's would do: accept
 	tb.chains["iptables"]["INPUT"] = []string{"-p tcp -m tcp --dport 22 -j ACCEPT"}
@@ -190,7 +190,7 @@ func TestFenceDropsAllButItsListeners(t *testing.T) {
 // put back closed; a rebuild drops an earlier magpie's listeners (their
 // ports may be another program's by now), and a mend keeps another
 // magpie's on the network.
-func TestFenceMendedAndRebuiltClosed(t *testing.T) {
+func TestCtrFenceMendedAndRebuiltClosed(t *testing.T) {
 	tb := newTable(t)
 	chain := fenceChain + "br-0123456789ab"
 	stale := allowRule("172.21.0.1/32", 5000)
@@ -225,7 +225,7 @@ func TestFenceMendedAndRebuiltClosed(t *testing.T) {
 // With no iptables, iptables refused, ip6tables missing on a network with
 // IPv6, or the bridge in no namespace here (a remote docker), the fence
 // is an error: never a network left open.
-func TestFenceRefusedIsAnError(t *testing.T) {
+func TestCtrFenceRefusedIsAnError(t *testing.T) {
 	tb := newTable(t)
 	op := FenceOp{Do: "up", Bridge: "br-0123456789ab", Allow: []string{"172.21.0.1:6000"}}
 	ifaceHere = func(string) bool { return false }
@@ -265,7 +265,7 @@ func TestFenceRefusedIsAnError(t *testing.T) {
 
 // A sweep removes the fences whose bridge is gone, jump and chain, and
 // leaves those of networks still there (another magpie's among them).
-func TestFenceSweepRemovesTheGone(t *testing.T) {
+func TestCtrFenceSweepRemovesTheGone(t *testing.T) {
 	tb := newTable(t)
 	for _, br := range []string{"br-aaaaaaaaaaaa", "br-bbbbbbbbbbbb"} {
 		if err := fenceHere(FenceOp{Do: "up", Bridge: br, Allow: []string{"172.21.0.1:6000"}}); err != nil {
@@ -294,7 +294,7 @@ func TestFenceSweepRemovesTheGone(t *testing.T) {
 // container is made; a fence that can't go up is the run's error, and no
 // container is made. The callback listener is let through by
 // OpenCallback, at the gateway; a network with no fence up opens nothing.
-func TestEnsureFencesTheNetworkFirst(t *testing.T) {
+func TestCtrEnsureFencesTheNetworkFirst(t *testing.T) {
 	dir := fakeDocker(t)
 	t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(t.TempDir(), "docker.sock"))
 	was := HostOK
@@ -345,7 +345,7 @@ func TestEnsureFencesTheNetworkFirst(t *testing.T) {
 }
 
 // A sign-in's network is fenced as Prepare has it made.
-func TestSignInNetworkFenced(t *testing.T) {
+func TestCtrSignInNetworkFenced(t *testing.T) {
 	ctrDocker(t)
 	ops := fenced(t, nil)
 	l := loginSpec(t, Config{Enabled: true, SignIn: "container"})
@@ -357,7 +357,7 @@ func TestSignInNetworkFenced(t *testing.T) {
 
 // In rootless docker the fence is made in RootlessKit's namespaces (user,
 // mount, network) by magpie's helper, which checks it is in the one named.
-func TestRootlessFenceMadeInTheNamespace(t *testing.T) {
+func TestCtrRootlessFenceMadeInTheNamespace(t *testing.T) {
 	dir := nsenterHere(t)
 	ns := NetNS{PID: 4242, ID: "net:[1]"}
 	err := realFirewall(context.Background(), ns, FenceOp{Do: "sweep"})
@@ -380,7 +380,7 @@ func TestRootlessFenceMadeInTheNamespace(t *testing.T) {
 
 // Reconcile sweeps the fences of networks gone, in the daemon's
 // namespace.
-func TestReconcileSweepsFences(t *testing.T) {
+func TestCtrReconcileSweepsFences(t *testing.T) {
 	ctrDocker(t)
 	saveConfig(t, Config{Enabled: true})
 	ops := fenced(t, nil)
@@ -396,7 +396,7 @@ func TestReconcileSweepsFences(t *testing.T) {
 // A proxy listening on the address claude-containers.json's callback
 // names, not the gateway, is let through the fence of the network at the
 // gateway; with no fence up there, the run is refused.
-func TestProxyOnTheCallbackAddressLetThrough(t *testing.T) {
+func TestCtrProxyOnTheCallbackAddressLetThrough(t *testing.T) {
 	ops := fenceAt(t, NetNS{}, "172.30.0.1")
 	got, err := ProxiedIn("", []string{"PATH=/bin"}, true, "127.0.0.1", NetNS{})
 	if err != nil {
@@ -422,7 +422,7 @@ func TestProxyOnTheCallbackAddressLetThrough(t *testing.T) {
 // A network's bridge is the one it names, else br- and its id's first 12,
 // as docker's template prints them; one not known is an error, never a
 // network left unfenced.
-func TestNetworkBridgeName(t *testing.T) {
+func TestCtrNetworkBridgeName(t *testing.T) {
 	dir := t.TempDir()
 	testenv.Program(t, filepath.Join(dir, "docker"), "#!/bin/sh\n[ \"$1\" = network ] && cat \""+dir+"/net\"\n")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -453,7 +453,7 @@ func TestNetworkBridgeName(t *testing.T) {
 
 // The helper is handed an interface's name: one that is no bridge (eth0)
 // is refused, never fenced.
-func TestFenceOnlyABridge(t *testing.T) {
+func TestCtrFenceOnlyABridge(t *testing.T) {
 	tb := newTable(t)
 	if err := fenceHere(FenceOp{Do: "up", Bridge: "eth0", Rebuild: true}); err == nil || !strings.Contains(err.Error(), "no bridge") {
 		t.Fatalf("eth0: %v", err)
@@ -465,7 +465,7 @@ func TestFenceOnlyABridge(t *testing.T) {
 
 // A container whose network can't be fenced is stopped, and the look says
 // why: no run may go into one that reaches more.
-func TestReconcileStopsWhatItCannotFence(t *testing.T) {
+func TestCtrReconcileStopsWhatItCannotFence(t *testing.T) {
 	dir := ctrDocker(t)
 	ctrToolsHere(t, "1.2.3")
 	forgetUse(t)
@@ -493,7 +493,7 @@ func TestReconcileStopsWhatItCannotFence(t *testing.T) {
 // A rule another program inserted ahead of the fence (ufw-docker's ACCEPT,
 // an ESTABLISHED jump) is displaced: the jump is INPUT's first rule again,
 // and one kept twice is kept once.
-func TestFenceJumpPutFirstAgain(t *testing.T) {
+func TestCtrFenceJumpPutFirstAgain(t *testing.T) {
 	tb := newTable(t)
 	chain := fenceChain + "br-0123456789ab"
 	op := FenceOp{Do: "up", Bridge: "br-0123456789ab", Allow: []string{"172.21.0.1:6000"}, Rebuild: true}
@@ -519,7 +519,7 @@ func TestFenceJumpPutFirstAgain(t *testing.T) {
 
 // An empty chain still jumped to (a flush whose delete failed) is not an
 // open bridge: it is put back ending in a DROP.
-func TestFenceEmptiedIsClosedAgain(t *testing.T) {
+func TestCtrFenceEmptiedIsClosedAgain(t *testing.T) {
 	tb := newTable(t)
 	chain := fenceChain + "br-0123456789ab"
 	op := FenceOp{Do: "up", Bridge: "br-0123456789ab", Allow: []string{"172.21.0.1:6000"}, Rebuild: true}
@@ -539,7 +539,7 @@ func TestFenceEmptiedIsClosedAgain(t *testing.T) {
 // An ip6tables this kernel can't run is no error for a network whose
 // bridge has no IPv6 address (no container sends through it); with IPv6
 // on the network or the bridge, it is.
-func TestFenceNoIPv6IsFine(t *testing.T) {
+func TestCtrFenceNoIPv6IsFine(t *testing.T) {
 	tb := newTable(t)
 	ifaceV6 = func(string) bool { return false }
 	tb.fail = "ip6tables -N"

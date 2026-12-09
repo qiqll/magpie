@@ -5,7 +5,8 @@ package claudectr
 // or any other of this computer's, is delivered here, so every service
 // listening on every address (sshd, a proxy with allow-LAN, another
 // magpie) answered a container. The fence closes that: a chain of the
-// filter table's INPUT for the network's bridge, in the namespace its
+// filter table's INPUT for the network's bridge (and FORWARD, so a NAT
+// rule elsewhere can't route it), in the namespace its
 // daemon's networks are in (this computer's, or RootlessKit's), lets
 // through the callback listener and magpie's proxy alone, at their own
 // address and port, and drops everything else that comes in on the
