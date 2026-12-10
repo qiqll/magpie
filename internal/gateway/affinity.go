@@ -1194,17 +1194,19 @@ func sessionsCapOf(c candidate) int {
 // account, is left as it is: the cap is the subscription account's. The
 // conversations counted are the ones heldOnLocked counts for the growth
 // policy's Sessions cap, any model, within heldFor, the conversation's own
-// and a subagent's not among them. The planned order follows cs; the caller
-// answers 429 when none is left.
+// and a subagent's not among them, and the one this request picks is
+// counted at once (sticks.opening) in the same hold of the lock that
+// counted, so conversations starting together don't all read the same
+// empty count. The planned order follows cs; the caller answers 429 when
+// none is left.
 func hardCapLeft(key string, cs []candidate, pl planned, n int) ([]candidate, planned) {
-	if n <= 0 || len(cs) == 0 {
+	if n <= 0 || len(cs) == 0 || len(pl.order) < len(cs) {
 		return cs, pl
 	}
+	out, order := make([]candidate, 0, len(cs)), make([]Weighed, 0, len(pl.order))
 	now := time.Now()
 	sticks.Lock()
 	held := heldOnLocked(key, now)
-	sticks.Unlock()
-	out, order := make([]candidate, 0, len(cs)), make([]Weighed, 0, len(pl.order))
 	for i, c := range cs {
 		if c.p.Account != nil && held[c.who()] >= n {
 			continue
@@ -1212,6 +1214,13 @@ func hardCapLeft(key string, cs []candidate, pl planned, n int) ([]candidate, pl
 		out = append(out, c)
 		order = append(order, pl.order[i])
 	}
+	if len(out) > 0 {
+		// counted from now until it is answered or ends, as sessionsAside
+		// counts one: a conversation begun beside it sees it there
+		c := out[0]
+		sticks.opening[key] = stick{rest: c.rest, who: c.who(), model: c.model, effort: c.effort, at: now}
+	}
+	sticks.Unlock()
 	pl.order = order
 	return out, pl
 }
@@ -1574,6 +1583,27 @@ func busyBehind(order []Weighed, i int) bool {
 // taking a turn never brings it forward past them.
 func lastBehind(order []Weighed, i int) bool {
 	return i > 0 && i < len(order) && order[i].CreditsLast && !order[0].CreditsLast
+}
+
+// subagentWithLead says key is a subagent's conversation whose lead the
+// gateway still holds, the one withLead puts it first on (T-335, T-346):
+// its requests are part of the lead's conversation, counted as that one,
+// never as conversations of their own. A request that names an agent id
+// but has no lead the gateway knows (a made-up one, or a lead let go) is
+// no subagent here, so it is counted like any conversation and can't step
+// past the hard cap (settings.SessionsHard).
+func subagentWithLead(key string) bool {
+	lead, _, ok := strings.Cut(key, "|agent:")
+	if !ok {
+		return false
+	}
+	sticks.Lock()
+	st, had := stickOf(lead)
+	if !had {
+		st, had = sticks.opening[lead]
+	}
+	sticks.Unlock()
+	return had && time.Since(st.at) <= heldFor
 }
 
 // withLead puts first, for a subagent's conversation nobody has answered

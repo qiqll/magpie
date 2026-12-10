@@ -4278,18 +4278,20 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		cands, pl, ahead = sessionsAside(stuck, cands, pl)
 		sessionsMoved = ahead > 0
 	}
-	if n := provider.HardSessionsCap(); n > 0 && aff.afresh() && mode != provider.AffinityStrict && mode != provider.AffinityTurn && !strings.Contains(stuck, "|agent:") {
+	if n := provider.HardSessionsCap(); n > 0 && !aff.Kept && !aff.Within && !subagentWithLead(stuck) {
 		// a conversation starting, or starting over, never starts on an
 		// account already running its hard cap of conversations at once
 		// (settings.SessionsHard, T-346), whether or not its growth policy
 		// holds it any more: an account done ramping up, one whose ramp was
-		// skipped and one with a cap of its own are held alike. One answered
-		// keeps its account (affine keeps it), a turn under way is "turn"
-		// and a subagent goes with its lead, each as above. With every
-		// account that serves the model at its cap, the request is refused
-		// with 429, never queued and never served there. A pin keeps the
-		// account it names, which pinTo finds below: it is refused alike
-		// when that account is at its cap, never sent to another.
+		// skipped, one with a cap of its own, Stays: Strict or Turn, and one
+		// routed afresh are held alike. One answered keeps its account
+		// (affine keeps it), a turn under way is "turn", and a subagent
+		// whose lead the gateway holds goes with it (withLead), each as
+		// above. With every account that serves the model at its cap, the
+		// request is refused with 429, never queued and never served there.
+		// The start is counted in the same hold of sticks that counted
+		// (hardCapLeft, sticks.opening), so conversations beginning
+		// together don't all read one empty count.
 		full := false
 		if pin != "" {
 			if pc, ppl, st, _, _ := pinTo(pin, cands, pl, from, !keyHeld && !accHeld && !s.bind.byUser()); st == 0 && len(pc) > 0 {
@@ -4304,10 +4306,20 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		if full {
 			// the conversation isn't sent, so it isn't held anywhere
 			opened(stuck)
-			said := fmt.Sprintf("at most %d conversations run at once on each account, and every account that serves %s is at it: try again when one ends", n, call.Model)
+			one := "s"
+			if n == 1 {
+				one = ""
+			}
+			said := fmt.Sprintf("at most %d conversation%s run at once on each account, and every account that serves %s is at it: try again when one ends", n, one, call.Model)
 			call.Status, call.Error = http.StatusTooManyRequests, said
 			w.Header().Set("Retry-After", "60")
-			writeError(w, from, http.StatusTooManyRequests, said)
+			if limitedUser != "" {
+				// a user's limit is said only as one (saidToUser), the
+				// account and the count the operator's
+				w.Header().Set(UserLimitHeader, limitSeats)
+				noteUserRefused(limitedUser, p.ID, limitSeats, http.StatusTooManyRequests, "", call.Error)
+			}
+			writeError(w, from, http.StatusTooManyRequests, saidToUser(limitedUser, http.StatusTooManyRequests, said))
 			turnedAway()
 			return
 		}

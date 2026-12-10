@@ -9,8 +9,11 @@ package gateway
 // with its lead never move, and with no cap set nothing changes.
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -181,6 +184,100 @@ func TestHardSessionsCapHoldsAPinnedAccount(t *testing.T) {
 	}
 }
 
+// Conversations that start together don't all read one empty count: the
+// count and this start's own registration are one hold of sticks, so with
+// a cap of 1 only one of many at once is let through (T-346; #6958's rule).
+func TestHardSessionsCapCountsAStartAtOnce(t *testing.T) {
+	fresh(t)
+	me := provider.Provider{ID: "codex", Account: &provider.Account{User: "me@example.com"}}
+	cs := []candidate{{p: me, model: "gpt-5.5", rest: "codex@me@example.com"}}
+	const most = 1
+	keys := make([]string, 24)
+	t.Cleanup(func() {
+		sticks.Lock()
+		for _, k := range keys {
+			delete(sticks.opening, k)
+			delete(sticks.m, k)
+		}
+		sticks.Unlock()
+	})
+	var started atomic.Int32
+	var wg sync.WaitGroup
+	for i := range keys {
+		keys[i] = fmt.Sprintf("t346|start-%d", i)
+		wg.Add(1)
+		go func(k string) {
+			defer wg.Done()
+			if out, _ := hardCapLeft(k, cs, planned{order: []Weighed{{}}}, most); len(out) > 0 {
+				started.Add(1)
+			}
+		}(keys[i])
+	}
+	wg.Wait()
+	if got := started.Load(); got != most {
+		t.Fatalf("%d conversations started under a cap of %d", got, most)
+	}
+}
+
+// Stays: Strict and Stays: Turn are held to the hard cap too: a new
+// conversation goes through routing as any other (strict keeps a
+// conversation that has an account, and a turn under way is not afresh),
+// so a second one is refused while the account is at its cap.
+func TestHardSessionsCapHoldsStrictAndTurn(t *testing.T) {
+	for _, mode := range []string{provider.AffinityStrict, provider.AffinityTurn} {
+		t.Run(mode, func(t *testing.T) {
+			codexSignedIn(t)
+			b := newResetBackend(t)
+			if err := provider.SetRouting("codex", provider.Ordered); err != nil {
+				t.Fatal(err)
+			}
+			if err := provider.SetAffinity("codex", mode); err != nil {
+				t.Fatal(err)
+			}
+			provider.All()
+			growthUsage(t, map[string]float64{"me@example.com": 10}, nil)
+			hardSessions(t, new(1))
+			if got := sessionsTried(t, b, sessionsBody("one", false)); got != "acct-1" {
+				t.Fatalf("the first conversation: %s", got)
+			}
+			b.mu.Lock()
+			b.tried = nil
+			b.mu.Unlock()
+			if code, body := sessionsPost(t, sessionsBody("two", false)); code != 429 {
+				t.Fatalf("the second conversation: %d %s", code, body)
+			}
+		})
+	}
+}
+
+// A request that names a subagent but no lead the gateway holds is counted
+// as a conversation of its own: a made-up agent id can't step past the cap.
+func TestHardSessionsCapCountsASubagentWithNoLead(t *testing.T) {
+	codexSignedIn(t)
+	b := newResetBackend(t)
+	if err := provider.SetRouting("codex", provider.Ordered); err != nil {
+		t.Fatal(err)
+	}
+	provider.All()
+	growthUsage(t, map[string]float64{"me@example.com": 10}, nil)
+	hardSessions(t, new(1))
+	if got := sessionsTried(t, b, sessionsBody("one", false)); got != "acct-1" {
+		t.Fatalf("the lead's conversation: %s", got)
+	}
+	// an agent id with no conversation of its own behind it, the account at
+	// its cap: refused as a new conversation, not waved through
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", CodexPath+"/responses", strings.NewReader(sessionsBody("made-up", false)))
+	req.Header.Set("Authorization", "Bearer chatgpt-token")
+	req.Header.Set("chatgpt-account-id", "acct-1")
+	req.Header.Set("x-claude-code-session-id", "no-such-session")
+	req.Header.Set("x-claude-code-agent-id", "no-such-session-sub")
+	New().Handler().ServeHTTP(rec, req)
+	if code := rec.Code; code != 429 {
+		t.Fatalf("a subagent with no lead: %d %s", code, rec.Body.String())
+	}
+}
+
 // A subagent's first request goes with its lead, never refused or moved for
 // the cap: it is part of the session's conversation, and moving it would
 // split the session over two accounts (T-335, T-346).
@@ -193,13 +290,20 @@ func TestHardSessionsCapLeavesASubagentWithItsLead(t *testing.T) {
 	provider.All()
 	growthUsage(t, map[string]float64{"me@example.com": 10}, nil)
 	hardSessions(t, new(1))
-	if got := sessionsTried(t, b, sessionsBody("one", false)); got != "acct-1" {
-		t.Fatalf("the lead's conversation: %s", got)
+	// the lead's conversation, under the session its subagent names
+	lead := httptest.NewRequest("POST", CodexPath+"/responses", strings.NewReader(sessionsBody("one", false)))
+	lead.Header.Set("Authorization", "Bearer chatgpt-token")
+	lead.Header.Set("chatgpt-account-id", "acct-1")
+	lead.Header.Set("x-claude-code-session-id", "s-1")
+	rec := httptest.NewRecorder()
+	New().Handler().ServeHTTP(rec, lead)
+	if code, body := rec.Code, rec.Body.String(); code != 200 || !strings.Contains(body, "pong") {
+		t.Fatalf("the lead's conversation: %d %s", code, body)
 	}
 	b.mu.Lock()
 	b.tried = nil
 	b.mu.Unlock()
-	rec := httptest.NewRecorder()
+	rec = httptest.NewRecorder()
 	req := httptest.NewRequest("POST", CodexPath+"/responses", strings.NewReader(sessionsBody("sub", false)))
 	req.Header.Set("Authorization", "Bearer chatgpt-token")
 	req.Header.Set("chatgpt-account-id", "acct-1")

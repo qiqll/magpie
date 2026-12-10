@@ -1109,9 +1109,12 @@ func codexAccounts(r *http.Request, model string) (string, bool) {
 	// a hard cap on conversations at once (T-346) counts a turn only where
 	// magpie routes it: relayed as it came, Codex's own sign-in would take
 	// any number of them, so with one set the turn goes through routing as
-	// with a usage cap above
+	// with a usage cap above. A turn signed by an account magpie doesn't
+	// have (a Codex in WSL), as above, goes as it came
 	if ok && p.Account != nil && p.Account.Agent == "codex" && provider.HardSessionsCap() > 0 {
-		return id, true
+		if acct := h.Get("chatgpt-account-id"); acct == "" || acct == provider.CodexSignedInAccount() {
+			return id, true
+		}
 	}
 	if !ok || p.Account == nil || p.Account.Agent != "codex" || len(p.AlsoOn()) == 0 && !pinned {
 		return "", false
