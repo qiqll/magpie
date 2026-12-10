@@ -49,6 +49,11 @@ type groupTurn struct {
 	// (Stays: Strict, kept by affine): its own resting is refused as a
 	// limit (restsOut)
 	strict bool
+	// capHeld and capN: the hard cap's count for a conversation it held
+	// as it started, which a spare (spare) is held to (UserBound.atCap,
+	// T-349)
+	capHeld map[string]int
+	capN    int
 }
 
 // groupTurnOf is the groupTurn of r, a turn to the group of members ms,
@@ -470,6 +475,9 @@ func (g *groupTurn) spare(c candidate, status int, body []byte, rest []candidate
 		return nil
 	}
 	lastOwn := !slices.ContainsFunc(rest, func(n candidate) bool { return n.p.ID == c.p.ID && g.mine(n) })
+	if u := g.us[c.p.ID]; u != nil && u.ub != nil {
+		u.ub.capHeld, u.ub.capN = g.capHeld, g.capN // no spare at the hard cap (T-349)
+	}
 	next, refused, lapsed := g.us[c.p.ID].lapsed(c, status, body, lastOwn)
 	if !lapsed {
 		return nil

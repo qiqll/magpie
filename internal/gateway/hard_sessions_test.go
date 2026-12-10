@@ -8,11 +8,13 @@ package gateway
 // its cap. One answered keeps its account, a turn under way and a subagent
 // with its lead never move, and with no cap set nothing changes. Nor does a
 // fallback after the plan bring an account at its cap back into it: not the
-// unlisted ones, nor the one autoReset spends a reset of (T-349).
+// unlisted ones, the one autoReset spends a reset of, nor a bound user's
+// spare (T-349).
 
 import (
 	"fmt"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -396,5 +398,41 @@ func TestHardSessionsCapHoldsAnAccountAutoResetBringsBack(t *testing.T) {
 	}
 	if tried, spent := b.seen(); tried != "acct-2" || spent != "" {
 		t.Fatalf("tried %q, spent a reset of %q", tried, spent)
+	}
+}
+
+// A spare added for a bound user (growUser), once the user's own account
+// is out of its allowance, is held to the hard cap too: one already
+// running its cap of conversations isn't added for this new one, nor is
+// the user bound to it, and the user is told its own account's limit
+// (T-349).
+func TestHardSessionsCapHoldsAUsersSpare(t *testing.T) {
+	codexSignedIn(t, "spare@example.com")
+	out, asked := limitUpstream(t)
+	// dave is on me (acct-1), bob on spare (acct-2)
+	writeUsers(t, userFile{Users: map[string]map[string]userBinding{"codex": {
+		"dave": {Who: "codex@me@example.com", Account: "me@example.com"},
+		"bob":  {Who: "codex@spare@example.com", Account: "spare@example.com"},
+	}}})
+	s := byUserUpTo(t, New(), 2) // room for a spare
+	hardSessions(t, new(1))
+	if rec := userPost(s, "codex/gpt-5.5", "dave", "dave's"); rec.Code != 200 {
+		t.Fatalf("dave's conversation: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := asked(true); len(got) != 1 || got[0] != "acct-1" {
+		t.Fatalf("dave's conversation asked %v", got)
+	}
+	// bob's account is out for hours: the spare growUser would add is me,
+	// at its cap of one with dave's conversation
+	out("acct-2", 7200)
+	rec := userPost(s, "codex/gpt-5.5", "bob", "bob's")
+	if got := asked(true); slices.Contains(got, "acct-1") {
+		t.Fatalf("bob's new conversation went to the account at its cap: %d asked %v: %s", rec.Code, got, rec.Body.String())
+	}
+	if rec.Code != 429 {
+		t.Fatalf("bob's new conversation: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := seatsIn(t, "codex")["bob"]; len(got) != 1 || got[0] != "spare@example.com" {
+		t.Fatalf("bob bound to %v", got)
 	}
 }

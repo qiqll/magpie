@@ -699,6 +699,18 @@ type UserBound struct {
 	tier     Tier
 	seats    []userSeat
 	left     []Weighed
+	// capHeld and capN: the hard cap's count of conversations at once
+	// (hardCapLeft's held) and the cap, for a conversation it held as it
+	// started; growUser adds no spare on an account at it (T-349). 0 for
+	// one the cap doesn't hold
+	capHeld map[string]int
+	capN    int
+}
+
+// atCap says c's account runs the hard cap of conversations at once in the
+// count u's conversation started with (capHeld): no spare for it there.
+func (u *UserBound) atCap(c candidate) bool {
+	return u.capN > 0 && c.p.Account != nil && u.capHeld[c.who()] >= u.capN
 }
 
 // shown sets u's accounts to seats, as the trace tells them.
@@ -1870,7 +1882,7 @@ func growUser(u *UserBound, pool []candidate, poolPl planned, cands []candidate,
 			continue
 		}
 		i := slices.IndexFunc(pool, func(c candidate) bool { return c.p.ID == u.pid && strings.EqualFold(c.who(), st.Who) && !resting(c) })
-		if i < 0 {
+		if i < 0 || u.atCap(pool[i]) {
 			continue
 		}
 		added, addedPl := ownedBy([]userSeat{st}, u.pid, pool, poolPl)
@@ -1885,7 +1897,16 @@ func growUser(u *UserBound, pool []candidate, poolPl planned, cands []candidate,
 	}
 	uses := seatUsesBy(u.key, u.pid, tiers, u.User, budget, u.tier.Share)
 	uses.withLowUse(low)
-	pick := spareOf(u.pid, pool, poolPl, now, true, u.tier, uses, lapsedWho)
+	// an account at the hard cap of conversations at once isn't picked,
+	// as one the user is on already isn't: this conversation can't start
+	// there, and the user isn't bound to it for one it can't take (T-349)
+	skip := now
+	for _, c := range pool {
+		if c.p.ID == u.pid && u.atCap(c) {
+			skip = append(slices.Clip(skip), userSeat{Who: c.who()})
+		}
+	}
+	pick := spareOf(u.pid, pool, poolPl, skip, true, u.tier, uses, lapsedWho)
 	if pick < 0 {
 		if !slices.ContainsFunc(pool, func(c candidate) bool {
 			return c.p.ID == u.pid && !seatIn(now, c.who()) && uses.of(c).takes(u.tier)

@@ -4332,6 +4332,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			turnedAway()
 			return
 		}
+		// and a spare added for the user (growUser), a provider's or a
+		// group member's, is held to the same count (T-349)
+		if userBound != nil {
+			userBound.capHeld, userBound.capN = hardHeld, hardN
+		}
+		if gt != nil {
+			gt.capHeld, gt.capN = hardHeld, hardN
+		}
 	}
 	if gt != nil && aff.Why == "strict" {
 		// its account resting, refused there with the user's limit, not
