@@ -4278,6 +4278,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		cands, pl, ahead = sessionsAside(stuck, cands, pl)
 		sessionsMoved = ahead > 0
 	}
+	// the hard cap's count, when it holds this conversation (T-346): the
+	// fallbacks that bring an account back after this plan (unlistedNext,
+	// autoReset) hold to the same count (hardCapSpare, T-349), so a
+	// conversation that started under the cap doesn't begin one on an
+	// account the plan left at it
+	hardN := 0
+	var hardHeld map[string]int
 	if n := provider.HardSessionsCap(); n > 0 && !aff.Kept && !aff.Within && !subagentWithLead(stuck) {
 		// a conversation starting, or starting over, never starts on an
 		// account already running its hard cap of conversations at once
@@ -4292,15 +4299,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// The start is counted in the same hold of sticks that counted
 		// (hardCapLeft, sticks.opening), so conversations beginning
 		// together don't all read one empty count.
+		hardN = n
 		full := false
 		if pin != "" {
 			if pc, ppl, st, _, _ := pinTo(pin, cands, pl, from, !keyHeld && !accHeld && !s.bind.byUser()); st == 0 && len(pc) > 0 {
-				left, _ := hardCapLeft(stuck, pc, ppl, n)
+				var left []candidate
+				left, _, hardHeld = hardCapLeft(stuck, pc, ppl, n)
 				full = len(left) == 0
 			}
 		} else {
 			had := len(cands)
-			cands, pl = hardCapLeft(stuck, cands, pl, n)
+			cands, pl, hardHeld = hardCapLeft(stuck, cands, pl, n)
 			full = had > 0 && len(cands) == 0
 		}
 		if full {
@@ -6627,6 +6636,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			var nextW []Weighed
 			next, nextW, unlisted, unlistedW = unlistedNext(unlisted, unlistedW, key)
 			next, nextW = gt.keep(next, nextW, seen) // a group's user's own alone
+			// and none of them at its hard cap: this conversation began
+			// under the cap, and doesn't begin one on an account the plan
+			// left at it (T-349)
+			next, nextW = hardCapSpare(hardHeld, hardN, next, nextW)
 			if len(next) > 0 && last {
 				// a lapse is never the error told (lapsedTry), as no
 				// caller is told a sign-in lapsed
@@ -6822,7 +6835,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// the user lets spend its resets by itself, its week used up,
 			// spends one and is asked again
 			autoReset = true
-			if pick, out, ok := s.autoReset(r.Context(), gt.only(all), c, gt.only(pl.held)); ok {
+			// an account at its hard cap can't take this conversation, no
+			// more than one the plan left there at its start: it isn't
+			// asked, and doesn't spend a reset of its own for it (T-349)
+			resetHeld, _ := hardCapSpare(hardHeld, hardN, gt.only(pl.held), nil)
+			if pick, out, ok := s.autoReset(r.Context(), gt.only(all), c, resetHeld); ok {
 				try.Fail = failQuota
 				try.Reset = &AutoReset{Who: pick.p.Account.User, Text: out.Text(), Agent: pick.p.Account.Agent}
 				s.trace.update(tr, func(t *Route) {

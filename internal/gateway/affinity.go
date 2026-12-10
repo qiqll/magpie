@@ -1198,10 +1198,13 @@ func sessionsCapOf(c candidate) int {
 // counted at once (sticks.opening) in the same hold of the lock that
 // counted, so conversations starting together don't all read the same
 // empty count. The planned order follows cs; the caller answers 429 when
-// none is left.
-func hardCapLeft(key string, cs []candidate, pl planned, n int) ([]candidate, planned) {
+// none is left. It returns too the count it read, per key or account
+// (heldOnLocked), nil when it read none, for the fallbacks that later
+// bring an account back into this conversation's candidates (unlistedNext,
+// autoReset) to hold it to the same count (hardCapSpare, T-349).
+func hardCapLeft(key string, cs []candidate, pl planned, n int) ([]candidate, planned, map[string]int) {
 	if n <= 0 || len(cs) == 0 || len(pl.order) < len(cs) {
-		return cs, pl
+		return cs, pl, nil
 	}
 	out, order := make([]candidate, 0, len(cs)), make([]Weighed, 0, len(pl.order))
 	now := time.Now()
@@ -1222,7 +1225,36 @@ func hardCapLeft(key string, cs []candidate, pl planned, n int) ([]candidate, pl
 	}
 	sticks.Unlock()
 	pl.order = order
-	return out, pl
+	return out, pl, held
+}
+
+// hardCapSpare drops, from the accounts a fallback brings back into the
+// candidates of a conversation that started under the hard cap of
+// conversations at once (settings.SessionsHard, T-346) — the unlisted ones
+// asked after one refuses the model (unlistedNext), or the account
+// autoReset spends a reset of — those at their cap in the count this
+// conversation was let through with (hardCapLeft's held, T-349): a
+// conversation beginning doesn't begin one on an account the plan left at
+// its cap. n is that cap, 0 when the cap doesn't hold this request (none
+// set, a conversation kept where it is, a turn under way, a subagent with
+// its lead), and held nil with it. ws, when given, is kept beside cs; with
+// none left the fallback doesn't happen, as when it found nobody.
+func hardCapSpare(held map[string]int, n int, cs []candidate, ws []Weighed) ([]candidate, []Weighed) {
+	if n <= 0 || len(held) == 0 || len(cs) == 0 {
+		return cs, ws
+	}
+	out := make([]candidate, 0, len(cs))
+	var outW []Weighed
+	for i, c := range cs {
+		if c.p.Account != nil && held[c.who()] >= n {
+			continue
+		}
+		out = append(out, c)
+		if len(ws) == len(cs) {
+			outW = append(outW, ws[i])
+		}
+	}
+	return out, outW
 }
 
 // sessionsAside moves, for a conversation about to start or start over on

@@ -6,7 +6,9 @@ package gateway
 // it starts on another account under its own cap when one is there, and is
 // answered 429 when none is: never queued, never started on the account at
 // its cap. One answered keeps its account, a turn under way and a subagent
-// with its lead never move, and with no cap set nothing changes.
+// with its lead never move, and with no cap set nothing changes. Nor does a
+// fallback after the plan bring an account at its cap back into it: not the
+// unlisted ones, nor the one autoReset spends a reset of (T-349).
 
 import (
 	"fmt"
@@ -208,7 +210,7 @@ func TestHardSessionsCapCountsAStartAtOnce(t *testing.T) {
 		wg.Add(1)
 		go func(k string) {
 			defer wg.Done()
-			if out, _ := hardCapLeft(k, cs, planned{order: []Weighed{{}}}, most); len(out) > 0 {
+			if out, _, _ := hardCapLeft(k, cs, planned{order: []Weighed{{}}}, most); len(out) > 0 {
 				started.Add(1)
 			}
 		}(keys[i])
@@ -315,5 +317,84 @@ func TestHardSessionsCapLeavesASubagentWithItsLead(t *testing.T) {
 	}
 	if tried, _ := b.seen(); tried != "acct-1" {
 		t.Fatalf("the subagent went to %s, off its lead", tried)
+	}
+}
+
+// The account a model's refusal brings back (unlistedNext, whose own list
+// was fetched before it was given the model) is held to the hard cap too:
+// one already running its cap of conversations isn't asked for this new
+// one, though it is the only account that could serve it (T-349).
+func TestHardSessionsCapHoldsAnUnlistedAccountBroughtBack(t *testing.T) {
+	t.Cleanup(provider.AntigravityBuiltinForTest()) // the retired built-in route
+	s, _, asked := unlistedArgon(t, map[string]string{
+		"a@example.com": `{"models":{"gemini-3.8-flash":{},"gemini-4-argon":{"displayName":"Gemini 4 Argon"}}}`,
+		"b@example.com": `{"models":{"gemini-3.8-flash":{}}}`,
+	}, func() (int, string) { return 404, codeAssistNotFound })
+	hardSessions(t, new(1))
+	post := func(said, model, account string) (int, string) {
+		t.Helper()
+		body := `{"model":"` + model + `","stream":false,"messages":[{"role":"user","content":"` + said + `"}]}`
+		rec := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body))
+		if account != "" {
+			r.Header.Set(AccountHeader, account)
+		}
+		s.Handler().ServeHTTP(rec, r)
+		return rec.Code, rec.Body.String()
+	}
+	// b, whose own list lacks Gemini 4, holds a conversation of its own
+	if code, out := post("one", "antigravity/gemini-3.8-flash", "b@example.com"); code != 200 || !strings.Contains(out, "from b@example.com") {
+		t.Fatalf("b's own conversation: %d %s", code, out)
+	}
+	asked()
+	// a refuses Gemini 4 as one it isn't given: b is the account that
+	// refusal brings back, and it is at its cap. The conversation is
+	// refused with a's own answer, never served on b
+	if code, out := post("two", "antigravity/gemini-4-argon", ""); code != 404 || !strings.Contains(out, "Requested entity was not found") {
+		t.Fatalf("the second conversation: %d %s, want a's refusal", code, out)
+	}
+	if got := asked(); len(got) != 1 || got[0] != "a@example.com" {
+		t.Errorf("asked %v, want a alone", got)
+	}
+}
+
+// The account autoReset brings back once everyone is out of their
+// allowance is held to the hard cap too: one already running its cap of
+// conversations doesn't spend a reset for this new one, and the request is
+// refused with 429 as any other under the cap (T-349).
+func TestHardSessionsCapHoldsAnAccountAutoResetBringsBack(t *testing.T) {
+	codexSignedIn(t, "spare@example.com")
+	b := newResetBackend(t, "acct-1", "acct-2")
+	if err := provider.SetRouting("codex", provider.Ordered); err != nil {
+		t.Fatal(err)
+	}
+	provider.All()
+	growthUsage(t, map[string]float64{"me@example.com": 20, "spare@example.com": 20}, nil)
+	b.mu.Lock()
+	b.out["acct-1"] = false // me answers the first conversation
+	b.mu.Unlock()
+	hardSessions(t, new(1))
+	if got := sessionsTried(t, b, sessionsBody("one", false)); got != "acct-1" {
+		t.Fatalf("the first conversation: %s", got)
+	}
+	// me is at its week's end and set not to spend its credits, held: only
+	// a reset of its own would bring it back. spare has room on paper, its
+	// vendor refuses the turn as out of its allowance
+	capUsage(t, map[string]float64{"me@example.com": 100, "spare@example.com": 20})
+	if err := provider.SetCodexCredits("me@example.com", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SetCodexAutoReset("me@example.com", true); err != nil {
+		t.Fatal(err)
+	}
+	b.mu.Lock()
+	b.tried = nil
+	b.mu.Unlock()
+	code, out := sessionsPost(t, sessionsBody("two", false))
+	if code != 429 {
+		t.Fatalf("the second conversation: %d %s", code, out)
+	}
+	if tried, spent := b.seen(); tried != "acct-2" || spent != "" {
+		t.Fatalf("tried %q, spent a reset of %q", tried, spent)
 	}
 }
