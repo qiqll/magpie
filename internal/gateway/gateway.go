@@ -4278,6 +4278,40 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		cands, pl, ahead = sessionsAside(stuck, cands, pl)
 		sessionsMoved = ahead > 0
 	}
+	if n := provider.HardSessionsCap(); n > 0 && aff.afresh() && mode != provider.AffinityStrict && mode != provider.AffinityTurn && !strings.Contains(stuck, "|agent:") {
+		// a conversation starting, or starting over, never starts on an
+		// account already running its hard cap of conversations at once
+		// (settings.SessionsHard, T-346), whether or not its growth policy
+		// holds it any more: an account done ramping up, one whose ramp was
+		// skipped and one with a cap of its own are held alike. One answered
+		// keeps its account (affine keeps it), a turn under way is "turn"
+		// and a subagent goes with its lead, each as above. With every
+		// account that serves the model at its cap, the request is refused
+		// with 429, never queued and never served there. A pin keeps the
+		// account it names, which pinTo finds below: it is refused alike
+		// when that account is at its cap, never sent to another.
+		full := false
+		if pin != "" {
+			if pc, ppl, st, _, _ := pinTo(pin, cands, pl, from, !keyHeld && !accHeld && !s.bind.byUser()); st == 0 && len(pc) > 0 {
+				left, _ := hardCapLeft(stuck, pc, ppl, n)
+				full = len(left) == 0
+			}
+		} else {
+			had := len(cands)
+			cands, pl = hardCapLeft(stuck, cands, pl, n)
+			full = had > 0 && len(cands) == 0
+		}
+		if full {
+			// the conversation isn't sent, so it isn't held anywhere
+			opened(stuck)
+			said := fmt.Sprintf("at most %d conversations run at once on each account, and every account that serves %s is at it: try again when one ends", n, call.Model)
+			call.Status, call.Error = http.StatusTooManyRequests, said
+			w.Header().Set("Retry-After", "60")
+			writeError(w, from, http.StatusTooManyRequests, said)
+			turnedAway()
+			return
+		}
+	}
 	if gt != nil && aff.Why == "strict" {
 		// its account resting, refused there with the user's limit, not
 		// as none of the user's able to answer (groupTurn.restsOut)

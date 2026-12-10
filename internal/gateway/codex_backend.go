@@ -1106,6 +1106,13 @@ func codexAccounts(r *http.Request, model string) (string, bool) {
 			return id, true
 		}
 	}
+	// a hard cap on conversations at once (T-346) counts a turn only where
+	// magpie routes it: relayed as it came, Codex's own sign-in would take
+	// any number of them, so with one set the turn goes through routing as
+	// with a usage cap above
+	if ok && p.Account != nil && p.Account.Agent == "codex" && provider.HardSessionsCap() > 0 {
+		return id, true
+	}
 	if !ok || p.Account == nil || p.Account.Agent != "codex" || len(p.AlsoOn()) == 0 && !pinned {
 		return "", false
 	}

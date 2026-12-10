@@ -240,7 +240,7 @@ function renderGrowth(s) {
   discard.onclick = () => { growthDraft = null; growthErr = ""; redraw(); };
   fv.append(save, discard);
   foot.append(fw, fv);
-  box.append(foot, growthIdleRow(s), growthSharesRow(s));
+  box.append(foot, growthIdleRow(s), growthSessionsHardRow(s), growthSharesRow(s));
 }
 
 // growthIdleRow is how long a user bound to a provider's accounts (the
@@ -277,6 +277,45 @@ function growthIdleRow(s) {
       .then((ns) => { prefs = state.settings = ns; status(t("Saved"), "ok", 1500); }, (e) => { if (sent === v) { sent = was; hours.value = was; } statusErr(e); });
   };
   val.append(hours, el("span", "growth-idle-unit", t("hours")));
+  row.append(who, val);
+  return row;
+}
+
+// growthSessionsHardRow is the most conversations a subscription account
+// runs at once, whatever its growth policy (T-346), saved at once
+// (settings/sessions-hard) apart from the policies' draft: empty for none.
+// Past it a conversation that would start there is answered 429, never
+// queued and never started on the account; an account done ramping up, one
+// whose ramp was skipped and one with a cap of its own are held alike,
+// unlike a policy's Sessions (T-335), which lets all three go.
+function growthSessionsHardRow(s) {
+  const least = s.sessionsHardFewest || 1, most = s.sessionsHardMost || 100;
+  const row = el("div", "row pref growth-sessions-hard");
+  const who = el("div", "who");
+  who.append(el("div", "name", t("Conversations at once on each account (hard)")),
+    el("div", "sub", t("Each subscription account runs at most this many conversations at once, whatever its growth policy: a new one that would start on an account already at it is refused with 429, never queued and never started there. Empty is no limit, as before. An account done ramping up, one whose ramp-up was skipped and one with a cap of its own are held alike.")));
+  const val = el("div", "val");
+  const n = input(s.sessionsHard == null ? "" : String(s.sessionsHard), "", "number");
+  n.classList.add("growth-sessions-hard-n");
+  n.min = String(least);
+  n.max = String(most);
+  n.step = "1";
+  n.setAttribute("aria-label", t("Most conversations an account runs at once"));
+  // what was last sent, saved or on its way, for a refused number to put back
+  let sent = n.value;
+  n.onchange = () => {
+    const v = n.value.trim();
+    if (v !== "" && (!/^\d+$/.test(v) || +v < least || +v > most)) {
+      status(t("Conversations at once are 1 to 100, or none"), "err");
+      n.value = sent;
+      return;
+    }
+    const was = sent;
+    sent = v;
+    writingPrefs(api("settings/sessions-hard", { cap: v === "" ? null : +v }))
+      .then((ns) => { prefs = state.settings = ns; status(t("Saved"), "ok", 1500); }, (e) => { if (sent === v) { sent = was; n.value = was; } statusErr(e); });
+  };
+  val.append(n);
   row.append(who, val);
   return row;
 }

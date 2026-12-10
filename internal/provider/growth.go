@@ -225,6 +225,15 @@ func (p Provider) SessionsCap(user string, now time.Time) int {
 	return n
 }
 
+// HardSessionsCap is the most conversations at once every subscription
+// account runs (settings.SessionsHard, T-346), 0 for none, as by default.
+// Unlike SessionsCap it belongs to no growth policy and no account's
+// state: it holds an account done ramping up, one whose ramp-up was
+// skipped, one with a cap of its own and one under a subscription turned
+// off alike. The gateway refuses a new conversation with 429 while it is
+// reached (gateway/affinity.go).
+func HardSessionsCap() int { return settings.Shared().SessionsHardCap() }
+
 // growthPolicyOf is the policy the accounts of the subscription id are
 // held by (T-131): the one it picked (Provider.GrowthPolicy), the default
 // when it picked none or one no policy has (settings.GrowthOf). The

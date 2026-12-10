@@ -1187,6 +1187,35 @@ func sessionsCapOf(c candidate) int {
 	return c.p.SessionsCap(a.User, time.Now())
 }
 
+// hardCapLeft drops, for a conversation about to start or start over, every
+// candidate whose subscription account already runs its hard cap of
+// conversations at once (settings.SessionsHard, T-346), which the caller
+// asks provider.HardSessionsCap for. A key, and a candidate that isn't an
+// account, is left as it is: the cap is the subscription account's. The
+// conversations counted are the ones heldOnLocked counts for the growth
+// policy's Sessions cap, any model, within heldFor, the conversation's own
+// and a subagent's not among them. The planned order follows cs; the caller
+// answers 429 when none is left.
+func hardCapLeft(key string, cs []candidate, pl planned, n int) ([]candidate, planned) {
+	if n <= 0 || len(cs) == 0 {
+		return cs, pl
+	}
+	now := time.Now()
+	sticks.Lock()
+	held := heldOnLocked(key, now)
+	sticks.Unlock()
+	out, order := make([]candidate, 0, len(cs)), make([]Weighed, 0, len(pl.order))
+	for i, c := range cs {
+		if c.p.Account != nil && held[c.who()] >= n {
+			continue
+		}
+		out = append(out, c)
+		order = append(order, pl.order[i])
+	}
+	pl.order = order
+	return out, pl
+}
+
 // sessionsAside moves, for a conversation about to start or start over on
 // the key or account routing put first, that one behind the first
 // candidate the growth policy doesn't already hold at its sessions cap

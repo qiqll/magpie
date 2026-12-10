@@ -470,6 +470,10 @@ type settingsJSON struct {
 	// to, in hours (T-242)
 	BindIdleDefault int `json:"bindIdleDefault"`
 	BindIdleMost    int `json:"bindIdleMost"`
+	// SessionsHardFewest and SessionsHardMost bound the hard number of
+	// conversations an account runs at once (T-346)
+	SessionsHardFewest int `json:"sessionsHardFewest"`
+	SessionsHardMost   int `json:"sessionsHardMost"`
 	// ShareTiers are the tiers user-tiers.json holds (its built-in ones
 	// without it), each with its share there, none while it can't be
 	// read; ShareProviders the providers a share can be set for, and
@@ -932,6 +936,7 @@ func settingsState() settingsJSON {
 	}
 	s.GrowthPolicyList, s.GrowthInEffect = s.Settings.GrowthPoliciesAll(), g.ID
 	s.BindIdleDefault, s.BindIdleMost = settings.DefaultBindIdleHours, settings.BindIdleMost
+	s.SessionsHardFewest, s.SessionsHardMost = settings.SessionsHardFewest, settings.SessionsHardMost
 	s.ShareTiers, s.ShareProviders, s.ShareMost = shareTiers(), shareProviders(), settings.ShareMost
 	s.LowUseMost = settings.LowUseMost
 	s.AddrEnv = os.Getenv("MAGPIE_ADDR")
@@ -2094,6 +2099,33 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			return
 		}
 		s.BindIdleHours = in.Hours
+		if err := settings.Save(s); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
+	// the most conversations a subscription account runs at once, whatever
+	// its growth policy (T-346), as Settings › Growth policy sets it: null
+	// for none, a new conversation past it answered 429
+	mux.HandleFunc("POST /api/settings/sessions-hard", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Cap *int `json:"cap"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		if in.Cap != nil && (*in.Cap < settings.SessionsHardFewest || *in.Cap > settings.SessionsHardMost) {
+			fail(rw, fmt.Errorf("an account runs %d to %d conversations at once, not %d", settings.SessionsHardFewest, settings.SessionsHardMost, *in.Cap))
+			return
+		}
+		s, err := settings.LoadChecked()
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		s.SessionsHard = in.Cap
 		if err := settings.Save(s); err != nil {
 			fail(rw, err)
 			return

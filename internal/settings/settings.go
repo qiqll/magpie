@@ -618,6 +618,14 @@ type Settings struct {
 	// subscription can have its own (provider.AccountBindIdle). Set on its
 	// own (settings/bind-idle) from Settings › Growth policy.
 	BindIdleHours *int `json:"bindIdleHours,omitempty"`
+	// SessionsHard is the most conversations a subscription account runs at
+	// once, whatever its growth policy (T-346): nil for none, as by default,
+	// and so is 0 or less (written by hand). Past it, a new conversation is
+	// answered 429 rather than queued or started there (gateway/affinity.go).
+	// Unlike a policy's Sessions it doesn't let go once the account is done
+	// ramping up. Set on its own (settings/sessions-hard) from Settings ›
+	// Growth policy.
+	SessionsHard *int `json:"sessionsHard,omitempty"`
 	// ProviderShares is how many users an account of a provider may be
 	// bound to, by the user's tier (gateway --bind=user, T-243): provider
 	// id → tier name → share (1 its user's alone, 0 no
@@ -3580,6 +3588,26 @@ func (s Settings) BindIdle() time.Duration {
 		return DefaultBindIdleHours * time.Hour
 	}
 	return time.Duration(max(BindIdleFewest, min(*s.BindIdleHours, BindIdleMost))) * time.Hour
+}
+
+// SessionsHardFewest and SessionsHardMost bound the hard number of
+// conversations an account runs at once (SessionsHard, T-346): 1 to
+// GrowthSessionsMost, the most a growth policy's Sessions may name. None
+// is no limit.
+const (
+	SessionsHardFewest = 1
+	SessionsHardMost   = GrowthSessionsMost
+)
+
+// SessionsHardCap is the most conversations a subscription account runs at
+// once (SessionsHard, T-346), 0 for none: unset, or 0 or less, as a file
+// edited by hand may hold. It holds an account whatever its growth policy,
+// past its ramp-up as during it.
+func (s Settings) SessionsHardCap() int {
+	if s.SessionsHard == nil || *s.SessionsHard < SessionsHardFewest {
+		return 0
+	}
+	return min(*s.SessionsHard, SessionsHardMost)
 }
 
 // ShareMost is the most users a provider's share for a tier
