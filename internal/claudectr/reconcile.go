@@ -248,6 +248,27 @@ func signInAt(name string) (time.Time, bool) {
 	return time.Unix(n, 0), true
 }
 
+// overSaid is the Claude Code over claudecode.Highest the containers run
+// that was logged, so that the reconcile loop says it once.
+var overSaid struct {
+	sync.Mutex
+	v string
+}
+
+// sayOverHighest logs, once a version, that the containers run Claude
+// Code v, over claudecode.Highest: its tap isn't loaded, so a container
+// account reads no 5-hour or 7-day window from its replies, until tools
+// update steps the tools folder back (T-344).
+func sayOverHighest(v string) {
+	overSaid.Lock()
+	defer overSaid.Unlock()
+	if overSaid.v == v {
+		return
+	}
+	overSaid.v = v
+	log.Printf("claude containers: Claude Code %s in %s is past %s and doesn't load magpie's tap, so container accounts read no 5-hour or 7-day window from replies: run `magpie claude-ctr tools update` to step back to %s", v, ToolsDir(), claudecode.Highest, claudecode.Highest)
+}
+
 // cleanTools removes all but the two newest Claude Codes (one over
 // claudecode.Highest counting as older) and Linux
 // magpies (and never this magpie's version: its runs use it), and copies
@@ -255,6 +276,9 @@ func signInAt(name string) (time.Time, bool) {
 func cleanTools(version string) {
 	keepNewest(filepath.Join(ToolsDir(), "claude"), 2, claudecode.Better)
 	keepNewest(filepath.Join(ToolsDir(), "bin"), 2, newerVersion, version)
+	if v, err := newestClaude(ToolsDir()); err == nil && claudecode.OverHighest(v) {
+		sayOverHighest(v)
+	}
 	parts, _ := filepath.Glob(filepath.Join(ToolsDir(), "bin", "*", ".part-*"))
 	for _, p := range parts {
 		if fi, err := os.Lstat(p); err == nil && time.Since(fi.ModTime()) > time.Hour {

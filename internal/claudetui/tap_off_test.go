@@ -9,13 +9,14 @@ import (
 // never loaded tap.js (2.1.339 and later ignore BUN_OPTIONS' preload), or
 // it found no Bun.FetchSession. A tap that is on logs nothing.
 func TestTapOffSaysWhyOnce(t *testing.T) {
+	old := tapLog
+	t.Cleanup(func() { tapLog = old })
 	for _, c := range []struct{ first, want string }{
-		{"", "2.1.339 and later ignore BUN_OPTIONS --preload"},
+		{"", "BUN_OPTIONS --preload, which 2.1.339 and later"},
 		{`{"tap":"none"}`, "no Bun.FetchSession"},
 		{`{"tap":"on"}`, ""},
 	} {
 		var said []string
-		old := tapLog
 		tapLog = func(s string) { said = append(said, s) }
 		l := &lines{}
 		tp, write := testTap(t, l)
@@ -26,7 +27,6 @@ func TestTapOffSaysWhyOnce(t *testing.T) {
 		}
 		tr.row(whole("msg_1"))
 		tr.row(whole("msg_2"))
-		tapLog = old
 		if c.want == "" {
 			if len(said) != 0 {
 				t.Errorf("%q: said %q", c.first, said)

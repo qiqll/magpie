@@ -306,7 +306,7 @@ func (t *tap) sayOff() {
 	}
 	t.saidOff = true
 	if t.state == "" {
-		tapLog("Claude Code didn't load magpie's tap (2.1.339 and later ignore BUN_OPTIONS --preload): replies are told whole, with no 5-hour or 7-day allowance")
+		tapLog("Claude Code didn't load magpie's tap (BUN_OPTIONS --preload, which 2.1.339 and later and a Claude Code not run by Bun ignore): replies are told whole, with no 5-hour or 7-day allowance")
 		return
 	}
 	tapLog("magpie's tap found no Bun.FetchSession to tap in this Claude Code: replies are told whole, with no 5-hour or 7-day allowance")

@@ -454,7 +454,9 @@ the helper's tap, which is how a container account's 5-hour and 7-day
 windows are read from its replies: `LatestFor` names Highest's build past
 it, and `newestClaude` and `keepNewest` rank a build over Highest below
 every other (`claudecode.Better`), so one `tools update` steps a tools
-folder over it back.
+folder over it back. Until then the reconcile loop logs, once a version,
+that the containers run one over Highest and what steps them back
+(`sayOverHighest`).
 
 `magpie claude-ctr image build` builds `<brand>-claude-base:<Dockerfile
 hash>` from `internal/claudectr/Dockerfile` (Debian trixie-slim pinned by

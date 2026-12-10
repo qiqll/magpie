@@ -103,6 +103,10 @@ func Better(a, b string) bool {
 // newer is whether version a is after b (numbers compared one by one).
 func newer(a, b string) bool {
 	pa, pb := strings.SplitN(strings.SplitN(a, "-", 2)[0], ".", 3), strings.SplitN(strings.SplitN(b, "-", 2)[0], ".", 3)
+	if len(pa) < 3 || len(pb) < 3 {
+		// not a version (claudectr's tools folder takes looser names)
+		return a > b
+	}
 	for i := range 3 {
 		x, _ := strconv.Atoi(pa[i])
 		y, _ := strconv.Atoi(pb[i])
