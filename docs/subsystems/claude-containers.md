@@ -448,7 +448,13 @@ owner's call, 2026-12-07).
 Linux (`claudecode.LatestFor`, `InstallTo`; checked against Anthropic's
 manifest) and copies this magpie, or `--magpie <Linux build>` on another
 system, by its version; two versions of each are kept. A run uses the
-newest Claude Code and the magpie of the host's own version.
+newest Claude Code and the magpie of the host's own version. Claude Code
+is held at `claudecode.Highest` (2.1.337, T-344), the last that loads
+the helper's tap, which is how a container account's 5-hour and 7-day
+windows are read from its replies: `LatestFor` names Highest's build past
+it, and `newestClaude` and `keepNewest` rank a build over Highest below
+every other (`claudecode.Better`), so one `tools update` steps a tools
+folder over it back.
 
 `magpie claude-ctr image build` builds `<brand>-claude-base:<Dockerfile
 hash>` from `internal/claudectr/Dockerfile` (Debian trixie-slim pinned by

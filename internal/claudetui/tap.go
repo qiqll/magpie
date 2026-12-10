@@ -4,6 +4,7 @@ import (
 	"bufio"
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -69,8 +70,12 @@ type tap struct {
 	rd  *bufio.Reader
 	// part is a line not yet ended
 	part []byte
-	// on: tap.js was loaded and taps Claude Code's requests
-	on bool
+	// on: tap.js was loaded and taps Claude Code's requests; state is
+	// what it said of itself ("on", "none"), "" while it said nothing
+	on    bool
+	state string
+	// saidOff: why the tap tells nothing was logged
+	saidOff bool
 	// open are the streams going, by tap.js's number: the id of the
 	// message each is, once its message_start comes
 	open    map[int]*tapStream
@@ -181,7 +186,7 @@ func (t *tap) line(b []byte) {
 	}
 	switch {
 	case l.Tap != "":
-		t.on = l.Tap == "on"
+		t.on, t.state = l.Tap == "on", l.Tap
 	case l.Open:
 		t.open[l.S] = &tapStream{limits: rateLimitInfo(l.Headers)}
 	case len(l.Event) > 0:
@@ -267,7 +272,11 @@ func (t *tap) before(id string) {
 		return
 	}
 	t.read()
-	if !t.on || t.started[id] || t.dropped[id] {
+	if !t.on {
+		t.sayOff()
+		return
+	}
+	if t.started[id] || t.dropped[id] {
 		return
 	}
 	for until := time.Now().Add(tapWait); t.going(true) && time.Now().Before(until); {
@@ -278,6 +287,29 @@ func (t *tap) before(id string) {
 		}
 	}
 	t.dropped[id] = true
+}
+
+// tapLog says a line on the helper's stderr, which the bridge logs
+// (lockedWriter); a var for tests.
+var tapLog = func(s string) { fmt.Fprintf(os.Stderr, "claude-tui: %s\n", s) }
+
+// sayOff logs once why a reply came with the tap telling nothing: tap.js
+// writes its state as Claude Code starts, before any request, so by a
+// reply's message it has said it unless Claude Code never loaded it.
+// Without the tap replies are told whole, the turn's safeguards and
+// effort aren't put in Claude Code's requests, and the allowance each
+// reply tells is lost, so an account the helper runs reads no 5-hour or
+// 7-day window from its replies (T-344).
+func (t *tap) sayOff() {
+	if t.on || t.saidOff {
+		return
+	}
+	t.saidOff = true
+	if t.state == "" {
+		tapLog("Claude Code didn't load magpie's tap (2.1.339 and later ignore BUN_OPTIONS --preload): replies are told whole, with no 5-hour or 7-day allowance")
+		return
+	}
+	tapLog("magpie's tap found no Bun.FetchSession to tap in this Claude Code: replies are told whole, with no 5-hour or 7-day allowance")
 }
 
 // settle is called before a turn's end is told: its streams end first,

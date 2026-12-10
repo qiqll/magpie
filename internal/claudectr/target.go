@@ -15,6 +15,7 @@ import (
 
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/brand"
+	"github.com/yetone/magpie/internal/claudecode"
 	"github.com/yetone/magpie/internal/lazyre"
 )
 
@@ -205,7 +206,9 @@ func ContainerOf(c Config, email string) *Target {
 	return &Target{Name: Prefix() + key, Account: key, Email: email, Docker: c.Docker, RunRoot: filepath.Join(runsDir(), key)}
 }
 
-// newestClaude is the newest Claude Code build in the tools folder.
+// newestClaude is the newest Claude Code build in the tools folder; one
+// over claudecode.Highest only when there is no other, as its tap isn't
+// loaded (T-344).
 func newestClaude(tools string) (string, error) {
 	ents, _ := os.ReadDir(filepath.Join(tools, "claude"))
 	best := ""
@@ -216,7 +219,7 @@ func newestClaude(tools string) (string, error) {
 		if _, err := os.Stat(filepath.Join(tools, "claude", e.Name(), "claude")); err != nil {
 			continue
 		}
-		if best == "" || newerVersion(e.Name(), best) {
+		if best == "" || claudecode.Better(e.Name(), best) {
 			best = e.Name()
 		}
 	}

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yetone/magpie/internal/claudecode"
 )
 
 // ReconcileEvery is how often the gateway has the containers follow the
@@ -246,12 +248,13 @@ func signInAt(name string) (time.Time, bool) {
 	return time.Unix(n, 0), true
 }
 
-// cleanTools removes all but the two newest Claude Codes and Linux
+// cleanTools removes all but the two newest Claude Codes (one over
+// claudecode.Highest counting as older) and Linux
 // magpies (and never this magpie's version: its runs use it), and copies
 // left half-made.
 func cleanTools(version string) {
-	keepNewest(filepath.Join(ToolsDir(), "claude"), 2)
-	keepNewest(filepath.Join(ToolsDir(), "bin"), 2, version)
+	keepNewest(filepath.Join(ToolsDir(), "claude"), 2, claudecode.Better)
+	keepNewest(filepath.Join(ToolsDir(), "bin"), 2, newerVersion, version)
 	parts, _ := filepath.Glob(filepath.Join(ToolsDir(), "bin", "*", ".part-*"))
 	for _, p := range parts {
 		if fi, err := os.Lstat(p); err == nil && time.Since(fi.ModTime()) > time.Hour {

@@ -24,7 +24,8 @@ var keep = struct {
 }
 
 // KeepCurrent keeps the Claude Code magpie downloaded at Claude Code's
-// newest release while magpie serves: a minute after it starts and every six
+// newest release, held at Highest (one over it steps back once), while
+// magpie serves: a minute after it starts and every six
 // hours after. Every run magpie starts sets DISABLE_AUTOUPDATER, so nothing
 // else updates it, and a container's download (in /config/cache, on the
 // volume) would otherwise stay at the version first installed, image
@@ -65,7 +66,8 @@ func keepOnce(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !newer(r.Version, v) {
+	back := OverHighest(v) && r.Version == Highest
+	if !back && !newer(r.Version, v) {
 		return "", nil
 	}
 	// no bound on the whole: a slow download still moving finishes, and
@@ -74,6 +76,11 @@ func keepOnce(ctx context.Context) (string, error) {
 	// been handed its path
 	if _, err := install(ctx, r, nil); err != nil {
 		return "", fmt.Errorf("Claude Code %s: %w", r.Version, err)
+	}
+	if back {
+		// Downloaded takes it over the one it replaces from now, and the
+		// next look removes that one
+		return fmt.Sprintf("Claude Code: magpie's download stepped back from %s to %s, the last that loads magpie's tap", v, r.Version), nil
 	}
 	return fmt.Sprintf("Claude Code: magpie's download updated from %s to %s", v, r.Version), nil
 }

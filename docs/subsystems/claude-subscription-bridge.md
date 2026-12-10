@@ -32,6 +32,16 @@ magpie downloaded none, when the machine has its own `claude`, or when
 download stayed at its first version across image updates). A failed look
 keeps the download as it is and is logged.
 
+The latest release is held at `claudecode.Highest` (2.1.337, T-344):
+from 2.1.339 Claude Code no longer loads what `BUN_OPTIONS` preloads, so
+the interactive helper's tap (below) is never loaded. `latest` names
+Highest's build when the channel is past it, `Downloaded` runs a version
+over Highest only when there is no other (`claudecode.Better`), and a
+download over Highest steps back to Highest once (`keepOnce`; the one
+over it is removed on the next look). The helper logs one line a run when
+a reply comes with the tap silent (`sayOff`): not loaded, or no
+`Bun.FetchSession` to tap.
+
 When the machine has more than one `claude` (`proc.FindTools`: every
 folder of PATH, then where installers put it), `claudecode.Own` runs the
 newest: an old npm install first on PATH and the one `claude update`

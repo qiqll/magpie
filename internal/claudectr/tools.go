@@ -14,7 +14,9 @@ import (
 	"github.com/yetone/magpie/internal/claudecode"
 )
 
-// UpdateTools puts the newest Claude Code for Linux, and magpie at
+// UpdateTools puts the newest Claude Code for Linux (held at
+// claudecode.Highest: a tools folder over it steps back, as newestClaude
+// takes Highest from then), and magpie at
 // version as a Linux build (magpieLinux; this magpie on a Linux host
 // when ""), in the tools folder, and keeps two versions of each.
 func UpdateTools(ctx context.Context, version, magpieLinux string, progress func(done int64)) (claude string, err error) {
@@ -42,8 +44,8 @@ func UpdateTools(ctx context.Context, version, magpieLinux string, progress func
 			return "", err
 		}
 	}
-	keepNewest(filepath.Join(ToolsDir(), "claude"), 2)
-	keepNewest(filepath.Join(ToolsDir(), "bin"), 2, version)
+	keepNewest(filepath.Join(ToolsDir(), "claude"), 2, claudecode.Better)
+	keepNewest(filepath.Join(ToolsDir(), "bin"), 2, newerVersion, version)
 	return r.Version, nil
 }
 
@@ -89,9 +91,9 @@ func copyHelper(from, dir string) error {
 	return err
 }
 
-// keepNewest removes all but the n newest version folders in dir, and
-// never one of keep.
-func keepNewest(dir string, n int, keep ...string) {
+// keepNewest removes all but the n newest version folders in dir, by
+// newer, and never one of keep.
+func keepNewest(dir string, n int, newer func(a, b string) bool, keep ...string) {
 	ents, _ := os.ReadDir(dir)
 	var vs []string
 	for _, e := range ents {
@@ -100,10 +102,10 @@ func keepNewest(dir string, n int, keep ...string) {
 		}
 	}
 	slices.SortFunc(vs, func(a, b string) int {
-		if newerVersion(a, b) {
+		if newer(a, b) {
 			return -1
 		}
-		if newerVersion(b, a) {
+		if newer(b, a) {
 			return 1
 		}
 		return 0

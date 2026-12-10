@@ -55,7 +55,8 @@ func exeName(goos string) string {
 var versionRe = lazyre.New(`^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$`)
 
 // Downloaded is the Claude Code magpie downloaded and its version, or ""
-// when there is none: the newest of Root's versions that has the binary.
+// when there is none: the newest of Root's versions that has the binary,
+// one over Highest only when there is no other.
 func Downloaded() (path, version string) {
 	ents, err := os.ReadDir(Root())
 	if err != nil {
@@ -70,11 +71,33 @@ func Downloaded() (path, version string) {
 		if st, err := os.Stat(p); err != nil || st.IsDir() {
 			continue
 		}
-		if version == "" || newer(v, version) {
+		if version == "" || Better(v, version) {
 			path, version = p, v
 		}
 	}
 	return path, version
+}
+
+// Highest is the newest Claude Code magpie downloads, keeps or runs in
+// its containers. From 2.1.339 Claude Code no longer loads what
+// BUN_OPTIONS preloads, so the helper's tap (claudetui's tap.go) is never
+// loaded: replies are told whole, the turn's safeguards and effort aren't
+// put in its requests, and the 5-hour and 7-day allowance each reply
+// tells is lost, so a container account's card reads nothing (T-344).
+// 2.1.337 is the last known to load it.
+const Highest = "2.1.337"
+
+// OverHighest is whether version v is after Highest: one magpie doesn't
+// download, and steps back from.
+func OverHighest(v string) bool { return newer(v, Highest) }
+
+// Better is whether version a is the one to run rather than b: the newer,
+// but never one over Highest while the other isn't.
+func Better(a, b string) bool {
+	if OverHighest(a) != OverHighest(b) {
+		return !OverHighest(a)
+	}
+	return newer(a, b)
 }
 
 // newer is whether version a is after b (numbers compared one by one).
@@ -137,7 +160,7 @@ type Release struct {
 }
 
 // Latest asks for the newest release (the "latest" channel, Claude Code's
-// own default) and its build for this machine.
+// own default), held at Highest, and its build for this machine.
 func Latest(ctx context.Context) (Release, error) {
 	return latest(ctx, runtime.GOOS, runtime.GOARCH, libc.Musl())
 }
@@ -155,6 +178,9 @@ func latest(ctx context.Context, goos, goarch string, musl bool) (Release, error
 	if !versionRe.MatchString(v) {
 		// an HTML page in its place: a region downloads.claude.ai doesn't serve
 		return Release{}, fmt.Errorf("%s/latest didn't name a version (got %q): downloads.claude.ai may not be reachable from here", Base, short(v))
+	}
+	if OverHighest(v) {
+		v = Highest
 	}
 	b, err = get(ctx, Base+"/"+v+"/manifest.json", 1<<20)
 	if err != nil {
