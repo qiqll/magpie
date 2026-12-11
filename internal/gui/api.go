@@ -478,6 +478,9 @@ type settingsJSON struct {
 	// new subscription account warms up, in hours (T-354)
 	NewAccountWarmupFewest int `json:"newAccountWarmupFewest"`
 	NewAccountWarmupMost   int `json:"newAccountWarmupMost"`
+	// CompressChoices are the API key providers' models a foreign
+	// conversation may be compressed with (settings.CompressModel, T-358)
+	CompressChoices []modelRef `json:"compressChoices"`
 	// ShareTiers are the tiers user-tiers.json holds (its built-in ones
 	// without it), each with its share there, none while it can't be
 	// read; ShareProviders the providers a share can be set for, and
@@ -942,6 +945,7 @@ func settingsState() settingsJSON {
 	s.BindIdleDefault, s.BindIdleMost = settings.DefaultBindIdleHours, settings.BindIdleMost
 	s.SessionsHardFewest, s.SessionsHardMost = settings.SessionsHardFewest, settings.SessionsHardMost
 	s.NewAccountWarmupFewest, s.NewAccountWarmupMost = settings.NewAccountWarmupFewest, settings.NewAccountWarmupMost
+	s.CompressChoices = compressChoices()
 	s.ShareTiers, s.ShareProviders, s.ShareMost = shareTiers(), shareProviders(), settings.ShareMost
 	s.LowUseMost = settings.LowUseMost
 	s.AddrEnv = os.Getenv("MAGPIE_ADDR")
@@ -2158,6 +2162,47 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			return
 		}
 		s.NewAccountWarmupHours = in.Hours
+		if err := settings.Save(s); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
+	// the compression of a foreign conversation (T-358), as Settings ›
+	// Growth policy sets it: on, and the API key model it goes through (the
+	// cheapest one when none is named)
+	mux.HandleFunc("POST /api/settings/compress-foreign", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			On    bool   `json:"on"`
+			Model string `json:"model"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		s, err := settings.LoadChecked()
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		model := strings.TrimSpace(in.Model)
+		if model != "" && model != s.CompressModel {
+			if err := provider.CheckAPIModel(model); err != nil {
+				fail(rw, err)
+				return
+			}
+		}
+		if in.On && model == "" {
+			if model = s.CompressModel; model == "" {
+				cheap, ok := provider.CheapestAPIModel()
+				if !ok {
+					fail(rw, fmt.Errorf("no API key model to compress with: add a provider with an API key in Providers first"))
+					return
+				}
+				model = cheap
+			}
+		}
+		s.CompressForeign, s.CompressModel = in.On, model
 		if err := settings.Save(s); err != nil {
 			fail(rw, err)
 			return
@@ -4449,4 +4494,22 @@ func codexAppOut() *appOutJSON {
 		o.Until = &u
 	}
 	return o
+}
+
+// compressChoices are the API key providers' models a foreign conversation
+// may be compressed with (T-358): each on, with a key, by provider.
+func compressChoices() []modelRef {
+	out := []modelRef{}
+	for _, p := range provider.All() {
+		if p.Account != nil || !p.On() {
+			continue
+		}
+		if p.Key == "" && !slices.ContainsFunc(p.Keys, func(k provider.KeyAccount) bool { return k.Key != "" }) {
+			continue
+		}
+		for _, m := range p.Models {
+			out = append(out, modelRef{ID: p.ID + "/" + m, Name: m, Provider: p.ID, PName: p.Name, Icon: p.Icon})
+		}
+	}
+	return out
 }

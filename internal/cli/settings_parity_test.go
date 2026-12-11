@@ -311,6 +311,7 @@ var notYet = map[string]string{
 	"POST /api/settings/bind-idle":               S2, // api.go: Settings › Growth policy's idle time of a bound user (T-242)
 	"POST /api/settings/sessions-hard":           S2, // api.go: Settings › Growth policy's most conversations an account runs at once (T-346)
 	"POST /api/settings/account-warmup":          S2, // api.go: Settings › Growth policy's warm-up of a new account (T-354)
+	"POST /api/settings/compress-foreign":        S2, // api.go: Settings › Growth policy's compression of a conversation an account never answered (T-358)
 	"POST /api/settings/provider-shares":         S2, // api.go: Settings › Growth policy's users per account by provider (T-243)
 	"POST /api/settings/provider-low-use":        S2, // api.go: Settings › Growth policy's low use by provider (T-279)
 	"POST /api/settings/checkin-account":         S2, // api.go

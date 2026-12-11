@@ -240,7 +240,7 @@ function renderGrowth(s) {
   discard.onclick = () => { growthDraft = null; growthErr = ""; redraw(); };
   fv.append(save, discard);
   foot.append(fw, fv);
-  box.append(foot, growthIdleRow(s), growthSessionsHardRow(s), growthWarmupRow(s), growthSharesRow(s));
+  box.append(foot, growthIdleRow(s), growthSessionsHardRow(s), growthWarmupRow(s), growthCompressRow(s), growthSharesRow(s));
 }
 
 // growthIdleRow is how long a user bound to a provider's accounts (the
@@ -353,6 +353,46 @@ function growthWarmupRow(s) {
       .then((ns) => { prefs = state.settings = ns; status(t("Saved"), "ok", 1500); }, (e) => { if (sent === v) { sent = was; n.value = was; } statusErr(e); });
   };
   val.append(n);
+  row.append(who, val);
+  return row;
+}
+
+// growthCompressRow turns on the compression of a foreign conversation
+// (T-358): a long conversation this account never answered is first
+// compressed by an API key model into a Claude Code session of the
+// account's own, its summary and the last few turns, so the account never
+// receives someone else's history whole. The model is one of the API key
+// providers' models (compressChoices); turning it on with none picked
+// takes the cheapest, and the server says which. Off leaves every request
+// as it is.
+function growthCompressRow(s) {
+  const row = el("div", "row pref growth-compress");
+  const who = el("div", "who");
+  who.append(el("div", "name", t("Compress conversations that began elsewhere")),
+    el("div", "sub", t("On, a conversation this account never answered that arrives with a long history (100K tokens or more) is first compressed by an API key model into a Claude Code session of the account's own, the summary and the last few turns, so the account never receives someone else's history whole. Off sends every request as before. The conversation's text goes to that model: pick a cheap one of your own.")));
+  const val = el("div", "val");
+  const sel = el("select", "growth-compress-model");
+  sel.setAttribute("aria-label", t("Model the compression goes through"));
+  const auto = el("option", "", t("Automatic · the cheapest API key model"));
+  auto.value = "";
+  sel.append(auto);
+  for (const c of s.compressChoices || []) {
+    const o = el("option", "", c.name + (c.providerName ? " · " + c.providerName : ""));
+    o.value = c.id;
+    sel.append(o);
+  }
+  sel.value = s.compressModel || "";
+  // on is the switch as saved, not as the row was drawn: a model picked
+  // after it was turned on is saved with it on (the row's s is stale then)
+  let on = !!s.compressForeign;
+  const save = (want) => {
+    on = want;
+    return writingPrefs(api("settings/compress-foreign", { on, model: sel.value }))
+      .then((ns) => { prefs = state.settings = ns; on = !!ns.compressForeign; sel.value = ns.compressModel || ""; status(t("Saved"), "ok", 1500); }, statusErr);
+  };
+  sel.onchange = () => save(on);
+  const seg = segs([["off", t("Off")], ["on", t("On")]], s.compressForeign ? "on" : "off", (v) => save(v === "on"));
+  val.append(seg, sel);
   row.append(who, val);
   return row;
 }

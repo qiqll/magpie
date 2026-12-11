@@ -1006,7 +1006,7 @@ func (b *subscriptionBridge) start(ctx context.Context, req *Request, model, con
 	var full *claudeFull
 	var refused *cliSchemaRefused
 	var tui *tuiRefusal
-	if err != nil && (from != nil || req.replayed) && !errors.As(err, &full) && !errors.As(err, &refused) && !errors.As(err, &tui) && ctx.Err() == nil {
+	if err != nil && (from != nil || req.replayed) && !req.compressed && !errors.As(err, &full) && !errors.As(err, &refused) && !errors.As(err, &tui) && ctx.Err() == nil {
 		log.Printf("claude: Claude Code could not go on from the conversation's saved session (%v); a new one is told the whole conversation", err)
 		req.branch, req.told = nil, true
 		return b.startTrusted(ctx, req, model, configDir, owner, nil)
@@ -7610,6 +7610,22 @@ func (s *Server) serveClaudeSubscription(w http.ResponseWriter, r *http.Request,
 				// gone while it waited: the /compact goes on, and its
 				// session waits on the shelf for the client's retry
 				return nil, nil, err
+			}
+			if from == nil {
+				// a conversation this account has never answered, long
+				// enough that one account receiving it looks like an
+				// account passed between people: an API key model
+				// summarizes what came before its last turns, and the
+				// turn goes on from that session (compressForeign). A
+				// failure is the turn's: it is not sent whole instead
+				from, err = s.compressForeign(ctx, req, p, p.OwnModelID(model), dir, kept)
+				if err != nil {
+					return nil, nil, err
+				}
+				if from != nil {
+					req.replayed, req.compressed = true, true
+					defer from.discard() // unless the run took it
+				}
 			}
 		}
 		// Claude Code is asked for the model by Anthropic's id, not one

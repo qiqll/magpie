@@ -251,9 +251,11 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	twelve := 12
 	was.BindIdleHours = &twelve // Settings › Growth policy's settings/bind-idle (T-242)
 	hardTwo := 2
-	was.SessionsHard = &hardTwo                                           // and its settings/sessions-hard (T-346)
+	was.SessionsHard = &hardTwo // and its settings/sessions-hard (T-346)
 	warmDay := 24
 	was.NewAccountWarmupHours = &warmDay                                  // and its settings/account-warmup (T-354)
+	was.CompressForeign = true                                            // and its settings/compress-foreign, the compression of a foreign conversation (T-358)
+	was.CompressModel = "probe/cheap"                                     // the model that compression asks, saved with it
 	was.ProviderShares = map[string]map[string]int{"codex": {"free": 10}} // and its settings/provider-shares (T-243)
 	was.ProviderLowUse = map[string]int{"codex": 10}                      // and its settings/provider-low-use (T-279)
 	was.MTLS = true                                                       // Network and sharing's settings/mtls

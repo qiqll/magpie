@@ -634,6 +634,20 @@ type Settings struct {
 	// warmed account, or the account the conversation was on, takes it.
 	// Set on its own (settings/account-warmup) from Settings › Growth policy.
 	NewAccountWarmupHours *int `json:"newAccountWarmupHours,omitempty"`
+	// CompressForeign turns on T-358: a conversation this account never
+	// answered, which reaches it with a long history already, is first
+	// compressed by CompressModel (an API key provider's model) into a
+	// Claude Code session of its own (summary and the last turns), and the
+	// account goes on from that. Off, as by default, every request is sent
+	// as before. Set on its own (settings/compress-foreign) from Settings ›
+	// Growth policy.
+	CompressForeign bool `json:"compressForeign,omitempty"`
+	// CompressModel is the "provider/model" the compression goes through
+	// (CheckAPIModel: a provider with an API key, never a subscription).
+	// Kept while the switch is off, so turning it on again uses the same
+	// model; turning it on with none saved picks the cheapest API key
+	// model (provider.CheapestAPIModel).
+	CompressModel string `json:"compressModel,omitempty"`
 	// ProviderShares is how many users an account of a provider may be
 	// bound to, by the user's tier (gateway --bind=user, T-243): provider
 	// id → tier name → share (1 its user's alone, 0 no

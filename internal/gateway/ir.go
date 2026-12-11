@@ -250,6 +250,11 @@ type Request struct {
 	// replayed: the run started was given the conversation as a
 	// transcript (replaySession)
 	replayed bool
+	// compressed: the turn's conversation was compressed first
+	// (compressForeign, T-358), so a run that can't go on from its
+	// session refuses the turn rather than being told the conversation
+	// whole, which is what compression is for
+	compressed bool
 	// interactive, for the Claude bridge, is that the run answering this
 	// request is Claude Code's interactive mode, not claude -p: what a
 	// refusal it ends in is told with (thirdPartyRefused, #4503)
