@@ -626,6 +626,14 @@ type Settings struct {
 	// ramping up. Set on its own (settings/sessions-hard) from Settings ›
 	// Growth policy.
 	SessionsHard *int `json:"sessionsHard,omitempty"`
+	// NewAccountWarmupHours is how long after its first use a subscription
+	// account is still warming up (T-354): nil for none, as by default, and
+	// so is 0 or less (written by hand). While warming it is not given a
+	// conversation that already carries a long history (gateway/affinity.go
+	// warmupAside), which is what an account passed around looks like; a
+	// warmed account, or the account the conversation was on, takes it.
+	// Set on its own (settings/account-warmup) from Settings › Growth policy.
+	NewAccountWarmupHours *int `json:"newAccountWarmupHours,omitempty"`
 	// ProviderShares is how many users an account of a provider may be
 	// bound to, by the user's tier (gateway --bind=user, T-243): provider
 	// id → tier name → share (1 its user's alone, 0 no
@@ -3608,6 +3616,24 @@ func (s Settings) SessionsHardCap() int {
 		return 0
 	}
 	return min(*s.SessionsHard, SessionsHardMost)
+}
+
+// NewAccountWarmupFewest and NewAccountWarmupMost bound how long a
+// subscription account warms up (NewAccountWarmupHours, T-354): 1 hour to
+// 30 days. None is no warm-up.
+const (
+	NewAccountWarmupFewest = 1
+	NewAccountWarmupMost   = 24 * 30
+)
+
+// NewAccountWarmup is how long after its first use a subscription account
+// is still warming up (NewAccountWarmupHours, T-354), 0 for none: unset,
+// or 0 or less, as a file edited by hand may hold.
+func (s Settings) NewAccountWarmup() time.Duration {
+	if s.NewAccountWarmupHours == nil || *s.NewAccountWarmupHours < NewAccountWarmupFewest {
+		return 0
+	}
+	return time.Duration(min(*s.NewAccountWarmupHours, NewAccountWarmupMost)) * time.Hour
 }
 
 // ShareMost is the most users a provider's share for a tier

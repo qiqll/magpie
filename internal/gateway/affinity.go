@@ -1325,6 +1325,56 @@ func sessionsAside(key string, cs []candidate, pl planned) (_ []candidate, _ pla
 	return cs, pl, moved
 }
 
+// warmupLong is how large a conversation, in tokens, a new account still
+// warming up isn't given (warmupAside, T-354): as large as one worth
+// compacting before it moves to another account (compactFrom).
+const warmupLong = compactFrom
+
+// warmupAside puts after the others, for a conversation that starts here
+// with a long history already (tokens, at least warmupLong), the
+// subscription accounts still warming up (provider.AccountWarming,
+// T-354): their first requests being conversations hundreds of messages
+// long is what an account passed between people looks like, where a new
+// conversation grows on it turn by turn. A key, and an account warmed up,
+// keep their place, each group in routing's order; with every account
+// still warming, the order stands, served as before. warming says which
+// were put back.
+func warmupAside(cs []candidate, pl planned, tokens int) (_ []candidate, _ planned, warming int) {
+	warmup := provider.AccountWarmup()
+	if warmup <= 0 || tokens < warmupLong || len(cs) < 2 || len(pl.order) < len(cs) {
+		return cs, pl, 0
+	}
+	now := time.Now()
+	fresh := make([]bool, len(cs))
+	for i, c := range cs {
+		if a := c.p.Account; a != nil && provider.AccountWarming(c.p.ID, a.User, now, warmup) {
+			fresh[i] = true
+			warming++
+		}
+	}
+	if warming == 0 || warming == len(cs) || !fresh[0] {
+		// nothing to move: none warming, all of them, or the first warm
+		return cs, pl, 0
+	}
+	outC, outO := make([]candidate, 0, len(cs)), make([]Weighed, 0, len(pl.order))
+	for _, back := range []bool{false, true} {
+		for i := range cs {
+			if fresh[i] == back {
+				outC, outO = append(outC, cs[i]), append(outO, pl.order[i])
+			}
+		}
+	}
+	outO = append(outO, pl.order[len(cs):]...)
+	if slices.ContainsFunc(pl.order, func(w Weighed) bool { return w.Turn }) {
+		// In turn marks the one it is this turn's
+		for j := range outO {
+			outO[j].Turn = j == 0
+		}
+	}
+	pl.order = outO
+	return outC, pl, warming
+}
+
 // heldOnLocked is how the conversations the gateway holds are counted by
 // the key or account its stick names (stick.who), from sticks.m and
 // sticks.opening, with sticks held: those answered within heldFor and

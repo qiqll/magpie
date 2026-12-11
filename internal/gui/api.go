@@ -474,6 +474,10 @@ type settingsJSON struct {
 	// conversations an account runs at once (T-346)
 	SessionsHardFewest int `json:"sessionsHardFewest"`
 	SessionsHardMost   int `json:"sessionsHardMost"`
+	// NewAccountWarmupFewest and NewAccountWarmupMost bound how long a
+	// new subscription account warms up, in hours (T-354)
+	NewAccountWarmupFewest int `json:"newAccountWarmupFewest"`
+	NewAccountWarmupMost   int `json:"newAccountWarmupMost"`
 	// ShareTiers are the tiers user-tiers.json holds (its built-in ones
 	// without it), each with its share there, none while it can't be
 	// read; ShareProviders the providers a share can be set for, and
@@ -937,6 +941,7 @@ func settingsState() settingsJSON {
 	s.GrowthPolicyList, s.GrowthInEffect = s.Settings.GrowthPoliciesAll(), g.ID
 	s.BindIdleDefault, s.BindIdleMost = settings.DefaultBindIdleHours, settings.BindIdleMost
 	s.SessionsHardFewest, s.SessionsHardMost = settings.SessionsHardFewest, settings.SessionsHardMost
+	s.NewAccountWarmupFewest, s.NewAccountWarmupMost = settings.NewAccountWarmupFewest, settings.NewAccountWarmupMost
 	s.ShareTiers, s.ShareProviders, s.ShareMost = shareTiers(), shareProviders(), settings.ShareMost
 	s.LowUseMost = settings.LowUseMost
 	s.AddrEnv = os.Getenv("MAGPIE_ADDR")
@@ -2126,6 +2131,33 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			return
 		}
 		s.SessionsHard = in.Cap
+		if err := settings.Save(s); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
+	// how long a new subscription account warms up (T-354), as Settings ›
+	// Growth policy sets it: null for none, a long conversation already
+	// under way not put on an account still warming up
+	mux.HandleFunc("POST /api/settings/account-warmup", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Hours *int `json:"hours"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		if in.Hours != nil && (*in.Hours < settings.NewAccountWarmupFewest || *in.Hours > settings.NewAccountWarmupMost) {
+			fail(rw, fmt.Errorf("an account warms up %d to %d hours, not %d", settings.NewAccountWarmupFewest, settings.NewAccountWarmupMost, *in.Hours))
+			return
+		}
+		s, err := settings.LoadChecked()
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		s.NewAccountWarmupHours = in.Hours
 		if err := settings.Save(s); err != nil {
 			fail(rw, err)
 			return

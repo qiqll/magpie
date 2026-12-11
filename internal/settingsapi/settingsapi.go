@@ -406,6 +406,7 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.AuthHoldHours = cur.AuthHoldHours   // and the hold after authentication_failed (auth-holds/hours)
 	in.BindIdleHours = cur.BindIdleHours   // and when an idle user's accounts are let go (bind-idle, T-242)
 	in.SessionsHard = cur.SessionsHard     // and the hard cap on conversations at once (sessions-hard, T-346)
+	in.NewAccountWarmupHours = cur.NewAccountWarmupHours // and how long a new account warms up (account-warmup, T-354)
 	in.ProviderShares = cur.ProviderShares // and each provider's users per account (provider-shares, T-243)
 	in.ProviderLowUse = cur.ProviderLowUse // and the low use that seats one more free user (provider-low-use, T-279)
 	in.Brand = cur.Brand                   // set by hand in settings.json (T-301)

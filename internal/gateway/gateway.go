@@ -4264,6 +4264,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		gt.spread(scope, stuck, leadOn)
 	}
 	sessionsMoved := false
+	if aff.afresh() && pin == "" && !subagentWithLead(stuck) {
+		// a conversation that reaches magpie with a long history already
+		// doesn't start on a subscription account still warming up while a
+		// warmed one can take it (T-354): one answered keeps its account
+		// (not afresh), a pin is the user's own, a subagent goes with its
+		// lead. The body's size stands for the history (as estimate does).
+		var warming int
+		if cands, pl, warming = warmupAside(cands, pl, len(plain)/4); warming > 0 {
+			sessionsMoved = true
+		}
+	}
 	if aff.afresh() && pin == "" && mode != provider.AffinityStrict && mode != provider.AffinityTurn && !strings.Contains(stuck, "|agent:") {
 		// a conversation starting, or starting over, doesn't go to an
 		// account the growth policy already holds at its sessions cap
@@ -4276,7 +4287,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// with every account at its cap the order stands, served as before
 		var ahead int
 		cands, pl, ahead = sessionsAside(stuck, cands, pl)
-		sessionsMoved = ahead > 0
+		sessionsMoved = sessionsMoved || ahead > 0
 	}
 	// the hard cap's count, when it holds this conversation (T-346): the
 	// fallbacks that bring an account back after this plan (unlistedNext,

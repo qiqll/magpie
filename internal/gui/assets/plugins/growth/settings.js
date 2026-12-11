@@ -240,7 +240,7 @@ function renderGrowth(s) {
   discard.onclick = () => { growthDraft = null; growthErr = ""; redraw(); };
   fv.append(save, discard);
   foot.append(fw, fv);
-  box.append(foot, growthIdleRow(s), growthSessionsHardRow(s), growthSharesRow(s));
+  box.append(foot, growthIdleRow(s), growthSessionsHardRow(s), growthWarmupRow(s), growthSharesRow(s));
 }
 
 // growthIdleRow is how long a user bound to a provider's accounts (the
@@ -313,6 +313,43 @@ function growthSessionsHardRow(s) {
     const was = sent;
     sent = v;
     writingPrefs(api("settings/sessions-hard", { cap: v === "" ? null : +v }))
+      .then((ns) => { prefs = state.settings = ns; status(t("Saved"), "ok", 1500); }, (e) => { if (sent === v) { sent = was; n.value = was; } statusErr(e); });
+  };
+  val.append(n);
+  row.append(who, val);
+  return row;
+}
+
+// growthWarmupRow is how long a new subscription account warms up
+// (T-354), saved at once (settings/account-warmup) apart from the
+// policies' draft: empty for none. While it warms, a conversation that
+// reaches magpie with a long history already (100K tokens or more) starts
+// on a warmed account instead, when one can take it; a new conversation
+// still starts there and grows on it.
+function growthWarmupRow(s) {
+  const least = s.newAccountWarmupFewest || 1, most = s.newAccountWarmupMost || 720;
+  const row = el("div", "row pref growth-warmup");
+  const who = el("div", "who");
+  who.append(el("div", "name", t("New account warm-up (hours)")),
+    el("div", "sub", t("For this many hours after its first request, a subscription account isn't given a conversation that already carries a long history (100K tokens or more): that goes to a warmed account when one can take it. New conversations still start on it and grow there. Empty is no warm-up, as before.")));
+  const val = el("div", "val");
+  const n = input(s.newAccountWarmupHours == null ? "" : String(s.newAccountWarmupHours), "", "number");
+  n.classList.add("growth-warmup-n");
+  n.min = String(least);
+  n.max = String(most);
+  n.step = "1";
+  n.setAttribute("aria-label", t("Hours a new account warms up"));
+  let sent = n.value;
+  n.onchange = () => {
+    const v = n.value.trim();
+    if (v !== "" && (!/^\d+$/.test(v) || +v < least || +v > most)) {
+      status(t("Warm-up is 1 to {n} hours, or none", { n: most }), "err");
+      n.value = sent;
+      return;
+    }
+    const was = sent;
+    sent = v;
+    writingPrefs(api("settings/account-warmup", { hours: v === "" ? null : +v }))
       .then((ns) => { prefs = state.settings = ns; status(t("Saved"), "ok", 1500); }, (e) => { if (sent === v) { sent = was; n.value = was; } statusErr(e); });
   };
   val.append(n);
