@@ -574,7 +574,12 @@ JSON
 - `TZ` 要写 IANA 名字，如 `Asia/Singapore`、`Asia/Shanghai`。写成
   `Singapore/Singapore` 这种不存在的名字不会报错，容器悄悄按 UTC 走。核对：
   `docker exec <容器> sh -c 'date; date -u'` 两行应差出时差。
-- `LANG` 镜像里只生成了 `en_US.UTF-8`；写别的语言不报错，但不生效。
+- `LANG`（和 `LC_*`）可以每个账号写自己的，比如 `de_DE.UTF-8`：`claude-ctr image build` 会把配置里
+  所有账号写到的 UTF-8 语言一起生成进镜像（总带 `en_US.UTF-8`）。镜像的 tag 随语言列表变，所以
+  **新增一种语言后要重跑 `claude-ctr image build`**，容器在空闲时按新镜像重建（或 `claude-ctr
+  recreate <邮箱>`）；没重建镜像前，容器起不来，会提示去 build。写成非 UTF-8 或拼不对的名字
+  （如 `de_DE`、`German`）build 和启动都会报错并指出是哪个账号。核对：
+  `docker exec <容器> sh -c 'locale -a; echo $LANG'`。
 - 出口 IP 不在这个文件里：容器只经 magpie 的代理出网，用的是 magpie 里给
   Claude 配的代理，所有账号共用。
 - 内核版本（`uname -r`）是服务器自己的，容器改不了，Claude 会看到。阿里云的

@@ -63,7 +63,7 @@ func claudeCtrCmd(args []string) error {
 		if err := claudectr.BuildImage(context.Background(), c); err != nil {
 			return err
 		}
-		fmt.Println(green.Render("✓"), "built", claudectr.DefaultImage())
+		fmt.Println(green.Render("✓"), "built", c.DefaultImage())
 		return nil
 	case "tools":
 		return claudeCtrTools(args[1:])

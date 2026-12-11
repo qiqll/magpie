@@ -88,8 +88,9 @@ type Target struct {
 // Prefix starts every container's name: the brand's, then -claude-.
 func Prefix() string { return brand.Name() + "-claude-" }
 
-// DefaultImage is the image `magpie claude-ctr image build` makes.
-func DefaultImage() string { return brand.Name() + "-claude-base:" + dockerfileSum() }
+// DefaultImage is the image `magpie claude-ctr image build` makes for a
+// file that names no locale but en_US.UTF-8 (Config.DefaultImage).
+func DefaultImage() string { return Config{}.DefaultImage() }
 
 // DefaultNetwork is the network the containers are on unless the file
 // names one.
@@ -131,7 +132,7 @@ func NewTarget(c Config, configDir, hostWork, version string) (*Target, error) {
 		HostWork: hostWork, Every: 2000, TTL: 15000, Pids: ctrPids,
 	}
 	if t.Image == "" {
-		t.Image = DefaultImage()
+		t.Image = c.DefaultImage()
 	}
 	if t.Network == "" {
 		t.Network = DefaultNetwork()

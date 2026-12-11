@@ -54,7 +54,7 @@ func NewSignIn(c Config) (*LoginSpec, error) {
 	}
 	l := &LoginSpec{Docker: c.Docker, Image: c.Image, Network: c.Network, Spec: spec, Tools: ToolsDir()}
 	if l.Image == "" {
-		l.Image = DefaultImage()
+		l.Image = c.DefaultImage()
 	}
 	if l.Network == "" {
 		l.Network = DefaultNetwork()

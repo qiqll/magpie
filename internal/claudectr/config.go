@@ -65,7 +65,7 @@ type Docker struct {
 func (c Config) policy() policy {
 	p := policy{image: c.Image, network: c.Network}
 	if p.image == "" {
-		p.image = DefaultImage()
+		p.image = c.DefaultImage()
 	}
 	if p.network == "" {
 		p.network = DefaultNetwork()
