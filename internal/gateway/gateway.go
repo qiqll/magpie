@@ -4299,7 +4299,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// start is counted in the same hold of sticks that counted
 		// (hardCapLeft, sticks.opening), so conversations beginning
 		// together don't all read one empty count.
-		full := false
+		// a long conversation with no warmed account left after the cap's
+		// drops doesn't fall to one still warming up (T-354 review H1):
+		// warmupAside put those behind the warmed ones, and a cap dropping
+		// the warmed one would otherwise make a new account's first request
+		// the long conversation it is there to keep off it. Refused, as
+		// when none is left. Every candidate warming from the start keeps
+		// the order, served as warmupAside leaves it (only new accounts).
+		longBody := pin == "" && provider.AccountWarmup() > 0 && len(plain)/4 >= warmupLong
+		anyWarmed := longBody && slices.ContainsFunc(cands, func(c candidate) bool { return !warmingAccount(c) })
+		full, warmingFull := false, false
 		if pin != "" {
 			if pc, ppl, st, _, _ := pinTo(pin, cands, pl, from, !keyHeld && !accHeld && !s.bind.byUser()); st == 0 && len(pc) > 0 {
 				var left []candidate
@@ -4311,6 +4320,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			cands, pl, capped = hardCapLeft(stuck, cands, pl, hard)
 			full = had > 0 && len(cands) == 0
 		}
+		if !full && anyWarmed {
+			if !slices.ContainsFunc(cands, func(c candidate) bool { return !warmingAccount(c) }) {
+				full, warmingFull = true, true
+			}
+		}
 		if full {
 			// the conversation isn't sent, so it isn't held anywhere
 			opened(stuck)
@@ -4321,6 +4335,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 					one = ""
 				}
 				said = fmt.Sprintf("at most %d conversation%s run at once on each account, and every account that serves %s is at it: try again when one ends", hard, one, call.Model)
+			}
+			if warmingFull {
+				said = fmt.Sprintf("the accounts that may take a conversation as long as this on %s are at their cap, and the rest are still warming up: try again later", call.Model)
+			}
+			if pin != "" {
+				said = fmt.Sprintf("the account %s is kept on runs as many conversations at once as it may: try again when one ends", pin)
 			}
 			call.Status, call.Error = http.StatusTooManyRequests, said
 			w.Header().Set("Retry-After", "60")
@@ -6646,7 +6666,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			var nextW []Weighed
 			next, nextW, unlisted, unlistedW = unlistedNext(unlisted, unlistedW, key)
 			next, nextW = gt.keep(next, nextW, seen) // a group's user's own alone
-			// and none of them at its hard cap: this conversation began
+			// and none of them at its cap of conversations at once: this conversation began
 			// under the cap, and doesn't begin one on an account the plan
 			// left at it (T-349)
 			next, nextW = hardCapSpare(capped, next, nextW)
@@ -6845,7 +6865,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// the user lets spend its resets by itself, its week used up,
 			// spends one and is asked again
 			autoReset = true
-			// an account at its hard cap can't take this conversation, no
+			// an account at its cap of conversations at once can't take this conversation, no
 			// more than one the plan left there at its start: it isn't
 			// asked, and doesn't spend a reset of its own for it (T-349)
 			resetHeld, _ := hardCapSpare(capped, gt.only(pl.held), nil)

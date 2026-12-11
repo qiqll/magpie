@@ -187,3 +187,37 @@ func TestNewAccountWarmupCapsKeepTheWarmedAhead(t *testing.T) {
 		t.Fatalf("left %v, want the other warmed one first, then the one warming", got)
 	}
 }
+
+// A long conversation doesn't fall to the account still warming when the
+// warmed one that may take it is at its cap (T-354 review H1, after
+// T-356): with a warmed account at its policy's cap and only a warming one
+// left, the request is refused with 429 and tried on nobody, rather than
+// make a new account's first request the very conversation it is there to
+// keep off it.
+func TestNewAccountWarmupRefusesWhenOnlyWarmingAccountsAreLeft(t *testing.T) {
+	codexSignedIn(t, "spare@example.com")
+	b := newResetBackend(t)
+	if err := provider.SetRouting("codex", provider.Ordered); err != nil {
+		t.Fatal(err)
+	}
+	provider.All()
+	growthUsage(t, map[string]float64{"me@example.com": 10, "spare@example.com": 10}, nil)
+	growthSessionsDefault(t, new(1))
+	usedAgo(t, "codex", "me@example.com", 10*24*time.Hour)
+	usedAgo(t, "codex", "spare@example.com", time.Minute) // added a minute ago: warming
+	accountWarmup(t, new(24))
+	// me (warmed) holds one conversation, at its cap of 1
+	if got := sessionsTried(t, b, sessionsBody("held", false)); got != "acct-1" {
+		t.Fatalf("the first conversation: %s", got)
+	}
+	b.mu.Lock()
+	b.tried = nil
+	b.mu.Unlock()
+	code, body := sessionsPost(t, warmupLongBody("long-foreign"))
+	if code != 429 || !strings.Contains(body, "still warming up") {
+		t.Fatalf("a long one with only the warming account left: %d %s", code, body)
+	}
+	if tried, _ := b.seen(); tried != "" {
+		t.Fatalf("the refused conversation was tried on %s", tried)
+	}
+}

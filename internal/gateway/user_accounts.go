@@ -706,8 +706,9 @@ type UserBound struct {
 	caps convCaps
 }
 
-// atCap says c's account runs the hard cap of conversations at once in the
-// count u's conversation started with (capHeld): no spare for it there.
+// atCap says c's account runs its cap of conversations at once (the hard
+// cap or its policy's, convCaps) in the count u's conversation started with:
+// no spare for it there.
 func (u *UserBound) atCap(c candidate) bool {
 	return u.caps.full(c)
 }
@@ -1896,7 +1897,7 @@ func growUser(u *UserBound, pool []candidate, poolPl planned, cands []candidate,
 	}
 	uses := seatUsesBy(u.key, u.pid, tiers, u.User, budget, u.tier.Share)
 	uses.withLowUse(low)
-	// an account at the hard cap of conversations at once isn't picked,
+	// an account at its cap of conversations at once isn't picked,
 	// as one the user is on already isn't: this conversation can't start
 	// there, and the user isn't bound to it for one it can't take (T-349)
 	skip := now

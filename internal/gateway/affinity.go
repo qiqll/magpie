@@ -1228,6 +1228,15 @@ func leastCap(hard int, c candidate) int {
 	return n
 }
 
+// warmingAccount is whether c is a subscription account still warming up
+// (T-354), as warmupAside reads it.
+func warmingAccount(c candidate) bool {
+	if c.p.Account == nil {
+		return false
+	}
+	return provider.AccountWarming(c.p.ID, c.p.Account.User, time.Now(), provider.AccountWarmup())
+}
+
 // full is whether c is an account already running its cap in the count
 // the conversation was let through with.
 func (k convCaps) full(c candidate) bool {
@@ -1276,10 +1285,18 @@ func hardCapLeft(key string, cs []candidate, pl planned, hard int) ([]candidate,
 	// for a policy's, and a read waits for files where nothing under this
 	// lock may
 	k.caps = make(map[string]int, len(cs))
+	capped := false
 	for _, c := range cs {
 		if c.p.Account != nil {
-			k.caps[c.who()] = leastCap(hard, c)
+			if k.caps[c.who()] = leastCap(hard, c); k.caps[c.who()] > 0 {
+				capped = true
+			}
 		}
+	}
+	if !capped {
+		// no account here may run a conversation at once: nothing to count
+		// (a policy set for accounts not in this plan, or all graduated)
+		return cs, pl, convCaps{}
 	}
 	out, order := make([]candidate, 0, len(cs)), make([]Weighed, 0, len(pl.order))
 	now := time.Now()
@@ -1559,8 +1576,8 @@ func leastHeldAt(scope, key string, cs []candidate, pl planned, spentLast, ready
 			if n := caps[c.who()]; n > 0 && onAll[c.who()] >= n {
 				// at the sessions cap its growth policy holds: a
 				// conversation starting here goes to one that isn't
-				// (T-335). With every open one at its cap, none is
-				// picked here and the order stands, never refused
+				// (T-335). With every open one at its cap, none is picked
+				// here, and hardCapLeft refuses the conversation (T-356)
 				continue
 			}
 		}
