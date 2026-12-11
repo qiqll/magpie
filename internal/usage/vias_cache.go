@@ -11,10 +11,13 @@ import (
 
 // viaLists is what the gateway sent each session's calls to, and when each
 // session's first call was: a list counted from any time at or before that
-// first call is the same list.
+// first call is the same list. accounts is the subscription accounts that
+// answered each session's calls (ViaIndex.AccountsOf), the most calls
+// first.
 type viaLists struct {
-	m     map[string][]Via
-	first map[string]time.Time
+	m        map[string][]Via
+	first    map[string]time.Time
+	accounts map[string][]string
 }
 
 // viasCache keeps one index of the whole log, which answers every since a
@@ -35,7 +38,7 @@ var viasCache struct {
 		version uint64
 		clients string
 		since   time.Time
-		m       map[string][]Via
+		l       *viaLists
 	}
 }
 
@@ -62,7 +65,22 @@ func (x ViaIndex) Of(key string) []Via {
 	if x.since.IsZero() || !x.all.first[key].Before(x.since) {
 		return slices.Clone(vs)
 	}
-	return slices.Clone(x.window()[key])
+	return slices.Clone(x.windowLists().m[key])
+}
+
+// AccountsOf is the subscription accounts that answered one session's
+// calls ("agent|id") since the index's time, the most calls first; nil
+// for a session answered by none (a key, or a call recorded before the
+// account was kept).
+func (x ViaIndex) AccountsOf(key string) []string {
+	as, ok := x.all.accounts[key]
+	if !ok {
+		return nil
+	}
+	if x.since.IsZero() || !x.all.first[key].Before(x.since) {
+		return slices.Clone(as)
+	}
+	return slices.Clone(x.windowLists().accounts[key])
 }
 
 // Len is how many sessions have a list.
@@ -79,20 +97,20 @@ func (x ViaIndex) Len() int {
 	return n
 }
 
-// window is the lists counted from the index's since, for a session that
-// had calls before it.
-func (x ViaIndex) window() map[string][]Via {
+// windowLists is the lists counted from the index's since, for a session
+// that had calls before it.
+func (x ViaIndex) windowLists() *viaLists {
 	viasCache.Lock()
 	defer viasCache.Unlock()
 	w := &viasCache.window
-	if w.m != nil && w.version == x.snapshot.version && w.clients == x.clients && w.since.Equal(x.since) {
-		return w.m
+	if w.l != nil && w.version == x.snapshot.version && w.clients == x.clients && w.since.Equal(x.since) {
+		return w.l
 	}
-	m := buildVias(x.snapshot, x.since, x.renames).m
+	l := buildVias(x.snapshot, x.since, x.renames)
 	if x.snapshot.complete() {
-		w.version, w.clients, w.since, w.m = x.snapshot.version, x.clients, x.since, m
+		w.version, w.clients, w.since, w.l = x.snapshot.version, x.clients, x.since, l
 	}
-	return m
+	return l
 }
 
 func cachedVias(since time.Time) ViaIndex {
@@ -143,7 +161,7 @@ func foldVias(snapshot *logSnapshot, renames provider.Renames, clients string, p
 	blocks := snapshot.blocks
 	cut := max(len(blocks)-1, 0)
 	if pre == nil || pre.clients != clients || pre.n > cut || pre.n > 0 && blocks[pre.n-1] != pre.last {
-		pre = &viaPrefix{clients: clients, counted: map[string]viaAcc{}, lists: &viaLists{m: map[string][]Via{}, first: map[string]time.Time{}}}
+		pre = &viaPrefix{clients: clients, counted: map[string]viaAcc{}, lists: &viaLists{m: map[string][]Via{}, first: map[string]time.Time{}, accounts: map[string][]string{}}}
 	} else if pre.n > 0 {
 		viaFolds++
 	}

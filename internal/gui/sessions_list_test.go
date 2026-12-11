@@ -8,8 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/yetone/magpie/internal/sessions"
+	"github.com/yetone/magpie/internal/usage"
 )
 
 // The Sessions page draws a session count taken from every session beside its
@@ -42,12 +44,17 @@ func TestSessionsListIsAsLongAsTheCount(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", claude)
 	sessions.Reset()
 	t.Cleanup(sessions.Reset)
+	// the oldest session was answered by a subscription account, which the
+	// list's row names as the Sessions page marks it
+	const answered = 0
+	usage.Append(usage.Record{Time: time.Now(), Agent: "claude", Session: fmt.Sprintf("%08d-1111-2222-3333-444444444444", answered), Provider: "claude", Model: "claude-sonnet-5", ProviderAccount: "me@example.com", Status: 200})
 
 	mux := http.NewServeMux()
 	sessionRoutes(mux, folderOnly{})
 	get := func(q string) []struct {
-		ID   string `json:"id"`
-		When int64  `json:"t"`
+		ID       string   `json:"id"`
+		When     int64    `json:"t"`
+		Accounts []string `json:"accounts"`
 	} {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/sessions"+q, nil))
@@ -56,8 +63,9 @@ func TestSessionsListIsAsLongAsTheCount(t *testing.T) {
 		}
 		var out struct {
 			Sessions []struct {
-				ID   string `json:"id"`
-				When int64  `json:"t"`
+				ID       string   `json:"id"`
+				When     int64    `json:"t"`
+				Accounts []string `json:"accounts"`
 			} `json:"sessions"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
@@ -69,6 +77,19 @@ func TestSessionsListIsAsLongAsTheCount(t *testing.T) {
 	all := get("")
 	if len(all) != n {
 		t.Fatalf("the list holds %d sessions, want %d (every one of them)", len(all), n)
+	}
+	// the row keeps the subscription account that answered it
+	got := ""
+	for _, s := range all {
+		if s.ID == fmt.Sprintf("%08d-1111-2222-3333-444444444444", answered) {
+			if len(s.Accounts) != 1 {
+				t.Fatalf("the answered session names %q", s.Accounts)
+			}
+			got = s.Accounts[0]
+		}
+	}
+	if got != "me@example.com" {
+		t.Fatalf("the answered session's account %q, want me@example.com", got)
 	}
 	// newest first by last activity: the last one written is the first listed
 	for i := 1; i < len(all); i++ {

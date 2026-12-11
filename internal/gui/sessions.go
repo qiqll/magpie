@@ -38,6 +38,11 @@ type sessionJSON struct {
 	sessions.Session
 	Name string `json:"name"`
 	Icon string `json:"icon"`
+	// Accounts are the subscription accounts that answered its calls, the
+	// most calls first, as the gateway recorded them (Record.ProviderAccount).
+	// None for a session no account answered (a key, or no call through
+	// magpie), so the page marks only the sessions it can name one for.
+	Accounts []string `json:"accounts,omitempty"`
 	// Via: the models the gateway sent its calls to, at the reasoning
 	// each was asked for, when it went through magpie
 	Via []usage.Via `json:"via,omitempty"`
@@ -182,6 +187,7 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 			// drawn as the agent it ran in: Claude Desktop's Code tab's
 			// sessions are in Claude Code's folder (Session.App)
 			j.Name, j.Icon, j.Via = s.Agent, "generic", viaOf(vias, s)
+			j.Accounts = accountsOf(vias, s)
 			if a, ok := agents[cmp.Or(s.App, s.Agent)]; ok {
 				j.Name, j.Icon = a.Shared, a.Icon
 			}
@@ -291,7 +297,9 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 		if since.IsZero() {
 			since = s.Last
 		}
-		j.Via = viaOf(usage.Vias(since.Add(-time.Minute)), s)
+		vias := usage.Vias(since.Add(-time.Minute))
+		j.Via = viaOf(vias, s)
+		j.Accounts = accountsOf(vias, s)
 		j.Path = tilde(j.Path)
 		writeJSON(rw, j)
 	})
@@ -1429,6 +1437,22 @@ func viaOf(x usage.ViaIndex, s sessions.Session) []usage.Via {
 		}
 	}
 	return nil
+}
+
+// accountsOf is the subscription accounts that answered a session's calls,
+// under any key its gateway record can carry, the most calls first: a
+// session's copies and subagents can have been answered by an account of
+// their own, so all its keys' accounts are listed, each once.
+func accountsOf(x usage.ViaIndex, s sessions.Session) []string {
+	var out []string
+	for _, k := range sessions.GatewayKeys(s) {
+		for _, a := range x.AccountsOf(k) {
+			if !slices.Contains(out, a) {
+				out = append(out, a)
+			}
+		}
+	}
+	return out
 }
 
 // statsAnswer writes the stats answer to w as an Encoder of

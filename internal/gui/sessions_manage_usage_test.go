@@ -41,7 +41,7 @@ func TestSessionsManageCarriesUsage(t *testing.T) {
 	sessions.Reset()
 	t.Cleanup(sessions.Reset)
 	const id = "11111111-2222-3333-4444-555555555555"
-	usage.Append(usage.Record{Time: time.Now(), Agent: "claude", Session: id, Provider: "relay", Model: "opus-x", Effort: "high", Input: 30, Output: 5, Status: 200})
+	usage.Append(usage.Record{Time: time.Now(), Agent: "claude", Session: id, Provider: "relay", Model: "opus-x", Effort: "high", ProviderAccount: "me@example.com", Input: 30, Output: 5, Status: 200})
 
 	mux := http.NewServeMux()
 	sessionManageRoutes(mux, folderOnly{})
@@ -59,6 +59,9 @@ func TestSessionsManageCarriesUsage(t *testing.T) {
 				Model string `json:"model"`
 			} `json:"models"`
 			Via []usage.Via `json:"via"`
+			// the subscription account that answered its calls, which the
+			// page marks its row with
+			Accounts []string `json:"accounts"`
 		} `json:"sessions"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
@@ -73,6 +76,9 @@ func TestSessionsManageCarriesUsage(t *testing.T) {
 		}
 		if len(s.Via) != 1 || s.Via[0].Provider != "relay" || s.Via[0].Model != "opus-x" || s.Via[0].Effort != "high" || s.Via[0].Calls != 1 {
 			t.Fatalf("via %+v", s.Via)
+		}
+		if len(s.Accounts) != 1 || s.Accounts[0] != "me@example.com" {
+			t.Fatalf("accounts %q, want the one that answered", s.Accounts)
 		}
 		return
 	}

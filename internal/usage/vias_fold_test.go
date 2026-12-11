@@ -23,7 +23,7 @@ func TestViasCountedOnAreCountedAfresh(t *testing.T) {
 		if len(got.m) == 0 {
 			t.Fatalf("%s: no lists", step)
 		}
-		if !reflect.DeepEqual(got.m, want.m) || !reflect.DeepEqual(got.first, want.first) {
+		if !reflect.DeepEqual(got.m, want.m) || !reflect.DeepEqual(got.first, want.first) || !reflect.DeepEqual(got.accounts, want.accounts) {
 			t.Fatalf("%s: counted on %d lists, afresh %d, or they differ", step, len(got.m), len(want.m))
 		}
 	}

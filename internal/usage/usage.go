@@ -1314,14 +1314,52 @@ func LogVersion() (uint64, bool) {
 func buildVias(snapshot *logSnapshot, since time.Time, renames provider.Renames) *viaLists {
 	counted := map[string]viaAcc{}
 	countVias(snapshot.blocks, since, renames, nil, counted, keptStrings{})
-	return listedVias(&viaLists{m: map[string][]Via{}, first: map[string]time.Time{}}, counted)
+	return listedVias(&viaLists{m: map[string][]Via{}, first: map[string]time.Time{}, accounts: map[string][]string{}}, counted)
 }
 
 // viaAcc is one session's lists as counted, in the order its calls first
-// named each, and when its first call was.
+// named each, when its first call was, and the subscription accounts that
+// answered its calls, in the order they first did.
 type viaAcc struct {
-	vs    []Via
-	first time.Time
+	vs       []Via
+	first    time.Time
+	accounts []accountCalls
+}
+
+// accountCalls is one account that answered a session's calls, and how
+// many of them. It is the session's own, not a Via's: an account is the
+// same across the providers and models a session asked.
+type accountCalls struct {
+	Account string
+	Calls   int
+}
+
+// accountNames is accounts' names, the most calls first, the order they
+// first answered a tie; nil for none.
+func accountNames(accounts []accountCalls) []string {
+	if len(accounts) == 0 {
+		return nil
+	}
+	sorted := slices.Clone(accounts)
+	slices.SortStableFunc(sorted, func(a, b accountCalls) int { return b.Calls - a.Calls })
+	out := make([]string, len(sorted))
+	for i, a := range sorted {
+		out[i] = a.Account
+	}
+	return out
+}
+
+// countAccount counts one of an account's calls in accounts, which it
+// grows: accounts is the caller's own, never a copy of another's.
+func countAccount(accounts []accountCalls, account string) []accountCalls {
+	if account == "" {
+		return accounts
+	}
+	if i := slices.IndexFunc(accounts, func(a accountCalls) bool { return a.Account == account }); i >= 0 {
+		accounts[i].Calls++
+		return accounts
+	}
+	return append(accounts, accountCalls{Account: account, Calls: 1})
 }
 
 // countVias counts blocks' calls into own, a session's counts begun from
@@ -1335,16 +1373,18 @@ func countVias(blocks []*rowChunk, since time.Time, renames provider.Renames, ba
 			return
 		}
 		r.Provider, r.Model, r.Effort = keep.of(renames.Of(r.Provider, r.Time)), keep.of(r.Model), keep.of(r.Effort)
+		account := keep.of(r.ProviderAccount)
 		k := ReportedAs(r.Agent) + "|" + r.Session
 		a, seen := own[k]
 		if !seen {
 			if b, ok := base[k]; ok {
-				a, seen = viaAcc{vs: slices.Clone(b.vs), first: b.first}, true
+				a, seen = viaAcc{vs: slices.Clone(b.vs), first: b.first, accounts: slices.Clone(b.accounts)}, true
 			}
 		}
 		if !seen || r.Time.Before(a.first) {
 			a.first = r.Time
 		}
+		a.accounts = countAccount(a.accounts, account)
 		vs := a.vs
 		i := slices.IndexFunc(vs, func(v Via) bool { return v.Provider == r.Provider && v.Model == r.Model && v.Effort == r.Effort })
 		if i < 0 {
@@ -1370,11 +1410,21 @@ func listedVias(lists *viaLists, counted map[string]viaAcc) *viaLists {
 	if len(counted) == 0 {
 		return lists
 	}
-	out := &viaLists{m: maps.Clone(lists.m), first: maps.Clone(lists.first)}
+	out := &viaLists{m: maps.Clone(lists.m), first: maps.Clone(lists.first), accounts: maps.Clone(lists.accounts)}
+	if out.m == nil {
+		out.m = map[string][]Via{}
+	}
+	if out.first == nil {
+		out.first = map[string]time.Time{}
+	}
+	if out.accounts == nil {
+		out.accounts = map[string][]string{}
+	}
 	for k, a := range counted {
 		vs := slices.Clone(a.vs)
 		sort.SliceStable(vs, func(i, j int) bool { return vs[i].Calls > vs[j].Calls })
 		out.m[k], out.first[k] = vs, a.first
+		out.accounts[k] = accountNames(a.accounts)
 	}
 	return out
 }

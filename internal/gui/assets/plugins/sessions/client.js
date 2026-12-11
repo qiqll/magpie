@@ -47,6 +47,18 @@ magpie.plugin("sessions", (ctx) => {
   let typed = null;
   let typeT = 0;
   const needleOf = (q) => q.trim().split(/\s+/).filter(Boolean).join(" ").toLowerCase();
+  // acctShort is an account as a row marks it: its first four letters or
+  // digits, of the part before an address's @, so bob@example.com reads
+  // bob, not "bobe" from the address joined (a failover's second account
+  // is a badge of its own). Four characters tell accounts apart at a
+  // glance without putting the whole address on a screenshot; the row's
+  // title keeps the whole one.
+  const acctShort = (acct) => {
+    const s = String(acct || "");
+    const at = s.indexOf("@");
+    const letters = Array.from((at < 0 ? s : s.slice(0, at)).replace(/[^\p{L}\p{N}]/gu, "")).slice(0, 4).join("");
+    return letters || Array.from(s).slice(0, 4).join("");
+  };
   let trashOn = false;
   // Picking sessions to delete is a mode of its own, as in Finder and Mail:
   // off, no row carries a checkbox and there is no bar over the list
@@ -266,7 +278,7 @@ magpie.plugin("sessions", (ctx) => {
   const shown = () => {
     const q = query.trim().toLowerCase();
     const list = data?.sessions || [];
-    return q ? list.filter((s) => hitOf(s) || [s.title, s.cwd, s.id, ...(s.models || []).map((m) => m.model)].some((x) => (x || "").toLowerCase().includes(q))) : list;
+    return q ? list.filter((s) => hitOf(s) || [s.title, s.cwd, s.id, ...(s.accounts || []), ...(s.models || []).map((m) => m.model)].some((x) => (x || "").toLowerCase().includes(q))) : list;
   };
 
   // filterBy makes v the filter's words; now (Enter, Escape) searches what
@@ -794,6 +806,8 @@ magpie.plugin("sessions", (ctx) => {
     }
     const prov = providerBar();
     if (prov) box.append(prov);
+    const accts = accountBar();
+    if (accts) box.append(accts);
     const tree = el("div", "sm-tree");
     // Safari before 16 (macOS 12's, #220) has no container queries: the
     // list's width, in the steps sessions.css's twins of them read
@@ -846,6 +860,26 @@ magpie.plugin("sessions", (ctx) => {
         await load();
       };
       bar.append(back);
+    }
+    return bar;
+  }
+
+  // accountBar counts the sessions listed on each subscription account that
+  // answered them, the most first: the rows mark each session with its
+  // account, and this says how many of them it has. A session a failover
+  // answered on two counts on both. Nothing when no listed session names
+  // an account (an agent served by keys, or no call through magpie).
+  function accountBar() {
+    const counts = new Map();
+    for (const s of data.sessions || []) for (const a of s.accounts || []) counts.set(a, (counts.get(a) || 0) + 1);
+    if (!counts.size) return null;
+    const bar = el("div", "row sm-accts");
+    bar.append(el("span", "sm-accts-label", t("Accounts")));
+    const most = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    for (const [a, n] of most) {
+      const chip = el("span", "sm-acct", acctShort(a) + " " + n);
+      chip.title = t(n === 1 ? "{n} session" : "{n} sessions", { n }) + " · " + a;
+      bar.append(chip);
     }
     return bar;
   }
@@ -1283,6 +1317,17 @@ magpie.plugin("sessions", (ctx) => {
     return t("This {agent} session is read only, so magpie can't delete it.", { agent: a.name });
   }
 
+  // acctBadge marks the subscription account a session was answered by:
+  // its first four letters, the whole account in the title. A session a
+  // failover answered on more than one shows the first and "+N" (the
+  // whole list is in the title); a session no account answered has none.
+  function acctBadge(s) {
+    const b = el("span", "sm-acct", acctShort(s.accounts[0]));
+    b.title = s.accounts.join(", ");
+    if (s.accounts.length > 1) b.append(el("span", "sm-acct-more", "+" + (s.accounts.length - 1)));
+    return b;
+  }
+
   function item(s, depth = 0) {
     const a = current();
     const wrap = el("div", "sess-item sm-item" + (detail === s.id ? " open" : ""));
@@ -1306,6 +1351,7 @@ magpie.plugin("sessions", (ctx) => {
       s.gateway ? (s.size ? t("{size} recorded", { size: fmtBytes(s.size) }) : "") : fmtBytes(s.size),
       s.title === s.id ? "" : s.id.slice(0, 8)].filter(Boolean).join(" · "));
     if (s.via?.length) sub.title = s.via.map(viaText).join("\n");
+    if (s.accounts?.length) sub.prepend(acctBadge(s), " ");
     if (s.wsl) sub.prepend(wslBadge(s), " ");
     if (otherProvider(s)) {
       const p = el("span", "sm-prov", s.provider);
