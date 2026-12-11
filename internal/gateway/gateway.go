@@ -4264,7 +4264,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		gt.spread(scope, stuck, leadOn)
 	}
 	sessionsMoved := false
-	var warming []bool
 	if !aff.Kept && !aff.Within && pin == "" && !subagentWithLead(stuck) {
 		// a conversation with a long history already that isn't kept where
 		// it was doesn't go to a subscription account still warming up
@@ -4275,64 +4274,54 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// new turn under Stays: Turn or In turn too, as the hard cap is.
 		// The body's size stands for the history (as estimate does): an
 		// image's bytes count, so it errs toward a warmed account.
-		cands, pl, warming, sessionsMoved = warmupAside(cands, pl, len(plain)/4, aff.Last)
+		cands, pl, sessionsMoved = warmupAside(cands, pl, len(plain)/4, aff.Last)
 	}
-	if aff.afresh() && pin == "" && mode != provider.AffinityStrict && mode != provider.AffinityTurn && !strings.Contains(stuck, "|agent:") {
-		// a conversation starting, or starting over, doesn't go to an
-		// account the growth policy already holds at its sessions cap
-		// while another can take it (T-335): its account would have every
-		// new conversation at once. One answered keeps its account (affine
-		// keeps it: not afresh), a turn under way is "turn" (not afresh:
-		// its vendor sealed the reasoning of the turn where it is), a
-		// subagent goes with its lead, a pin and Stays: Strict are the
-		// user's own, Stays: Turn routes every turn afresh by itself, and
-		// with every account at its cap the order stands, served as before
-		var ahead int
-		cands, pl, ahead = sessionsAside(stuck, cands, pl, warming)
-		sessionsMoved = sessionsMoved || ahead > 0
-	}
-	// the hard cap's count, when it holds this conversation (T-346): the
-	// fallbacks that bring an account back after this plan (unlistedNext,
-	// autoReset) hold to the same count (hardCapSpare, T-349), so a
-	// conversation that started under the cap doesn't begin one on an
-	// account the plan left at it
-	hardN := 0
-	var hardHeld map[string]int
-	if n := provider.HardSessionsCap(); n > 0 && !aff.Kept && !aff.Within && !subagentWithLead(stuck) {
+	// the count conversations at once are held to, when a cap holds this
+	// conversation (T-346, T-356): the fallbacks that bring an account back
+	// after this plan (unlistedNext, autoReset, a bound user's spare) hold
+	// to the same count (hardCapSpare, T-349), so a conversation that
+	// started under its cap doesn't begin one on an account the plan left
+	// at it
+	var capped convCaps
+	if hard := provider.HardSessionsCap(); holdsConversations(hard) && !aff.Kept && !aff.Within && !subagentWithLead(stuck) {
 		// a conversation starting, or starting over, never starts on an
-		// account already running its hard cap of conversations at once
-		// (settings.SessionsHard, T-346), whether or not its growth policy
-		// holds it any more: an account done ramping up, one whose ramp was
-		// skipped, one with a cap of its own, Stays: Strict or Turn, and one
-		// routed afresh are held alike. One answered keeps its account
-		// (affine keeps it), a turn under way is "turn", and a subagent
-		// whose lead the gateway holds goes with it (withLead), each as
-		// above. With every account that serves the model at its cap, the
-		// request is refused with 429, never queued and never served there.
-		// The start is counted in the same hold of sticks that counted
+		// account already running its cap of conversations at once: the
+		// hard cap (settings.SessionsHard, T-346), whether or not its growth
+		// policy holds it any more, and its growth policy's Sessions while
+		// that holds it (T-335), as hard (T-356: before, past the policy's
+		// cap on every account the order stood and it was served over it);
+		// each account's is the least of them (convCaps). Stays: Strict or
+		// Turn, and one routed afresh, are held alike. One answered keeps
+		// its account (affine keeps it), a turn under way is "turn", and a
+		// subagent whose lead the gateway holds goes with it (withLead).
+		// With every account that serves the model at its cap, the request
+		// is refused with 429, never queued and never served there. The
+		// start is counted in the same hold of sticks that counted
 		// (hardCapLeft, sticks.opening), so conversations beginning
 		// together don't all read one empty count.
-		hardN = n
 		full := false
 		if pin != "" {
 			if pc, ppl, st, _, _ := pinTo(pin, cands, pl, from, !keyHeld && !accHeld && !s.bind.byUser()); st == 0 && len(pc) > 0 {
 				var left []candidate
-				left, _, hardHeld = hardCapLeft(stuck, pc, ppl, n)
+				left, _, capped = hardCapLeft(stuck, pc, ppl, hard)
 				full = len(left) == 0
 			}
 		} else {
 			had := len(cands)
-			cands, pl, hardHeld = hardCapLeft(stuck, cands, pl, n)
+			cands, pl, capped = hardCapLeft(stuck, cands, pl, hard)
 			full = had > 0 && len(cands) == 0
 		}
 		if full {
 			// the conversation isn't sent, so it isn't held anywhere
 			opened(stuck)
-			one := "s"
-			if n == 1 {
-				one = ""
+			said := fmt.Sprintf("every account that serves %s already runs as many conversations at once as it may: try again when one ends", call.Model)
+			if hard > 0 && !policyBelow(capped, hard) {
+				one := "s"
+				if hard == 1 {
+					one = ""
+				}
+				said = fmt.Sprintf("at most %d conversation%s run at once on each account, and every account that serves %s is at it: try again when one ends", hard, one, call.Model)
 			}
-			said := fmt.Sprintf("at most %d conversation%s run at once on each account, and every account that serves %s is at it: try again when one ends", n, one, call.Model)
 			call.Status, call.Error = http.StatusTooManyRequests, said
 			w.Header().Set("Retry-After", "60")
 			if limitedUser != "" {
@@ -4348,10 +4337,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// and a spare added for the user (growUser), a provider's or a
 		// group member's, is held to the same count (T-349)
 		if userBound != nil {
-			userBound.capHeld, userBound.capN = hardHeld, hardN
+			userBound.caps = capped
 		}
 		if gt != nil {
-			gt.capHeld, gt.capN = hardHeld, hardN
+			gt.caps = capped
 		}
 	}
 	if gt != nil && aff.Why == "strict" {
@@ -6660,7 +6649,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// and none of them at its hard cap: this conversation began
 			// under the cap, and doesn't begin one on an account the plan
 			// left at it (T-349)
-			next, nextW = hardCapSpare(hardHeld, hardN, next, nextW)
+			next, nextW = hardCapSpare(capped, next, nextW)
 			if len(next) > 0 && last {
 				// a lapse is never the error told (lapsedTry), as no
 				// caller is told a sign-in lapsed
@@ -6859,7 +6848,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// an account at its hard cap can't take this conversation, no
 			// more than one the plan left there at its start: it isn't
 			// asked, and doesn't spend a reset of its own for it (T-349)
-			resetHeld, _ := hardCapSpare(hardHeld, hardN, gt.only(pl.held), nil)
+			resetHeld, _ := hardCapSpare(capped, gt.only(pl.held), nil)
 			if pick, out, ok := s.autoReset(r.Context(), gt.only(all), c, resetHeld); ok {
 				try.Fail = failQuota
 				try.Reset = &AutoReset{Who: pick.p.Account.User, Text: out.Text(), Agent: pick.p.Account.Agent}

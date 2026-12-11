@@ -1187,66 +1187,139 @@ func sessionsCapOf(c candidate) int {
 	return c.p.SessionsCap(a.User, time.Now())
 }
 
+// convCaps is how a conversation starting is held to the conversations an
+// account runs at once: the count it was let through with (heldOnLocked,
+// per key or account) and the hard cap (settings.SessionsHard, T-346).
+// Each account's cap is the least of that and its growth policy's
+// Sessions while the policy holds it (provider.SessionsCap, T-335), so the
+// policy's is as hard as the hard cap's (T-356: past it no new
+// conversation starts there, never served over it). The zero value holds
+// nobody: no cap set, a conversation kept where it is, a turn under way, a
+// subagent with its lead.
+type convCaps struct {
+	held map[string]int
+	hard int
+	// caps is each candidate's cap as the plan read it, by who, read before
+	// sticks is locked; one not in it (a spare brought in later) is read
+	// when asked, outside the lock
+	caps map[string]int
+}
+
+// capOf is the most conversations at once c may run: the least of the
+// hard cap and its policy's, 0 for none, and for a key.
+func (k convCaps) capOf(c candidate) int {
+	if c.p.Account == nil {
+		return 0
+	}
+	if n, ok := k.caps[c.who()]; ok {
+		return n
+	}
+	return leastCap(k.hard, c)
+}
+
+// leastCap is the least of hard and c's growth policy cap, 0 for none.
+func leastCap(hard int, c candidate) int {
+	n := hard
+	if provider.SessionsCapped() {
+		if p := sessionsCapOf(c); p > 0 && (n == 0 || p < n) {
+			n = p
+		}
+	}
+	return n
+}
+
+// full is whether c is an account already running its cap in the count
+// the conversation was let through with.
+func (k convCaps) full(c candidate) bool {
+	if k.held == nil {
+		return false
+	}
+	n := k.capOf(c)
+	return n > 0 && k.held[c.who()] >= n
+}
+
+// holdsConversations is whether any cap of conversations at once is set.
+func holdsConversations(hard int) bool { return hard > 0 || provider.SessionsCapped() }
+
+// policyBelow is whether some account's growth policy holds it under the
+// hard cap, so a refusal can't say the hard cap's number alone.
+func policyBelow(k convCaps, hard int) bool {
+	for _, n := range k.caps {
+		if n > 0 && n < hard {
+			return true
+		}
+	}
+	return false
+}
+
 // hardCapLeft drops, for a conversation about to start or start over, every
-// candidate whose subscription account already runs its hard cap of
-// conversations at once (settings.SessionsHard, T-346), which the caller
-// asks provider.HardSessionsCap for. A key, and a candidate that isn't an
-// account, is left as it is: the cap is the subscription account's. The
-// conversations counted are the ones heldOnLocked counts for the growth
-// policy's Sessions cap, any model, within heldFor, the conversation's own
+// candidate whose subscription account already runs its cap of
+// conversations at once (convCaps: the hard cap, settings.SessionsHard,
+// T-346, or its growth policy's Sessions, T-356, the least of them). A
+// key, and a candidate that isn't an account, is left as it is: the cap is
+// the subscription account's. The conversations counted are the ones
+// heldOnLocked counts, any model, within heldFor, the conversation's own
 // and a subagent's not among them, and the one this request picks is
 // counted at once (sticks.opening) in the same hold of the lock that
 // counted, so conversations starting together don't all read the same
 // empty count. The planned order follows cs; the caller answers 429 when
-// none is left. It returns too the count it read, per key or account
-// (heldOnLocked), nil when it read none, for the fallbacks that later
+// none is left. It returns too what it read, for the fallbacks that later
 // bring an account back into this conversation's candidates (unlistedNext,
-// autoReset) to hold it to the same count (hardCapSpare, T-349).
-func hardCapLeft(key string, cs []candidate, pl planned, n int) ([]candidate, planned, map[string]int) {
-	if n <= 0 || len(cs) == 0 || len(pl.order) < len(cs) {
-		return cs, pl, nil
+// autoReset, a bound user's spare) to hold it to the same count
+// (hardCapSpare, T-349). The caller asks holdsConversations first.
+func hardCapLeft(key string, cs []candidate, pl planned, hard int) ([]candidate, planned, convCaps) {
+	k := convCaps{hard: hard}
+	if len(cs) == 0 || len(pl.order) < len(cs) {
+		return cs, pl, convCaps{}
+	}
+	// each one's cap, read before sticks is locked: providers.json is read
+	// for a policy's, and a read waits for files where nothing under this
+	// lock may
+	k.caps = make(map[string]int, len(cs))
+	for _, c := range cs {
+		if c.p.Account != nil {
+			k.caps[c.who()] = leastCap(hard, c)
+		}
 	}
 	out, order := make([]candidate, 0, len(cs)), make([]Weighed, 0, len(pl.order))
 	now := time.Now()
 	sticks.Lock()
-	held := heldOnLocked(key, now)
+	k.held = heldOnLocked(key, now)
 	for i, c := range cs {
-		if c.p.Account != nil && held[c.who()] >= n {
+		if k.full(c) {
 			continue
 		}
 		out = append(out, c)
 		order = append(order, pl.order[i])
 	}
 	if len(out) > 0 {
-		// counted from now until it is answered or ends, as sessionsAside
-		// counts one: a conversation begun beside it sees it there
+		// counted from now until it is answered or ends: a conversation
+		// begun beside it sees it there
 		c := out[0]
 		sticks.opening[key] = stick{rest: c.rest, who: c.who(), model: c.model, effort: c.effort, at: now}
 	}
 	sticks.Unlock()
 	pl.order = order
-	return out, pl, held
+	return out, pl, k
 }
 
 // hardCapSpare drops, from the accounts a fallback brings back into the
-// candidates of a conversation that started under the hard cap of
-// conversations at once (settings.SessionsHard, T-346) — the unlisted ones
-// asked after one refuses the model (unlistedNext), or the account
-// autoReset spends a reset of — those at their cap in the count this
-// conversation was let through with (hardCapLeft's held, T-349): a
-// conversation beginning doesn't begin one on an account the plan left at
-// its cap. n is that cap, 0 when the cap doesn't hold this request (none
-// set, a conversation kept where it is, a turn under way, a subagent with
-// its lead), and held nil with it. ws, when given, is kept beside cs; with
-// none left the fallback doesn't happen, as when it found nobody.
-func hardCapSpare(held map[string]int, n int, cs []candidate, ws []Weighed) ([]candidate, []Weighed) {
-	if n <= 0 || len(held) == 0 || len(cs) == 0 {
+// candidates of a conversation that started under a cap of conversations
+// at once (convCaps) — the unlisted ones asked after one refuses the model
+// (unlistedNext), or the account autoReset spends a reset of — those at
+// their cap in the count this conversation was let through with
+// (hardCapLeft's, T-349): a conversation beginning doesn't begin one on an
+// account the plan left at its cap. k is the zero value when no cap holds
+// this request. ws, when given, is kept beside cs; with none left the
+// fallback doesn't happen, as when it found nobody.
+func hardCapSpare(k convCaps, cs []candidate, ws []Weighed) ([]candidate, []Weighed) {
+	if k.held == nil || len(cs) == 0 {
 		return cs, ws
 	}
 	out := make([]candidate, 0, len(cs))
 	var outW []Weighed
 	for i, c := range cs {
-		if c.p.Account != nil && held[c.who()] >= n {
+		if k.full(c) {
 			continue
 		}
 		out = append(out, c)
@@ -1255,77 +1328,6 @@ func hardCapSpare(held map[string]int, n int, cs []candidate, ws []Weighed) ([]c
 		}
 	}
 	return out, outW
-}
-
-// sessionsAside moves, for a conversation about to start or start over on
-// the key or account routing put first, that one behind the first
-// candidate the growth policy doesn't already hold at its sessions cap
-// (T-335, settings.GrowthPolicy.Sessions), one routing would put a new
-// conversation on as well (readyForNew: not resting, aside, reserved,
-// standing in, busy, unread, past lowShare or all but spent): several
-// conversations begun at once then don't all land on one new account and
-// spend its windows in minutes. The others keep their order after it.
-// Nothing moves when the first isn't at a cap, nor when every candidate
-// that could take the request is: the request is served there, as it was
-// before the cap, rather than refused. Where it goes is counted at once
-// (sticks.opening, under key until opened ends it), so a conversation
-// begun beside it, before this one is answered, sees it there. A
-// conversation already answered keeps its account (affine's "kept"), a
-// turn under way is "turn", a subagent goes with its lead (the caller
-// leaves it out), and a pin and Stays: Strict are the user's own.
-func sessionsAside(key string, cs []candidate, pl planned, warming []bool) (_ []candidate, _ planned, moved int) {
-	if len(cs) < 2 || len(pl.order) < len(cs) || !provider.SessionsCapped() {
-		return cs, pl, 0
-	}
-	// the cap each holds, read before sticks is locked: providers.json is
-	// read for it, and a read waits for files where nothing under this
-	// lock may
-	caps, capped := make([]int, len(cs)), false
-	for i, c := range cs {
-		if caps[i] = sessionsCapOf(c); caps[i] > 0 {
-			capped = true
-		}
-	}
-	if !capped {
-		return cs, pl, 0
-	}
-	now := time.Now()
-	sticks.Lock()
-	defer sticks.Unlock()
-	held := heldOnLocked(key, now)
-	open := 0
-	if caps[0] > 0 && held[cs[0].who()] >= caps[0] {
-		for i := 1; i < len(cs); i++ {
-			if caps[i] > 0 && held[cs[i].who()] >= caps[i] {
-				continue
-			}
-			if i < len(warming) && warming[i] {
-				continue // a long conversation isn't moved onto a new account (T-354 M1)
-			}
-			w := pl.order[i]
-			if !readyForNew(pl.order, i) || w.Reserve > 0 || w.Known && w.Used >= provider.SpentShareOf(cs[i].p.Routing) {
-				continue
-			}
-			open = i
-			break
-		}
-	}
-	if open > 0 {
-		turns := slices.ContainsFunc(pl.order, func(w Weighed) bool { return w.Turn })
-		cs = append(append([]candidate{cs[open]}, cs[:open]...), cs[open+1:]...)
-		pl.order = append(append([]Weighed{pl.order[open]}, pl.order[:open]...), pl.order[open+1:]...)
-		if turns {
-			// In turn marks the one it is this turn's; another routing
-			// keeps its marks as they were
-			for j := range pl.order {
-				pl.order[j].Turn = j == 0
-			}
-		}
-		moved = open
-	}
-	// counted from now until it is answered or ends
-	sticks.opening[key] = stick{rest: cs[0].rest, who: cs[0].who(), model: cs[0].model, effort: cs[0].effort, at: now}
-	return cs, pl, moved
 }
 
 // warmupLong is how large a conversation, in tokens, a new account still
@@ -1343,13 +1345,14 @@ const warmupLong = compactFrom
 // is never put back: a conversation that grew on a new account stays on
 // it, its cache cold or not (T-354 review H2). A key, and an account
 // warmed up, keep their place, each group in routing's order; with every
-// candidate warming, or the first warmed already, the order stands.
-// warming is, by cs's new order, those put back (nil for none), for
-// sessionsAside to pass over too (M1); moved whether the order changed.
-func warmupAside(cs []candidate, pl planned, tokens int, last string) (_ []candidate, _ planned, warming []bool, moved bool) {
+// candidate warming, or the first warmed already, the order stands; and
+// as the caps of conversations at once only drop an account at its cap,
+// keeping the order (hardCapLeft), none of them moves a long conversation
+// back onto one (T-354 review M1). moved is whether the order changed.
+func warmupAside(cs []candidate, pl planned, tokens int, last string) (_ []candidate, _ planned, moved bool) {
 	warmup := provider.AccountWarmup()
 	if warmup <= 0 || tokens < warmupLong || len(cs) < 2 || len(pl.order) < len(cs) {
-		return cs, pl, nil, false
+		return cs, pl, false
 	}
 	now := time.Now()
 	fresh, n := make([]bool, len(cs)), 0
@@ -1359,21 +1362,15 @@ func warmupAside(cs []candidate, pl planned, tokens int, last string) (_ []candi
 			n++
 		}
 	}
-	if n == 0 || n == len(cs) {
-		// none warming, or every one: nothing to choose between
-		return cs, pl, nil, false
-	}
-	if !fresh[0] {
-		// the first is warmed already: it stays first, and sessionsAside
-		// is told which of the rest are warming
-		return cs, pl, fresh, false
+	if n == 0 || n == len(cs) || !fresh[0] {
+		// none warming, every one, or the first warmed already
+		return cs, pl, false
 	}
 	outC, outO := make([]candidate, 0, len(cs)), make([]Weighed, 0, len(pl.order))
-	warming = make([]bool, 0, len(cs))
 	for _, back := range []bool{false, true} {
 		for i := range cs {
 			if fresh[i] == back {
-				outC, outO, warming = append(outC, cs[i]), append(outO, pl.order[i]), append(warming, back)
+				outC, outO = append(outC, cs[i]), append(outO, pl.order[i])
 			}
 		}
 	}
@@ -1385,7 +1382,7 @@ func warmupAside(cs []candidate, pl planned, tokens int, last string) (_ []candi
 		}
 	}
 	pl.order = outO
-	return outC, pl, warming, true
+	return outC, pl, true
 }
 
 // heldOnLocked is how the conversations the gateway holds are counted by

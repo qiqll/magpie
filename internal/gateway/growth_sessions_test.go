@@ -1,16 +1,19 @@
 package gateway
 
-// The growth policy's sessions cap (T-335): an account the policy holds
-// to N conversations at once stops taking new ones while another account
-// the request may reach is under its own cap, and takes them again once
-// every account is at its cap (served as before, never refused). A
-// conversation already answered keeps its account, a tool loop within a
-// turn never moves, and with no cap set nothing changes.
+// The growth policy's sessions cap (T-335), hard since T-356: an account
+// the policy holds to N conversations at once takes no new one past it. A
+// new conversation starts on another account under its own cap, and with
+// every account at its cap it is refused with 429, never served over it
+// (before T-356 the order stood and it was). A conversation already
+// answered keeps its account, a tool loop within a turn never moves, and
+// with no cap set nothing changes.
 
 import (
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
@@ -95,10 +98,10 @@ func TestGrowthSessionsCapStartsANewConversationElsewhere(t *testing.T) {
 	}
 }
 
-// An account alone takes the conversations past the cap all the same:
-// with nowhere else to start, the request is served there as before,
-// never refused.
-func TestGrowthSessionsCapWithNoOtherAccountServesIt(t *testing.T) {
+// An account alone takes no conversation past its policy's cap (T-356):
+// with nowhere else to start, the request is refused with 429 and tried on
+// no account, as the hard cap refuses it.
+func TestGrowthSessionsCapRefusesPastItWithNoOtherAccount(t *testing.T) {
 	codexSignedIn(t)
 	growthDefault(t)
 	b := newResetBackend(t)
@@ -107,10 +110,18 @@ func TestGrowthSessionsCapWithNoOtherAccountServesIt(t *testing.T) {
 	}
 	provider.All()
 	growthSessionsDefault(t, new(1))
-	for _, said := range []string{"one", "two"} {
-		if got := sessionsTried(t, b, sessionsBody(said, false)); got != "acct-1" {
-			t.Fatalf("%s: tried %s, want acct-1", said, got)
-		}
+	if got := sessionsTried(t, b, sessionsBody("one", false)); got != "acct-1" {
+		t.Fatalf("the first: tried %s, want acct-1", got)
+	}
+	b.mu.Lock()
+	b.tried = nil
+	b.mu.Unlock()
+	code, body := sessionsPost(t, sessionsBody("two", false))
+	if code != 429 || !strings.Contains(body, "as many conversations at once as it may") {
+		t.Fatalf("the second, past the cap: %d %s", code, body)
+	}
+	if tried, _ := b.seen(); tried != "" {
+		t.Fatalf("the refused conversation was tried on %s", tried)
 	}
 }
 
@@ -144,15 +155,16 @@ func TestGrowthSessionsCapLeavesATurnUnderWay(t *testing.T) {
 
 // A conversation whose first request is still out counts against its
 // account (sticks.opening): one begun beside it, before it is answered,
-// sees the cap reached and starts on the other account. The account a
-// conversation is counted on is where it was sent, and the count is
-// taken and this one registered in one hold of the lock, so requests
-// that come together don't all read the same empty count.
-func TestGrowthSessionsAsideCountsAConversationStillOut(t *testing.T) {
+// sees the cap reached and starts on the other account, and the third,
+// with both at their cap, has none left. The count is taken and this one
+// registered in one hold of the lock, so requests that come together
+// don't all read the same empty count.
+func TestGrowthSessionsCapCountsAConversationStillOut(t *testing.T) {
 	codexSignedIn(t, "spare@example.com")
 	growthDefault(t)
 	provider.All()
 	growthSessionsDefault(t, new(1))
+	usedAgo(t, "codex", "spare@example.com", 24*time.Hour) // ramping up, held by the policy
 	me := provider.Provider{ID: "codex", Account: &provider.Account{User: "me@example.com"}}
 	spare := provider.Provider{ID: "codex", Account: &provider.Account{User: "spare@example.com"}}
 	cs := []candidate{{p: me, model: "gpt-5.5", rest: "codex@me@example.com"}, {p: spare, model: "gpt-5.5", rest: "codex@spare@example.com"}}
@@ -164,18 +176,20 @@ func TestGrowthSessionsAsideCountsAConversationStillOut(t *testing.T) {
 		}
 		sticks.Unlock()
 	})
-	// the first starts where routing put it, and is counted there while it
-	// is out
-	if _, _, moved := sessionsAside("t335|a", cs, planned{order: []Weighed{{}, {}}}, nil); moved != 0 {
-		t.Fatalf("the first conversation moved by %d", moved)
+	who := func(cs []candidate) (out []string) {
+		for _, c := range cs {
+			out = append(out, c.who())
+		}
+		return out
 	}
-	// the second sees it there: acct-1 holds one, its cap
-	got, _, moved := sessionsAside("t335|b", cs, planned{order: []Weighed{{}, {}}}, nil)
-	if moved != 1 || got[0].who() != "codex@spare@example.com" {
-		t.Fatalf("the second conversation: moved %d, first %s", moved, got[0].who())
+	if got, _, _ := hardCapLeft("t335|a", cs, planned{order: []Weighed{{}, {}}}, 0); !slices.Equal(who(got), []string{"codex@me@example.com", "codex@spare@example.com"}) {
+		t.Fatalf("the first conversation: %v", who(got))
 	}
-	if _, _, moved := sessionsAside("t335|c", cs, planned{order: []Weighed{{}, {}}}, nil); moved != 1 {
-		t.Fatalf("the third conversation: moved %d", moved)
+	if got, _, _ := hardCapLeft("t335|b", cs, planned{order: []Weighed{{}, {}}}, 0); !slices.Equal(who(got), []string{"codex@spare@example.com"}) {
+		t.Fatalf("the second conversation: %v", who(got))
+	}
+	if got, _, _ := hardCapLeft("t335|c", cs, planned{order: []Weighed{{}, {}}}, 0); len(got) != 0 {
+		t.Fatalf("the third conversation, both at their cap: %v", who(got))
 	}
 }
 
@@ -192,8 +206,15 @@ func TestGrowthSessionsCapLeavesASubagentWithItsLead(t *testing.T) {
 	provider.All()
 	growthUsage(t, map[string]float64{"me@example.com": 10, "spare@example.com": 10}, nil)
 	growthSessionsDefault(t, new(1))
-	if got := sessionsTried(t, b, sessionsBody("one", false)); got != "acct-1" {
-		t.Fatalf("the lead's conversation: %s", got)
+	// the lead's conversation, named by its session as Claude Code names it
+	lead := httptest.NewRecorder()
+	lr := httptest.NewRequest("POST", CodexPath+"/responses", strings.NewReader(sessionsBody("one", false)))
+	lr.Header.Set("Authorization", "Bearer chatgpt-token")
+	lr.Header.Set("chatgpt-account-id", "acct-1")
+	lr.Header.Set("x-claude-code-session-id", "s-1")
+	New().Handler().ServeHTTP(lead, lr)
+	if tried, _ := b.seen(); lead.Code != 200 || tried != "acct-1" {
+		t.Fatalf("the lead's conversation: %d on %s", lead.Code, tried)
 	}
 	// a subagent's opening of its own, under the lead's session: acct-1 is
 	// at its cap by the lead, and it stays there all the same
@@ -215,49 +236,31 @@ func TestGrowthSessionsCapLeavesASubagentWithItsLead(t *testing.T) {
 	}
 }
 
-// A candidate routing put behind for its own reason isn't where a new
-// conversation goes off an account at its cap (T-335): a provider's
-// fallback while the provider's own model leads, an account used past
-// lowShare, one all but spent. With none it may go to, the request is
-// served where routing had it, as before.
-func TestGrowthSessionsAsideLeavesTheAccountsRoutingHeldBack(t *testing.T) {
-	codexSignedIn(t, "spare@example.com")
-	growthDefault(t)
-	provider.All()
-	growthSessionsDefault(t, new(1))
-	me := provider.Provider{ID: "codex", Account: &provider.Account{User: "me@example.com"}}
-	spare := provider.Provider{ID: "codex", Account: &provider.Account{User: "spare@example.com"}}
-	cs := []candidate{{p: me, model: "gpt-5.5", rest: "codex@me@example.com"}, {p: spare, model: "gpt-5.5", rest: "codex@spare@example.com"}}
-	t.Cleanup(func() {
-		sticks.Lock()
-		for _, k := range []string{"t335|held", "t335|next", "t335|next2"} {
-			delete(sticks.opening, k)
-			delete(sticks.m, k)
-		}
-		sticks.Unlock()
-	})
-	// acct-1 holds one conversation, still out: at its cap of 1
-	if _, _, moved := sessionsAside("t335|held", cs, planned{order: []Weighed{{}, {}}}, nil); moved != 0 {
-		t.Fatalf("the held conversation moved by %d", moved)
-	}
+// The policy's cap and the hard cap hold together, each account at the
+// least of them (T-356): a policy of 3 under a hard cap of 1 holds to 1,
+// and a policy of 1 under a hard cap of 3 holds to 1 too. Without a policy
+// the hard cap alone holds, as T-346 had it.
+func TestGrowthSessionsCapIsTheLeastOfThePolicysAndTheHardOne(t *testing.T) {
 	for _, c := range []struct {
-		name  string
-		order Weighed
+		name         string
+		policy, hard *int
+		want         int
 	}{
-		{"a fallback while the provider's own leads", Weighed{Fallback: true}},
-		{"used past lowShare", Weighed{Known: true, Used: 95}},
-		{"all but spent", Weighed{Known: true, Used: 100}},
-		{"resting", Weighed{Rest: &Rest{}}},
-		{"held back for its provider's accounts at once", Weighed{Reserve: 1}},
+		{"policy under the hard cap", new(1), new(3), 1},
+		{"hard cap under the policy", new(3), new(1), 1},
+		{"policy alone", new(2), nil, 2},
+		{"hard cap alone", nil, new(2), 2},
 	} {
-		got, _, moved := sessionsAside("t335|next", cs, planned{order: []Weighed{{}, c.order}}, nil)
-		if moved != 0 || got[0].who() != "codex@me@example.com" {
-			t.Fatalf("%s: moved %d, first %s", c.name, moved, got[0].who())
-		}
-	}
-	// and a candidate ready for a new one is where it goes
-	got, _, moved := sessionsAside("t335|next2", cs, planned{order: []Weighed{{}, {}}}, nil)
-	if moved != 1 || got[0].who() != "codex@spare@example.com" {
-		t.Fatalf("a ready account: moved %d, first %s", moved, got[0].who())
+		t.Run(c.name, func(t *testing.T) {
+			codexSignedIn(t)
+			growthDefault(t)
+			provider.All()
+			growthSessionsDefault(t, c.policy)
+			hardSessions(t, c.hard)
+			me := candidate{p: provider.Provider{ID: "codex", Account: &provider.Account{User: "me@example.com"}}, model: "gpt-5.5", rest: "codex@me@example.com"}
+			if got := leastCap(provider.HardSessionsCap(), me); got != c.want {
+				t.Fatalf("cap %d, want %d", got, c.want)
+			}
+		})
 	}
 }

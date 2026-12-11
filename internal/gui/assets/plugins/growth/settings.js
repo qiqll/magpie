@@ -696,7 +696,7 @@ function growthSessionsLine(p, edit) {
   n.setAttribute("aria-label", t("Conversations at once, or empty for none"));
   n.oninput = () => { p.sessions = n.value.trim(); edit(); };
   line.append(el("span", "gp-lab", t("Conversations at once")), n);
-  return [line, el("div", "gp-note growth-sessions-note", t("At most this many conversations are held on one account at once: a new one starts on another of your accounts the policy reaches while this one is there, and comes back to it once every account is. One already under way keeps its account, and a tool call within a turn never moves. Empty leaves each account uncapped, as before; it holds only while the policy still holds the account's windows, so an account done ramping takes conversations as any other."))];
+  return [line, el("div", "gp-note growth-sessions-note", t("At most this many conversations run on one account at once: a new one starts on another of your accounts under its own limit, and when every account is at its limit it is refused (429), never started over it. One already under way keeps its account, and a tool call within a turn never moves. Empty leaves each account uncapped, as before; it holds only while the policy still holds the account's windows, so an account done ramping takes conversations as any other (the hard limit below still holds it)."))];
 }
 
 // growthCountNote says what p's way of counting days means; a built-in

@@ -699,18 +699,17 @@ type UserBound struct {
 	tier     Tier
 	seats    []userSeat
 	left     []Weighed
-	// capHeld and capN: the hard cap's count of conversations at once
-	// (hardCapLeft's held) and the cap, for a conversation it held as it
-	// started; growUser adds no spare on an account at it (T-349). 0 for
-	// one the cap doesn't hold
-	capHeld map[string]int
-	capN    int
+	// caps: the count of conversations at once a conversation was let
+	// through with and each account's cap (hardCapLeft's convCaps), for one
+	// a cap held as it started; growUser adds no spare on an account at it
+	// (T-349). The zero value for one no cap holds
+	caps convCaps
 }
 
 // atCap says c's account runs the hard cap of conversations at once in the
 // count u's conversation started with (capHeld): no spare for it there.
 func (u *UserBound) atCap(c candidate) bool {
-	return u.capN > 0 && c.p.Account != nil && u.capHeld[c.who()] >= u.capN
+	return u.caps.full(c)
 }
 
 // shown sets u's accounts to seats, as the trace tells them.

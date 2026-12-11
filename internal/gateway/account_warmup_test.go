@@ -155,39 +155,35 @@ func TestNewAccountWarmupKeepsAConversationThatGrewThere(t *testing.T) {
 	}
 }
 
-// The soft sessions cap (T-335) doesn't move a long conversation onto the
-// account still warming when the warmed one is at its cap (T-354 review
-// M1): sessionsAside passes the warming ones over, and the order stands.
-func TestNewAccountWarmupSessionsCapLeavesTheWarmingAccount(t *testing.T) {
-	codexSignedIn(t, "spare@example.com")
+// The caps of conversations at once drop an account at its cap and keep
+// the order of the rest (T-354 review M1, T-356): the warmed account
+// warmupAside put ahead of one still warming stays ahead once the first is
+// dropped, so no cap moves a long conversation back onto the warming one.
+func TestNewAccountWarmupCapsKeepTheWarmedAhead(t *testing.T) {
+	codexSignedIn(t, "spare@example.com", "third@example.com")
 	growthDefault(t)
 	provider.All()
 	growthSessionsDefault(t, new(1))
-	// the spare ramping up, so its growth policy holds it to one at once
+	// all three ramping up, held by the policy
 	usedAgo(t, "codex", "spare@example.com", 24*time.Hour)
-	if n := (provider.Provider{ID: "codex", Account: &provider.Account{User: "spare@example.com"}}).SessionsCap("spare@example.com", time.Now()); n != 1 {
-		t.Fatalf("the spare is held to %d at once, want 1", n)
+	usedAgo(t, "codex", "third@example.com", 24*time.Hour)
+	acct := func(u string) candidate {
+		return candidate{p: provider.Provider{ID: "codex", Account: &provider.Account{User: u}}, model: "gpt-5.5", rest: "codex@" + u}
 	}
-	me := provider.Provider{ID: "codex", Account: &provider.Account{User: "me@example.com"}}
-	spare := provider.Provider{ID: "codex", Account: &provider.Account{User: "spare@example.com"}}
-	// spare first, holding one conversation at its cap of 1
-	cs := []candidate{{p: spare, model: "gpt-5.5", rest: "codex@spare@example.com"}, {p: me, model: "gpt-5.5", rest: "codex@me@example.com"}}
+	// warmed ones first, the one still warming last, as warmupAside leaves them
+	cs := []candidate{acct("spare@example.com"), acct("third@example.com"), acct("me@example.com")}
 	t.Cleanup(func() {
 		sticks.Lock()
-		for _, k := range []string{"t354|held", "t354|long", "t354|short"} {
+		for _, k := range []string{"t354|held", "t354|long"} {
 			delete(sticks.opening, k)
 			delete(sticks.m, k)
 		}
 		sticks.Unlock()
 	})
-	if _, _, moved := sessionsAside("t354|held", cs, planned{order: []Weighed{{}, {}}}, nil); moved != 0 {
-		t.Fatalf("the held conversation moved by %d", moved)
-	}
-	if got, _, moved := sessionsAside("t354|long", cs, planned{order: []Weighed{{}, {}}}, []bool{false, true}); moved != 0 || got[0].who() != "codex@spare@example.com" {
-		t.Fatalf("a long one: moved %d onto %s", moved, got[0].who())
-	}
-	// a short one (no warming told) goes to the warming account as before
-	if got, _, moved := sessionsAside("t354|short", cs, planned{order: []Weighed{{}, {}}}, nil); moved != 1 || got[0].who() != "codex@me@example.com" {
-		t.Fatalf("a short one: moved %d, first %s", moved, got[0].who())
+	// the first warmed one holds a conversation, at its cap of 1
+	hardCapLeft("t354|held", cs, planned{order: []Weighed{{}, {}, {}}}, 0)
+	got, _, _ := hardCapLeft("t354|long", cs, planned{order: []Weighed{{}, {}, {}}}, 0)
+	if len(got) != 2 || got[0].who() != "codex@third@example.com" || got[1].who() != "codex@me@example.com" {
+		t.Fatalf("left %v, want the other warmed one first, then the one warming", got)
 	}
 }
