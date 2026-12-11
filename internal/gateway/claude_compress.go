@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
 )
@@ -44,16 +45,17 @@ const (
 const compressSaid = "This conversation began before this account saw it; what came before is summarized below, the most recent turns follow as they were. Go on from it.\n\n"
 
 // compressApplies says whether a turn is to be compressed: the switch is
-// on with a model to ask, the account is a subscription's, the run is
-// Claude Code's interactive mode resumed on a session magpie writes, the
-// client places no cache marks of its own, the turn isn't a subagent's,
-// and the conversation already carries compressFrom tokens.
+// on with a model to ask, the account is a subscription's, the client
+// places no cache marks of its own, the turn isn't a subagent's, and the
+// conversation already carries compressFrom tokens. A turn going the -p
+// way is compressed too, told the compressed conversation as one message
+// (compressForeign).
 func compressApplies(req *Request, p provider.Provider) bool {
 	s := settings.Shared()
 	if !s.CompressForeign || strings.TrimSpace(s.CompressModel) == "" || p.Account == nil {
 		return false
 	}
-	if req == nil || req.clientCache != nil || req.subagent || req.told || !claudeTUIOn() {
+	if req == nil || req.clientCache != nil || req.subagent || req.told {
 		return false
 	}
 	return conversationTokens(req) >= compressFrom
@@ -93,10 +95,9 @@ func (s *Server) compressForeign(ctx context.Context, req *Request, p provider.P
 	if err != nil {
 		return nil, err
 	}
-	if why := claudePrintWhy(req, binary); why != "" {
-		// the turn goes the -p way either way: it is not told a session
-		return nil, nil
-	}
+	// a turn going the -p way (claudePrintWhy) can't resume a session:
+	// its compressed conversation is told as one message below (toldAs)
+	print := claudePrintWhy(req, binary) != ""
 	// where startRun will put the run and its session, the same folders
 	// compactAway looks for its /compact in
 	work := ""
@@ -113,12 +114,30 @@ func (s *Server) compressForeign(ctx context.Context, req *Request, p provider.P
 		return nil, nil
 	}
 	end := userTurnStart(req.Messages, compressKeepTurns)
+	if end < 0 {
+		// one user turn, the conversation's own request: nothing before
+		// it to summarize, and it is never
+		return nil, nil
+	}
 	older, recent := req.Messages[:end], req.Messages[end:]
 	text := conversationText(older)
 	if strings.TrimSpace(text) == "" {
 		// nothing before the kept turns: the last turns are the
 		// conversation's own, and go on as they are
 		return nil, nil
+	}
+	// the user's redaction applies here as it does to a request's body:
+	// this text goes to a vendor magpie's own ask picked, and a value
+	// masked in the conversation isn't sent in its place. The chat path
+	// masks it again (redactedHits) unless that provider is set to skip
+	// it; this holds then too
+	if masked, _, err := maskedText(ctx, text); err != nil {
+		return nil, fmt.Errorf("compressing the conversation: masking its values failed (%w); nothing was sent", err)
+	} else {
+		text = masked
+	}
+	if room := compressBudget(ref); room > 0 {
+		text = cutMiddle(text, room/2, room/2)
 	}
 	key := compressKey(text, ref)
 	said, err := cachedSummary(key)
@@ -132,6 +151,12 @@ func (s *Server) compressForeign(ctx context.Context, req *Request, p provider.P
 		if err != nil {
 			return nil, fmt.Errorf("compressing the conversation this account hasn't seen failed: %w; nothing was sent to it", err)
 		}
+		// the reply comes back unmasked (the chat path's done puts the
+		// values back): a value it repeats is masked again, so the
+		// account's session never carries it
+		if masked, _, err := maskedText(ctx, said); err == nil {
+			said = masked
+		}
 		keepSummary(key, said)
 	}
 	// the run is told the summary and then the recent turns, as a
@@ -140,33 +165,46 @@ func (s *Server) compressForeign(ctx context.Context, req *Request, p provider.P
 	opened := *req
 	opened.Messages = append([]Message{{Role: "user", Parts: []Part{{Kind: Text, Text: compressSaid + strings.TrimSpace(said)}}}}, recent...)
 	opened.clientCache = nil
+	if print {
+		// a -p turn, or one Claude Code can't run interactively here: it
+		// is told the compressed conversation as one message (toldAs),
+		// never resumed on a session it wouldn't read
+		req.toldAs = opened.Messages
+		log.Printf("claude: a conversation of ~%dK tokens began elsewhere: %d messages summarized by %s, its last %d kept, told to this account as one message", conversationTokens(req)/1000, len(older), ref, len(recent))
+		return nil, nil
+	}
 	from := replaySession(dirs, binary.inCtr(work), model, &opened) // flyingfish: claudectr
 	if from == nil {
 		// no session could be written (the conversation ends in a tool's
 		// answer, say): the turn is told the compressed conversation as one
-		// first message, which is still not the history it began with
-		req.Messages = opened.Messages
+		// message (toldAs), which is still not the history it began with,
+		// and the conversation's keys stay the client's messages'
+		req.toldAs = opened.Messages
 		log.Printf("claude: the compressed conversation couldn't be written as a session; the account is told it as one message")
 		return nil, nil
 	}
-	log.Printf("claude: a conversation of ~%dK tokens began elsewhere: %d of its turns summarized by %s, its last %d kept, for this account to go on from", conversationTokens(req)/1000, len(older), ref, len(recent))
+	log.Printf("claude: a conversation of ~%dK tokens began elsewhere: %d messages summarized by %s, its last %d kept, for this account to go on from", conversationTokens(req)/1000, len(older), ref, len(recent))
 	return from, nil
 }
 
-// userTurnStart is where the last keep user turns begin in msgs; 0 when
-// there are fewer than keep.
+// userTurnStart is where the turns kept as they were begin in msgs: the
+// last keep of the user's turns, or fewer where there are fewer, but at
+// least one summarized (-1 when there is nothing before it: a single
+// user turn, the conversation's own request, is never summarized).
 func userTurnStart(msgs []Message, keep int) int {
-	n := 0
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if !userTurn(msgs[i]) {
-			continue
-		}
-		n++
-		if n == keep {
-			return i
+	var turns []int
+	for i, m := range msgs {
+		if userTurn(m) {
+			turns = append(turns, i)
 		}
 	}
-	return 0
+	if len(turns) < 2 {
+		return -1
+	}
+	if keep > len(turns)-1 {
+		keep = len(turns) - 1
+	}
+	return turns[len(turns)-keep]
 }
 
 // userTurn is a message the user sent, not a tool's answer.
@@ -190,46 +228,79 @@ func userTurn(m Message) bool {
 func conversationText(msgs []Message) string {
 	var b strings.Builder
 	for _, m := range msgs {
-		if !userTurn(m) && m.Role != "assistant" {
+		switch m.Role {
+		case "user", "assistant":
+		default:
 			continue
-		}
-		who := "User"
-		if m.Role == "assistant" {
-			who = "Assistant"
 		}
 		for _, p := range m.Parts {
 			switch p.Kind {
 			case Text:
-				if t := strings.TrimSpace(p.Text); t != "" {
-					fmt.Fprintf(&b, "%s: %s\n\n", who, t)
+				if t := strings.TrimSpace(p.Text); t != "" && userTurn(m) {
+					fmt.Fprintf(&b, "User: %s\n\n", t)
+				} else if t != "" && m.Role == "assistant" {
+					fmt.Fprintf(&b, "Assistant: %s\n\n", t)
 				}
 			case ToolCall:
-				fmt.Fprintf(&b, "%s called %s: %s\n", who, p.Name, cutText(string(p.Args), 2000))
+				fmt.Fprintf(&b, "Assistant called %s: %s\n", p.Name, cutText(string(p.Args), 2000))
 			case ToolResult:
+				// a user message that is a tool's answer (userTurn is
+				// false for it): what the tool found, which the summary is
+				// asked to keep
 				fmt.Fprintf(&b, "Tool %s answered: %s\n", p.CallID, cutText(p.Text, 2000))
 			}
 		}
 	}
-	return cutMiddle(b.String(), compressInput/2, compressInput/2)
+	return b.String()
 }
 
 // compressInput is how much of a conversation the summarizer is sent, in
-// runes: a cheap model's window is not the subscription's.
-const compressInput = 400_000
+// runes, when its model's window isn't known: a cheap model's window is
+// not the subscription's, and a CJK rune is about one token.
+const compressInput = 120_000
+
+// compressRoom is what the summarizer's answer and its system prompt are
+// left of that window, and the fewest runes a conversation is cut to.
+const (
+	compressRoom  = 24_000
+	compressFloor = 8_000
+)
+
+// compressBudget is how much of a conversation the summarizer at ref is
+// sent, in runes: its model's window less compressRoom, and at most
+// compressInput when the window is known to be larger. ContextOf is the
+// vendor's own where it says, else the catalog's; 0 leaves compressInput.
+func compressBudget(ref string) int {
+	p, model, ok := provider.Resolve(ref)
+	if !ok {
+		return compressInput
+	}
+	win := p.ContextOf(model)
+	if win <= 0 {
+		win = catalog.ContextOf(model)
+	}
+	if win <= 0 {
+		return compressInput
+	}
+	if budget := win - compressRoom; budget < compressInput {
+		if budget < compressFloor {
+			budget = compressFloor
+		}
+		return budget
+	}
+	return compressInput
+}
 
 func cutText(s string, n int) string {
-	if len(s) <= n {
-		return s
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
 	}
-	return s[:n] + "…"
+	return s
 }
 
 // askSummary asks model, through the gateway as a client would, to
 // summarize text: magpie's own ask, as the image describer's is.
 func (s *Server) askSummary(ctx context.Context, model, text string) (string, error) {
-	if err := autoSpent(model); err != nil {
-		return "", err
-	}
 	ctx, cancel := sideDeadline(ctx, "conversation compression", compressTimeout, compressMost)
 	defer cancel()
 	req := map[string]any{

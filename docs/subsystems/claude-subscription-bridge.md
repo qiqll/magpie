@@ -1619,6 +1619,72 @@ limit, a refusal) and a conversation under 100K go on as before.
 and in `internal/claudetui` `TestShimCompacts` and `TestShimCompactFails`
 hold it. Not tried with a real Claude Code or real accounts.
 
+## A conversation that began elsewhere (`compressForeign`, T-358)
+
+A subscription account banned an hour after its first use (the owner,
+2026-12-11): its first requests carried conversations of 90K to 360K
+tokens that began elsewhere. One account receiving hundreds of messages it
+never answered is what an account passed between people looks like. With
+Settings › Growth policy's switch on (`settings.CompressForeign`, off by
+default), a turn reaching an account with no run, shelf or branch of the
+conversation (`from == nil`), `compressApplies`: Claude Code's interactive
+mode, no client cache marks, not a subagent, not a turn going the `-p` way
+(`claudePrintWhy`), and the conversation's system prompt and messages at
+`compressFrom` (100K) tokens or more. `s.compressForeign`
+(`claude_compress.go`) then, after `compactAway` found nothing:
+
+- keeps the last `compressKeepTurns` (3) user turns as they were — fewer
+  where there are fewer, but always at least one turn summarized
+  (`userTurnStart`: a user message that is no tool's result is a turn, so
+  a tool call and its results are never split; one user turn alone is the
+  conversation's own request and is never summarized) — and the turns
+  before them become plain text (`conversationText`: the user's and the
+  assistant's words, a tool's calls and its answers, the latter to 2,000
+  characters; its middle past the model's room is left out,
+  `compressBudget`: the model's own window less 24K for its answer and
+  system prompt, at most 120K runes, a CJK rune about a token);
+- asks `settings.CompressModel` — an API key provider's model, never a
+  subscription's or one turned off (`provider.CheckAPIModel`) — for a
+  summary under the headings Claude Code's own `/compact` leaves
+  (`compressSystem`), through `s.serve` as a client would (`askSummary`,
+  `ownAsk`/`askAsUser`/`reserveSide`, `sideDeadline`), a streaming client
+  kept alive meanwhile (`keepQueued`), after `maskedText` masked the
+  user's redaction values (`redactedHits` masks it again unless that
+  provider is set to skip it). The answer is kept an hour by the text's
+  hash and the model (`summaryCache`, 32 of them), and a value the vendor
+  put back in it is masked again before it is written.
+- writes the summary (opened as `compressSaid` says it) and those turns as
+  a session of the account's own (`replaySession`) and has the run resume
+  it (`--resume`), typed the turn alone. No `compact_boundary` row is
+  written: the transcript is a plain conversation whose first message is
+  the summary, which `replaySession` already proves Claude Code resumes;
+  the client's marks are left out, and the run's cache is kept as
+  `runTTLFor` picks.
+
+A summary that fails refuses the turn with a 502 (`req.compressed` keeps
+`start` from telling the account the conversation whole), and so does a
+run that can't go on from the session: nothing in this path sends the
+history it began with to an account. A turn going the `-p` way
+(`claudePrintWhy`: the interactive mode off or unable to run here, a
+refusal of the agent's prompt, an image known by its URL) can't resume a
+session, and neither can one where no session can be written (a
+conversation whose every reply calls a tool): the compressed conversation
+is told as one message (`req.toldAs`), which `renderClaudePrompt` renders
+in place of the client's messages, kept as they are for the
+conversation's keys — the next turn still finds this run rather than
+starting another. The turns after it go on in that run or its shelved
+session as any other's do. Off, and under 100K, every request is as
+before.
+`TestClaudeCompressesAConversationItNeverAnswered`,
+`TestClaudeCompressionFailureRefusesTheTurn`,
+`TestClaudeCompressionRefusesRatherThanTellItWhole`,
+`TestClaudeCompressionWithFewTurns`,
+`TestClaudeCompressionToldAsOneMessageKeepsTheRun`,
+`TestClaudeCompressionOnAPrintTurn`,
+`TestClaudeCompressionMasksTheConversation`,
+`TestClaudeCompressionKeepsOneSummary`, `TestCompressApplies`,
+`TestConversationText`.
+
 ## A side question after a reply (#1638)
 
 After each turn Claude Code 2.1.290 asks its prompt suggestion: the

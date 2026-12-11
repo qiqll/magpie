@@ -9,6 +9,7 @@ package gateway
 // of ~300K tokens that began elsewhere (2026-12-11).
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -55,7 +56,7 @@ func (u *summarizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"error":{"message":"the summarizer is down"}}`)
 		return
 	}
-	io.WriteString(w, `{"id":"x","choices":[{"index":0,"message":{"role":"assistant","content":"SUMMARY FROM PROBE: the user asked about t1 and t2."},"finish_reason":"stop"}]}`)
+	io.WriteString(w, `{"id":"x","choices":[{"index":0,"message":{"role":"assistant","content":"SUMMARY FROM PROBE: the user asked about t1 and t2, and Nightjar."},"finish_reason":"stop"}]}`)
 }
 
 func (u *summarizer) sent() []string {
@@ -71,7 +72,23 @@ func compressed(t *testing.T, script string) (*resumeHarness, *summarizer) {
 	if runtime.GOOS == "windows" {
 		t.Skip("a shell script stands in for Claude Code")
 	}
-	h := tuiScriptHarness(t, script)
+	return compressedWith(t, tuiScriptHarness(t, script))
+}
+
+// compressedPrint is compressed on a Claude Code run the -p way: the
+// interactive mode off, as when it is turned off or can't run here.
+func compressedPrint(t *testing.T) (*resumeHarness, *summarizer) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("a shell script stands in for Claude Code")
+	}
+	claudeTUIRuns = false
+	h := newScriptHarness(t, "ok", "")
+	return compressedWith(t, h)
+}
+
+func compressedWith(t *testing.T, h *resumeHarness) (*resumeHarness, *summarizer) {
+	t.Helper()
 	u := &summarizer{}
 	up := httptest.NewServer(u)
 	t.Cleanup(up.Close)
@@ -130,7 +147,9 @@ func TestClaudeCompressesAConversationItNeverAnswered(t *testing.T) {
 	if len(sent) != 1 {
 		t.Fatalf("summarizer asked %d times, want 1:\n%s", len(sent), strings.Join(sent, "\n"))
 	}
-	if !strings.Contains(sent[0], "t2") || strings.Contains(sent[0], "t3") || strings.Contains(sent[0], "t5") {
+	// the older turns start it (its middle past compressBudget is left
+	// out); the kept ones are not in it at all
+	if !strings.Contains(sent[0], "t1") || strings.Contains(sent[0], "t3") || strings.Contains(sent[0], "t5") {
 		t.Fatalf("the summary was asked the wrong turns:\n%.300s", sent[0])
 	}
 	if !strings.Contains(sent[0], `"model":"cheap"`) {
@@ -168,8 +187,199 @@ func TestClaudeCompressesAConversationItNeverAnswered(t *testing.T) {
 	}
 }
 
-// A summary that fails is the turn's failure: nothing is sent to the
-// account whole instead, and no run starts.
+// The conversation put to the summarizer has the user's redaction
+// applied: a word the user masks isn't sent to the vendor magpie picked.
+func TestClaudeCompressionMasksTheConversation(t *testing.T) {
+	h, u := compressed(t, "")
+	if err := settings.Save(settings.Settings{Redact: true, RedactWords: []string{"Nightjar"}, CompressForeign: true, CompressModel: "probe/cheap"}); err != nil {
+		t.Fatal(err)
+	}
+	h.ask("rules", longTurn("t1 Nightjar"), longTurn("t2"), longTurn("t3"), longTurn("t4"), longTurn("t5"))
+	sent := u.sent()
+	if len(sent) != 1 {
+		t.Fatalf("summarizer asked %d times, want 1", len(sent))
+	}
+	if strings.Contains(sent[0], "Nightjar") {
+		t.Fatalf("the masked word went to the summarizer:\n%.300s", sent[0])
+	}
+	if !strings.Contains(sent[0], "{{") {
+		t.Fatalf("nothing was masked in what the summarizer was sent:\n%.300s", sent[0])
+	}
+	// and the account's session never carries what the vendor put back
+	for _, l := range realRuns(h) {
+		args, _, _ := strings.Cut(l, "\n")
+		_, sid, ok := strings.Cut(args, "--resume ")
+		if !ok {
+			continue
+		}
+		if b := sessionText(t, h.config, sid); strings.Contains(b, "Nightjar") {
+			t.Fatalf("the word came back in the resumed session:\n%.600s", b)
+		}
+	}
+}
+
+// The compression is the switch's and the first turn's: off, a long
+// conversation a new account is given is not summarized; and one the
+// account has answered already goes on in its run, long as it grows.
+func TestClaudeCompressionOnlyTheFirstTurn(t *testing.T) {
+	h, u := compressed(t, "")
+	compressOn(t, false, "probe/cheap")
+	h.ask("rules", longTurn("t1"), longTurn("t2"), longTurn("t3"), longTurn("t4"), longTurn("t5"))
+	if sent := u.sent(); len(sent) != 0 {
+		t.Fatalf("the summarizer was asked with the switch off:\n%.300s", sent[0])
+	}
+
+	h2, u2 := compressed(t, "")
+	// the account answers it turn by turn, and it grows past compressFrom
+	// there: its turns are not compressed, they go on in that one run
+	said := []string{"a1"}
+	h2.ask("rules", said...)
+	for i := 2; i <= 5; i++ {
+		said = append(said, longTurn(fmt.Sprintf("t%d", i)))
+		h2.ask("rules", said...)
+	}
+	if sent := u2.sent(); len(sent) != 0 {
+		t.Fatalf("a conversation the account answered was summarized:\n%.300s", sent[0])
+	}
+	if n := len(realRuns(h2)); n != 1 {
+		t.Fatalf("%d runs, want the conversation's own", n)
+	}
+}
+
+// A long conversation with only two user turns is compressed too: the
+// first turn and its answer are summarized, the last turn kept. One user
+// turn alone is the conversation's own request and is never summarized.
+func TestClaudeCompressionWithFewTurns(t *testing.T) {
+	h, u := compressed(t, "")
+	first := longTurn("t1") + " " + longTurn("t1b") + " " + longTurn("t1c")
+	last := longTurn("t2") + " " + longTurn("t2b")
+	h.ask("rules", first, last)
+	sent := u.sent()
+	if len(sent) != 1 {
+		t.Fatalf("summarizer asked %d times, want 1:\n%v", len(sent), sent)
+	}
+	if !strings.Contains(sent[0], "t1") || strings.Contains(sent[0], "t2:") {
+		t.Fatalf("the summary was asked the wrong turns:\n%.300s", sent[0])
+	}
+
+	// one user turn: nothing before it to summarize
+	h2, u2 := compressed(t, "")
+	h2.ask("rules", first+last)
+	if sent := u2.sent(); len(sent) != 0 {
+		t.Fatalf("a single turn was summarized:\n%.300s", sent[0])
+	}
+}
+
+// The summary is asked the conversation's text alone: no system prompt of
+// the client's, and a tool's answers are in it (they are what a long
+// agent conversation found).
+func TestConversationText(t *testing.T) {
+	msgs := []Message{
+		{Role: "user", Parts: []Part{{Kind: Text, Text: "what is here"}}},
+		{Role: "assistant", Parts: []Part{{Kind: ToolCall, Name: "read", Args: []byte(`{"path":"x"}`), CallID: "c1"}}},
+		{Role: "user", Parts: []Part{{Kind: ToolResult, CallID: "c1", Text: "the file says hello"}}},
+		{Role: "assistant", Parts: []Part{{Kind: Text, Text: "it says hello"}}},
+	}
+	got := conversationText(msgs)
+	for _, want := range []string{"what is here", "called read", "the file says hello", "it says hello"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("conversationText lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "rules") {
+		t.Fatalf("conversationText has a system prompt:\n%s", got)
+	}
+}
+
+// A summary kept from a conversation is asked again only for other text:
+// two conversations with the same older turns share it.
+func TestClaudeCompressionKeepsOneSummary(t *testing.T) {
+	h, u := compressed(t, "")
+	h.ask("rules", longTurn("t1"), longTurn("t2"), longTurn("t3"), longTurn("t4"), longTurn("t5"))
+	h.ask("rules", longTurn("t1"), longTurn("t2"), longTurn("t3"), longTurn("t4"), longTurn("t6"))
+	if sent := u.sent(); len(sent) != 1 {
+		t.Fatalf("summarizer asked %d times, want 1", len(sent))
+	}
+}
+
+// A -p turn is told the compressed conversation as one message: the
+// interactive mode is where a session is resumed, and a turn that can't be
+// is still never told the history it began with.
+func TestClaudeCompressionOnAPrintTurn(t *testing.T) {
+	h, u := compressedPrint(t)
+	h.ask("rules", longTurn("t1"), longTurn("t2"), longTurn("t3"), longTurn("t4"), longTurn("t5"))
+	if sent := u.sent(); len(sent) != 1 {
+		t.Fatalf("summarizer asked %d times, want 1", len(sent))
+	}
+	runs := realRuns(h)
+	if len(runs) != 1 {
+		t.Fatalf("%d runs, want 1", len(runs))
+	}
+	for _, l := range runs {
+		told := l
+		if i := strings.Index(l, "told "); i >= 0 {
+			told = l[i:]
+		}
+		if !strings.Contains(told, "This conversation began before this account saw it") {
+			t.Fatalf("the -p run was not told the compressed conversation:\n%.600s", told)
+		}
+		if strings.Contains(told, "t1:") || strings.Contains(told, "t2:") {
+			t.Fatalf("the -p run was told the turns that were summarized:\n%.600s", told)
+		}
+	}
+}
+
+// askMessages sends a turn of msgs (the messages array as JSON, in
+// Anthropic's shape) and gives back the code and message.
+func (h *resumeHarness) askMessages(system, msgs string) (int, string) {
+	body := `{"model":"claude-sonnet-5","max_tokens":100,"system":"` + system + `","tools":[{"name":"read","input_schema":{"type":"object"}}],"messages":[` + msgs + `]}`
+	var u Usage
+	return h.s.serveClaudeSubscription(httptest.NewRecorder(), httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body)), provider.Anthropic, h.p, "claude-sonnet-5", []byte(body), &u)
+}
+
+// A long conversation whose every reply calls a tool has no session to
+// write (replaySession's nil): its compressed form is told as one message,
+// and the conversation's keys stay the client's, so the next turn goes on
+// in the same run rather than starting another.
+func TestClaudeCompressionToldAsOneMessageKeepsTheRun(t *testing.T) {
+	h, u := compressed(t, "")
+	parts := []string{fmt.Sprintf(`{"role":"user","content":%q}`, longTurn("t1"))}
+	for i := 0; i < 4; i++ {
+		parts = append(parts,
+			fmt.Sprintf(`{"role":"assistant","content":[{"type":"tool_use","id":"c%d","name":"read","input":{"path":"x"}}]}`, i),
+			fmt.Sprintf(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"c%d","content":%q}]}`, i, longTurn(fmt.Sprintf("r%d", i))))
+	}
+	parts = append(parts, `{"role":"user","content":"go on"}`)
+	if code, msg := h.askMessages("rules", strings.Join(parts, ",")); code != 200 {
+		t.Fatalf("%d %s", code, msg)
+	}
+	if sent := u.sent(); len(sent) != 1 {
+		t.Fatalf("summarizer asked %d times, want 1", len(sent))
+	}
+	runs := realRuns(h)
+	if len(runs) != 1 {
+		t.Fatalf("%d runs, want 1", len(runs))
+	}
+	for _, l := range runs {
+		if !strings.Contains(l, "This conversation began before this account saw it") {
+			t.Fatalf("the run was not told the compressed conversation:\n%.600s", l)
+		}
+	}
+
+	// the next turn of the same conversation goes on in that run
+	parts = append(parts, `{"role":"assistant","content":"ok"}`, `{"role":"user","content":"go on 2"}`)
+	if code, msg := h.askMessages("rules", strings.Join(parts, ",")); code != 200 {
+		t.Fatalf("%d %s", code, msg)
+	}
+	if n := len(realRuns(h)); n != 1 {
+		t.Fatalf("%d runs after the next turn, want the same one", n)
+	}
+	if sent := u.sent(); len(sent) != 1 {
+		t.Fatalf("summarizer asked again: %d", len(sent))
+	}
+}
+
+// A summary that fails is the turn's failure// account whole instead, and no run starts.
 func TestClaudeCompressionFailureRefusesTheTurn(t *testing.T) {
 	h, u := compressed(t, "")
 	u.mu.Lock()

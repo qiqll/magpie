@@ -384,11 +384,14 @@ function growthCompressRow(s) {
   sel.value = s.compressModel || "";
   // on is the switch as saved, not as the row was drawn: a model picked
   // after it was turned on is saved with it on (the row's s is stale then)
-  let on = !!s.compressForeign;
+  let on = !!s.compressForeign, sent = s.compressModel || "";
   const save = (want) => {
     on = want;
-    return writingPrefs(api("settings/compress-foreign", { on, model: sel.value }))
-      .then((ns) => { prefs = state.settings = ns; on = !!ns.compressForeign; sel.value = ns.compressModel || ""; status(t("Saved"), "ok", 1500); }, statusErr);
+    const was = sent;
+    sent = sel.value;
+    return writingPrefs(api("settings/compress-foreign", { on, model: sent }))
+      .then((ns) => { prefs = state.settings = ns; on = !!ns.compressForeign; sent = ns.compressModel || ""; sel.value = sent; status(t("Saved"), "ok", 1500); },
+        (e) => { if (sent !== was) { sent = was; sel.value = was; } statusErr(e); });
   };
   sel.onchange = () => save(on);
   const seg = segs([["off", t("Off")], ["on", t("On")]], s.compressForeign ? "on" : "off", (v) => save(v === "on"));

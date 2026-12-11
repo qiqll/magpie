@@ -5504,6 +5504,13 @@ func (u cliUsage) gateway() Usage {
 }
 
 func renderClaudePrompt(req *Request) ([]map[string]any, error) {
+	if len(req.toldAs) > 0 {
+		// a compressed conversation (toldAs): the client's own messages
+		// are kept for the conversation's keys
+		alt := *req
+		alt.Messages = req.toldAs
+		return renderClaudePromptAt(&alt, historyEnd(alt.Messages))
+	}
 	return renderClaudePromptAt(req, historyEnd(req.Messages))
 }
 

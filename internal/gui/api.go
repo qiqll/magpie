@@ -2186,20 +2186,28 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			return
 		}
 		model := strings.TrimSpace(in.Model)
-		if model != "" && model != s.CompressModel {
+		if in.On && model == "" {
+			// Automatic, picked while on: the cheapest one now, saved as
+			// itself so the page shows what is asked
+			cheap, ok := provider.CheapestAPIModel()
+			if !ok {
+				fail(rw, fmt.Errorf("no API key model to compress with: add a provider with an API key in Providers first"))
+				return
+			}
+			model = cheap
+		}
+		if model == "" {
+			// off keeps the model it had, so turning it on again asks the
+			// same one
+			model = s.CompressModel
+		}
+		if in.On || model != s.CompressModel {
+			// turned on, the model asked is checked again even if it is
+			// the saved one: a provider turned off or removed since would
+			// fail every long turn instead of saying so here
 			if err := provider.CheckAPIModel(model); err != nil {
 				fail(rw, err)
 				return
-			}
-		}
-		if in.On && model == "" {
-			if model = s.CompressModel; model == "" {
-				cheap, ok := provider.CheapestAPIModel()
-				if !ok {
-					fail(rw, fmt.Errorf("no API key model to compress with: add a provider with an API key in Providers first"))
-					return
-				}
-				model = cheap
 			}
 		}
 		s.CompressForeign, s.CompressModel = in.On, model

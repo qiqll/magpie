@@ -255,6 +255,12 @@ type Request struct {
 	// session refuses the turn rather than being told the conversation
 	// whole, which is what compression is for
 	compressed bool
+	// toldAs, when set, is the messages a run with no session is told
+	// (renderClaudePrompt) in place of Messages, which stay the client's:
+	// a compressed conversation (compressForeign) told as one message on
+	// a -p turn or when no session could be written. The conversation's
+	// keys are Messages', so the next turn still finds this run
+	toldAs []Message
 	// interactive, for the Claude bridge, is that the run answering this
 	// request is Claude Code's interactive mode, not claude -p: what a
 	// refusal it ends in is told with (thirdPartyRefused, #4503)
