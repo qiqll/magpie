@@ -166,15 +166,15 @@ func TestGrowthSessionsAsideCountsAConversationStillOut(t *testing.T) {
 	})
 	// the first starts where routing put it, and is counted there while it
 	// is out
-	if _, _, moved := sessionsAside("t335|a", cs, planned{order: []Weighed{{}, {}}}); moved != 0 {
+	if _, _, moved := sessionsAside("t335|a", cs, planned{order: []Weighed{{}, {}}}, nil); moved != 0 {
 		t.Fatalf("the first conversation moved by %d", moved)
 	}
 	// the second sees it there: acct-1 holds one, its cap
-	got, _, moved := sessionsAside("t335|b", cs, planned{order: []Weighed{{}, {}}})
+	got, _, moved := sessionsAside("t335|b", cs, planned{order: []Weighed{{}, {}}}, nil)
 	if moved != 1 || got[0].who() != "codex@spare@example.com" {
 		t.Fatalf("the second conversation: moved %d, first %s", moved, got[0].who())
 	}
-	if _, _, moved := sessionsAside("t335|c", cs, planned{order: []Weighed{{}, {}}}); moved != 1 {
+	if _, _, moved := sessionsAside("t335|c", cs, planned{order: []Weighed{{}, {}}}, nil); moved != 1 {
 		t.Fatalf("the third conversation: moved %d", moved)
 	}
 }
@@ -237,7 +237,7 @@ func TestGrowthSessionsAsideLeavesTheAccountsRoutingHeldBack(t *testing.T) {
 		sticks.Unlock()
 	})
 	// acct-1 holds one conversation, still out: at its cap of 1
-	if _, _, moved := sessionsAside("t335|held", cs, planned{order: []Weighed{{}, {}}}); moved != 0 {
+	if _, _, moved := sessionsAside("t335|held", cs, planned{order: []Weighed{{}, {}}}, nil); moved != 0 {
 		t.Fatalf("the held conversation moved by %d", moved)
 	}
 	for _, c := range []struct {
@@ -250,13 +250,13 @@ func TestGrowthSessionsAsideLeavesTheAccountsRoutingHeldBack(t *testing.T) {
 		{"resting", Weighed{Rest: &Rest{}}},
 		{"held back for its provider's accounts at once", Weighed{Reserve: 1}},
 	} {
-		got, _, moved := sessionsAside("t335|next", cs, planned{order: []Weighed{{}, c.order}})
+		got, _, moved := sessionsAside("t335|next", cs, planned{order: []Weighed{{}, c.order}}, nil)
 		if moved != 0 || got[0].who() != "codex@me@example.com" {
 			t.Fatalf("%s: moved %d, first %s", c.name, moved, got[0].who())
 		}
 	}
 	// and a candidate ready for a new one is where it goes
-	got, _, moved := sessionsAside("t335|next2", cs, planned{order: []Weighed{{}, {}}})
+	got, _, moved := sessionsAside("t335|next2", cs, planned{order: []Weighed{{}, {}}}, nil)
 	if moved != 1 || got[0].who() != "codex@spare@example.com" {
 		t.Fatalf("a ready account: moved %d, first %s", moved, got[0].who())
 	}

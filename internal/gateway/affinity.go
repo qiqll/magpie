@@ -1273,7 +1273,7 @@ func hardCapSpare(held map[string]int, n int, cs []candidate, ws []Weighed) ([]c
 // conversation already answered keeps its account (affine's "kept"), a
 // turn under way is "turn", a subagent goes with its lead (the caller
 // leaves it out), and a pin and Stays: Strict are the user's own.
-func sessionsAside(key string, cs []candidate, pl planned) (_ []candidate, _ planned, moved int) {
+func sessionsAside(key string, cs []candidate, pl planned, warming []bool) (_ []candidate, _ planned, moved int) {
 	if len(cs) < 2 || len(pl.order) < len(cs) || !provider.SessionsCapped() {
 		return cs, pl, 0
 	}
@@ -1298,6 +1298,9 @@ func sessionsAside(key string, cs []candidate, pl planned) (_ []candidate, _ pla
 		for i := 1; i < len(cs); i++ {
 			if caps[i] > 0 && held[cs[i].who()] >= caps[i] {
 				continue
+			}
+			if i < len(warming) && warming[i] {
+				continue // a long conversation isn't moved onto a new account (T-354 M1)
 			}
 			w := pl.order[i]
 			if !readyForNew(pl.order, i) || w.Reserve > 0 || w.Known && w.Used >= provider.SpentShareOf(cs[i].p.Routing) {
@@ -1330,37 +1333,47 @@ func sessionsAside(key string, cs []candidate, pl planned) (_ []candidate, _ pla
 // compacting before it moves to another account (compactFrom).
 const warmupLong = compactFrom
 
-// warmupAside puts after the others, for a conversation that starts here
-// with a long history already (tokens, at least warmupLong), the
-// subscription accounts still warming up (provider.AccountWarming,
-// T-354): their first requests being conversations hundreds of messages
-// long is what an account passed between people looks like, where a new
-// conversation grows on it turn by turn. A key, and an account warmed up,
-// keep their place, each group in routing's order; with every account
-// still warming, the order stands, served as before. warming says which
-// were put back.
-func warmupAside(cs []candidate, pl planned, tokens int) (_ []candidate, _ planned, warming int) {
+// warmupAside puts after the others, for a conversation that reaches magpie
+// with a long history (tokens, at least warmupLong) and isn't kept where
+// it was, the subscription accounts still warming up
+// (provider.AccountWarming, T-354): their first requests being
+// conversations hundreds of messages long is what an account passed
+// between people looks like, where a new conversation grows on it turn by
+// turn. The one that answered the conversation last (last, Affinity.Last)
+// is never put back: a conversation that grew on a new account stays on
+// it, its cache cold or not (T-354 review H2). A key, and an account
+// warmed up, keep their place, each group in routing's order; with every
+// candidate warming, or the first warmed already, the order stands.
+// warming is, by cs's new order, those put back (nil for none), for
+// sessionsAside to pass over too (M1); moved whether the order changed.
+func warmupAside(cs []candidate, pl planned, tokens int, last string) (_ []candidate, _ planned, warming []bool, moved bool) {
 	warmup := provider.AccountWarmup()
 	if warmup <= 0 || tokens < warmupLong || len(cs) < 2 || len(pl.order) < len(cs) {
-		return cs, pl, 0
+		return cs, pl, nil, false
 	}
 	now := time.Now()
-	fresh := make([]bool, len(cs))
+	fresh, n := make([]bool, len(cs)), 0
 	for i, c := range cs {
-		if a := c.p.Account; a != nil && provider.AccountWarming(c.p.ID, a.User, now, warmup) {
+		if a := c.p.Account; a != nil && (last == "" || c.rest != last) && provider.AccountWarming(c.p.ID, a.User, now, warmup) {
 			fresh[i] = true
-			warming++
+			n++
 		}
 	}
-	if warming == 0 || warming == len(cs) || !fresh[0] {
-		// nothing to move: none warming, all of them, or the first warm
-		return cs, pl, 0
+	if n == 0 || n == len(cs) {
+		// none warming, or every one: nothing to choose between
+		return cs, pl, nil, false
+	}
+	if !fresh[0] {
+		// the first is warmed already: it stays first, and sessionsAside
+		// is told which of the rest are warming
+		return cs, pl, fresh, false
 	}
 	outC, outO := make([]candidate, 0, len(cs)), make([]Weighed, 0, len(pl.order))
+	warming = make([]bool, 0, len(cs))
 	for _, back := range []bool{false, true} {
 		for i := range cs {
 			if fresh[i] == back {
-				outC, outO = append(outC, cs[i]), append(outO, pl.order[i])
+				outC, outO, warming = append(outC, cs[i]), append(outO, pl.order[i]), append(warming, back)
 			}
 		}
 	}
@@ -1372,7 +1385,7 @@ func warmupAside(cs []candidate, pl planned, tokens int) (_ []candidate, _ plann
 		}
 	}
 	pl.order = outO
-	return outC, pl, warming
+	return outC, pl, warming, true
 }
 
 // heldOnLocked is how the conversations the gateway holds are counted by

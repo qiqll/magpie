@@ -4264,16 +4264,18 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		gt.spread(scope, stuck, leadOn)
 	}
 	sessionsMoved := false
-	if aff.afresh() && pin == "" && !subagentWithLead(stuck) {
-		// a conversation that reaches magpie with a long history already
-		// doesn't start on a subscription account still warming up while a
-		// warmed one can take it (T-354): one answered keeps its account
-		// (not afresh), a pin is the user's own, a subagent goes with its
-		// lead. The body's size stands for the history (as estimate does).
-		var warming int
-		if cands, pl, warming = warmupAside(cands, pl, len(plain)/4); warming > 0 {
-			sessionsMoved = true
-		}
+	var warming []bool
+	if !aff.Kept && !aff.Within && pin == "" && !subagentWithLead(stuck) {
+		// a conversation with a long history already that isn't kept where
+		// it was doesn't go to a subscription account still warming up
+		// while a warmed one can take it (T-354): one kept stays (Kept), a
+		// turn under way doesn't move (Within), the account that answered it
+		// last isn't put back (warmupAside), a pin is the user's own, a
+		// subagent goes with its lead. Every Stays and routing is held, a
+		// new turn under Stays: Turn or In turn too, as the hard cap is.
+		// The body's size stands for the history (as estimate does): an
+		// image's bytes count, so it errs toward a warmed account.
+		cands, pl, warming, sessionsMoved = warmupAside(cands, pl, len(plain)/4, aff.Last)
 	}
 	if aff.afresh() && pin == "" && mode != provider.AffinityStrict && mode != provider.AffinityTurn && !strings.Contains(stuck, "|agent:") {
 		// a conversation starting, or starting over, doesn't go to an
@@ -4286,7 +4288,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// user's own, Stays: Turn routes every turn afresh by itself, and
 		// with every account at its cap the order stands, served as before
 		var ahead int
-		cands, pl, ahead = sessionsAside(stuck, cands, pl)
+		cands, pl, ahead = sessionsAside(stuck, cands, pl, warming)
 		sessionsMoved = sessionsMoved || ahead > 0
 	}
 	// the hard cap's count, when it holds this conversation (T-346): the

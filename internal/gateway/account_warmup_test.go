@@ -91,3 +91,103 @@ func TestNewAccountWarmupKeepsALongConversationOff(t *testing.T) {
 		})
 	}
 }
+
+// warmupGrowBody is the conversation said began with first, its reply,
+// then a long turn: the same conversation as sessionsBody(first), grown
+// past warmupLong.
+func warmupGrowBody(first string) string {
+	items := []string{
+		`{"type":"message","role":"user","content":[{"type":"input_text","text":"` + first + `"}]}`,
+		`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"pong"}]}`,
+		`{"type":"message","role":"user","content":[{"type":"input_text","text":"` + strings.Repeat("history ", warmupLong*4/8+1000) + `"}]}`,
+	}
+	return `{"model":"gpt-5.5","stream":true,"input":[` + strings.Join(items, ",") + `]}`
+}
+
+// Every Stays is held (T-354 review H1): a long conversation's next turn
+// under Stays: Turn, routed as a new turn rather than afresh, doesn't go
+// to the account still warming either, nor under Stays: Off. Red at
+// 0c2e28577 for Turn and Off, where only an afresh conversation was held.
+func TestNewAccountWarmupHoldsEveryStays(t *testing.T) {
+	for _, mode := range []string{"", provider.AffinitySession, provider.AffinityStrict, provider.AffinityTurn, provider.AffinityOff} {
+		t.Run("stays "+mode, func(t *testing.T) {
+			codexSignedIn(t, "spare@example.com")
+			b := newResetBackend(t)
+			if err := provider.SetRouting("codex", provider.Ordered); err != nil {
+				t.Fatal(err)
+			}
+			if err := provider.SetAffinity("codex", mode); err != nil {
+				t.Fatal(err)
+			}
+			provider.All()
+			growthUsage(t, map[string]float64{"me@example.com": 10, "spare@example.com": 10}, nil)
+			usedAgo(t, "codex", "spare@example.com", 10*24*time.Hour)
+			accountWarmup(t, new(24))
+			body := warmupLongBody("every-" + mode)
+			for turn := 1; turn <= 2; turn++ {
+				if got := sessionsTried(t, b, body); got != "acct-2" {
+					t.Fatalf("turn %d: tried %s, want acct-2", turn, got)
+				}
+			}
+		})
+	}
+}
+
+// A conversation that began on the account still warming, short, and grew
+// past warmupLong there stays on it (T-354 review H2): the warm-up holds
+// conversations carried in long, never one the account grew itself. Red
+// at 0c2e28577, where its cache gone cold moved it to the warmed account.
+func TestNewAccountWarmupKeepsAConversationThatGrewThere(t *testing.T) {
+	codexSignedIn(t, "spare@example.com")
+	b := newResetBackend(t)
+	if err := provider.SetRouting("codex", provider.Ordered); err != nil {
+		t.Fatal(err)
+	}
+	provider.All()
+	growthUsage(t, map[string]float64{"me@example.com": 10, "spare@example.com": 10}, nil)
+	usedAgo(t, "codex", "spare@example.com", 10*24*time.Hour)
+	accountWarmup(t, new(24))
+	if got := sessionsTried(t, b, sessionsBody("grew", false)); got != "acct-1" {
+		t.Fatalf("the short start: tried %s, want acct-1", got)
+	}
+	if got := sessionsTried(t, b, warmupGrowBody("grew")); got != "acct-1" {
+		t.Fatalf("grown long: tried %s, want acct-1, where it grew", got)
+	}
+}
+
+// The soft sessions cap (T-335) doesn't move a long conversation onto the
+// account still warming when the warmed one is at its cap (T-354 review
+// M1): sessionsAside passes the warming ones over, and the order stands.
+func TestNewAccountWarmupSessionsCapLeavesTheWarmingAccount(t *testing.T) {
+	codexSignedIn(t, "spare@example.com")
+	growthDefault(t)
+	provider.All()
+	growthSessionsDefault(t, new(1))
+	// the spare ramping up, so its growth policy holds it to one at once
+	usedAgo(t, "codex", "spare@example.com", 24*time.Hour)
+	if n := (provider.Provider{ID: "codex", Account: &provider.Account{User: "spare@example.com"}}).SessionsCap("spare@example.com", time.Now()); n != 1 {
+		t.Fatalf("the spare is held to %d at once, want 1", n)
+	}
+	me := provider.Provider{ID: "codex", Account: &provider.Account{User: "me@example.com"}}
+	spare := provider.Provider{ID: "codex", Account: &provider.Account{User: "spare@example.com"}}
+	// spare first, holding one conversation at its cap of 1
+	cs := []candidate{{p: spare, model: "gpt-5.5", rest: "codex@spare@example.com"}, {p: me, model: "gpt-5.5", rest: "codex@me@example.com"}}
+	t.Cleanup(func() {
+		sticks.Lock()
+		for _, k := range []string{"t354|held", "t354|long", "t354|short"} {
+			delete(sticks.opening, k)
+			delete(sticks.m, k)
+		}
+		sticks.Unlock()
+	})
+	if _, _, moved := sessionsAside("t354|held", cs, planned{order: []Weighed{{}, {}}}, nil); moved != 0 {
+		t.Fatalf("the held conversation moved by %d", moved)
+	}
+	if got, _, moved := sessionsAside("t354|long", cs, planned{order: []Weighed{{}, {}}}, []bool{false, true}); moved != 0 || got[0].who() != "codex@spare@example.com" {
+		t.Fatalf("a long one: moved %d onto %s", moved, got[0].who())
+	}
+	// a short one (no warming told) goes to the warming account as before
+	if got, _, moved := sessionsAside("t354|short", cs, planned{order: []Weighed{{}, {}}}, nil); moved != 1 || got[0].who() != "codex@me@example.com" {
+		t.Fatalf("a short one: moved %d, first %s", moved, got[0].who())
+	}
+}
