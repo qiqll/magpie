@@ -1424,7 +1424,14 @@ func listedVias(lists *viaLists, counted map[string]viaAcc) *viaLists {
 		vs := slices.Clone(a.vs)
 		sort.SliceStable(vs, func(i, j int) bool { return vs[i].Calls > vs[j].Calls })
 		out.m[k], out.first[k] = vs, a.first
-		out.accounts[k] = accountNames(a.accounts)
+		// a session no account answered keeps no entry: AccountsOf says
+		// nil for it either way, and a whole log's sessions of keys would
+		// each hold one
+		if names := accountNames(a.accounts); names != nil {
+			out.accounts[k] = names
+		} else {
+			delete(out.accounts, k)
+		}
 	}
 	return out
 }

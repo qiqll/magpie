@@ -169,6 +169,9 @@ body.window .sm-group .row.sm-sess { padding-left: 32px; }
 .sm-acct { display: inline-block; padding: 0 5px; border-radius: 4px; background: var(--pill); color: var(--muted); font-family: var(--code-font, var(--code)); font-size: 10.5px; line-height: 16px; }
 :where(html[data-fonts]) .sm-acct { font-style: var(--code-style, inherit); font-weight: var(--code-weight, inherit); font-stretch: var(--code-stretch, 100%); }
 .sm-acct-more { margin-left: 3px; color: var(--faint); }
+/* hidden with the accounts, for a screenshot: four letters of an address
+   are no pattern the masking finds (as Usage's .acct-ab) */
+body.masked .sm-acct { filter: blur(2.2px); opacity: .5; user-select: none; }
 /* the accounts the listed sessions were answered by, with how many each
    (accountBar): under the page's notes, over its list */
 .row.sm-accts { gap: 6px; min-height: 32px; padding: 6px 11px; height: auto; flex-wrap: wrap; }

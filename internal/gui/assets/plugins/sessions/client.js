@@ -278,7 +278,7 @@ magpie.plugin("sessions", (ctx) => {
   const shown = () => {
     const q = query.trim().toLowerCase();
     const list = data?.sessions || [];
-    return q ? list.filter((s) => hitOf(s) || [s.title, s.cwd, s.id, ...(s.accounts || []), ...(s.models || []).map((m) => m.model)].some((x) => (x || "").toLowerCase().includes(q))) : list;
+    return q ? list.filter((s) => hitOf(s) || [s.title, s.cwd, s.id, ...(s.accounts || []).map((a) => a.split("@")[0]), ...(s.models || []).map((m) => m.model)].some((x) => (x || "").toLowerCase().includes(q))) : list;
   };
 
   // filterBy makes v the filter's words; now (Enter, Escape) searches what
@@ -864,9 +864,10 @@ magpie.plugin("sessions", (ctx) => {
     return bar;
   }
 
-  // accountBar counts the sessions listed on each subscription account that
-  // answered them, the most first: the rows mark each session with its
-  // account, and this says how many of them it has. A session a failover
+  // accountBar counts the agent's sessions (every one listed, the filter
+  // aside) each subscription account answered, the most first: the rows
+  // mark each session with its account, and this says how many of them it
+  // has ever answered, not how many run on it now. A session a failover
   // answered on two counts on both. Nothing when no listed session names
   // an account (an agent served by keys, or no call through magpie).
   function accountBar() {

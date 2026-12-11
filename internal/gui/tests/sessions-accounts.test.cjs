@@ -92,6 +92,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const bar = view.locator(".sm-accts");
       assert.equal((await bar.locator(".sm-accts-label").textContent()).trim(), w.accounts);
       assert.deepEqual(await bar.locator(".sm-acct").allInnerTexts(), ["alic 4", "bob 2"]);
+      // Hide accounts blurs the chips too: four letters are no pattern the
+      // masking finds in the text
+      await page.evaluate(() => window.hideAccounts.set(true));
+      await page.waitForFunction(() => document.body.classList.contains("masked"));
+      const blurred = await view.locator(".sm-acct").evaluateAll((es) => es.map((e) => getComputedStyle(e).filter));
+      assert(blurred.length && blurred.every((f) => f.startsWith("blur")), `chips not blurred: ${blurred}`);
+      await page.evaluate(() => window.hideAccounts.set(false));
       // the filter finds a session by its account too
       await view.locator(".sm-filter").fill("bob");
       await row("a-1").waitFor({ state: "detached" });

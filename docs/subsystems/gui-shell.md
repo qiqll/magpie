@@ -514,6 +514,20 @@ scrolls in its own box at a narrow width, the subscription held at the left.
 See `usage-quota-table.test.cjs`, `usage-table-groups.test.cjs`,
 `usage-table-lengths.test.cjs` and `TestWithWindowPeriods`.
 
+### The Sessions page's accounts
+
+Each session row marks the subscription account the gateway recorded as
+answering it (`Record.ProviderAccount`, through `usage.ViaIndex.AccountsOf`
+into `/api/sessions/manage`'s `accounts`): the first four letters or digits
+before an address's `@` (`acctShort`), the whole account in the title, and
+`+N` when a failover answered on more than one. A row no account answered
+(a key) has none. Over the list, `accountBar` counts every listed session of
+the agent each account answered, the filter aside: sessions ever answered,
+not those running on it now. The filter matches the part before the `@`.
+Hide accounts blurs the chips (`body.masked .sm-acct`), as four letters are
+no pattern the masking finds. Verification: `TestViasNameEachSessionsAccounts`,
+`TestSessionsManageCarriesUsage`, `sessions-accounts.test.cjs`.
+
 ### The Sessions page's folders
 
 The Sessions page lists an agent's project folders as one list, newest

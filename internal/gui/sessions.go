@@ -1440,9 +1440,9 @@ func viaOf(x usage.ViaIndex, s sessions.Session) []usage.Via {
 }
 
 // accountsOf is the subscription accounts that answered a session's calls,
-// under any key its gateway record can carry, the most calls first: a
-// session's copies and subagents can have been answered by an account of
-// their own, so all its keys' accounts are listed, each once.
+// under any key its gateway record can carry: the session's own key's,
+// the most calls first, then its copies' and subagents', which can have
+// been answered by an account of their own, each account once.
 func accountsOf(x usage.ViaIndex, s sessions.Session) []string {
 	var out []string
 	for _, k := range sessions.GatewayKeys(s) {
