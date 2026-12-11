@@ -502,6 +502,12 @@ func (t *Target) up(ctx context.Context) error {
 		return nil
 	case running == "true":
 		return nil
+	case spec != t.Hash() && !t.imageThere(ctx):
+		// made from other settings, but the image it would be made again
+		// from isn't built yet (a magpie whose Dockerfile changed, a locale
+		// named since, T-355 review H2): it runs as it was rather than be
+		// removed and not made again
+		imageMissing(t.Image)
 	case spec != t.Hash():
 		if _, err := t.Docker.out(ctx, "rm", "-f", t.Name); err != nil {
 			return err
@@ -510,6 +516,25 @@ func (t *Target) up(ctx context.Context) error {
 	}
 	_, err = t.Docker.out(ctx, "start", t.Name)
 	return err
+}
+
+// imageThere is whether the image t is made from is built here; a failed
+// look counts as there, so a daemon that can't be asked doesn't hold a
+// container back for good.
+func (t *Target) imageThere(ctx context.Context) bool {
+	_, err := t.Docker.out(ctx, "image", "inspect", "-f", "{{.Id}}", t.Image)
+	return err == nil || !strings.Contains(strings.ToLower(err.Error()), "no such")
+}
+
+// missingSaid are the images imageMissing has logged, each once.
+var missingSaid sync.Map
+
+// imageMissing logs, once an image, that containers made from other
+// settings wait for it to be built.
+func imageMissing(image string) {
+	if _, said := missingSaid.LoadOrStore(image, true); !said {
+		log.Printf("claudectr: %s isn't built: the accounts' containers made from other settings go on as they are until it is (run `magpie claude-ctr image build`)", image)
+	}
 }
 
 func (t *Target) create(ctx context.Context) error {

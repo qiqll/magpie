@@ -52,6 +52,9 @@ func NewSignIn(c Config) (*LoginSpec, error) {
 	if err := spec.check(); err != nil {
 		return nil, fmt.Errorf("%s, defaults: %w", Path(), err)
 	}
+	if _, err := c.Locales(); err != nil {
+		return nil, err
+	}
 	l := &LoginSpec{Docker: c.Docker, Image: c.Image, Network: c.Network, Spec: spec, Tools: ToolsDir()}
 	if l.Image == "" {
 		l.Image = c.DefaultImage()

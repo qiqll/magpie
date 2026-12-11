@@ -458,9 +458,31 @@ folder over it back. Until then the reconcile loop logs, once a version,
 that the containers run one over Highest and what steps them back
 (`sayOverHighest`).
 
-`magpie claude-ctr image build` builds `<brand>-claude-base:<Dockerfile
-hash>` from `internal/claudectr/Dockerfile` (Debian trixie-slim pinned by
-digest; bash, ca-certificates, git, locales, tzdata; the default user).
+`magpie claude-ctr image build` builds `<brand>-claude-base:<hash>` from
+`internal/claudectr/Dockerfile` (Debian trixie-slim pinned by digest; bash,
+ca-certificates, git, locales, tzdata; the default user). It makes the
+locales the file's containers name (T-355, `Config.Locales`): every UTF-8
+`LANG` and `LC_*` in `defaults` and in each account over them, as spelled
+with the codeset written `UTF-8` (`ca_ES@valencia` as it is), sorted, with
+`en_US.UTF-8`; `C`, `POSIX` and `C.UTF-8` need none. They go to the
+`LOCALES` build argument, whose loop takes one Debian's
+`/usr/share/i18n/SUPPORTED` lists as UTF-8 with or without its codeset
+(`de_DE.UTF-8`, `vi_VN`, `ca_ES@valencia`), writes it to `locale.gen` as
+spelled, and stops the build on any other (`de_DE@euro` is ISO-8859-15).
+The tag (`Config.DefaultImage`) hashes the Dockerfile and, past
+`en_US.UTF-8` alone, the locales, so a locale named after a build is
+another image that `Ensure` asks to build rather than run in C. A locale
+written wrong (`de_DE`, `German`) is refused by `NewTarget` and
+`NewSignIn`, naming the first account and variable in order, before any
+container is made. A container made from other settings whose new image
+isn't built yet (`imageThere`) is kept as it was, in the reconcile loop
+and in `up`, and the loop says once an image to build it (`imageMissing`),
+rather than removing every idle container and making none: so after an
+upgrade that changes the Dockerfile, `image build` is run once.
+`TestConfigLocales`, `TestDefaultImageFollowsTheLocales`,
+`TestDockerfileLocaleLoop` (the loop run against a part of trixie's
+SUPPORTED in `testdata/debian-SUPPORTED`),
+`TestCtrReconcileKeepsAContainerUntilItsImageIsBuilt`.
 
 ## Security
 

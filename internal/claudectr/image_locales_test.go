@@ -1,9 +1,15 @@
 package claudectr
 
 import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The image makes the locales the containers name in LANG and LC_*
@@ -18,6 +24,7 @@ func TestConfigLocales(t *testing.T) {
 			"b@x.io": {Env: map[string]string{"LANG": "ja_JP.utf8", "LC_TIME": "de_DE.UTF-8"}},
 			"c@x.io": {Env: map[string]string{"LANG": "C.UTF-8"}},
 			"d@x.io": {Env: map[string]string{"LANG": "ca_ES.UTF-8@valencia"}},
+			"f@x.io": {Env: map[string]string{"LANG": "ca_ES@valencia"}},
 			"e@x.io": {},
 		},
 	}
@@ -25,7 +32,7 @@ func TestConfigLocales(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"ca_ES.UTF-8@valencia", "de_DE.UTF-8", "en_US.UTF-8", "ja_JP.UTF-8"}
+	want := []string{"ca_ES.UTF-8@valencia", "ca_ES@valencia", "de_DE.UTF-8", "en_US.UTF-8", "ja_JP.UTF-8"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("locales %q, want %q", got, want)
 	}
@@ -63,5 +70,97 @@ func TestDefaultImageFollowsTheLocales(t *testing.T) {
 	// a container's target is made from the file's image
 	if p := de.policy(); p.image != de.DefaultImage() {
 		t.Fatalf("the guard's image %s, want %s", p.image, de.DefaultImage())
+	}
+}
+
+// The Dockerfile's locale loop, run as the build runs it against a part of
+// Debian trixie's own SUPPORTED list (glibc 2.41's, "/" as a space), takes
+// a locale glibc names with its codeset (de_DE.UTF-8) and one it names
+// without (vi_VN, ca_ES@valencia) as LANG spells them, writes each as
+// spelled to locale.gen, and stops on one it doesn't know or that isn't
+// UTF-8 there (de_DE@euro). T-355 review H1: the loop wanted "$l UTF-8"
+// alone, so vi_VN.UTF-8 and ca_ES.UTF-8@valencia stopped the build.
+func TestDockerfileLocaleLoop(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	src := string(dockerfile)
+	a := strings.Index(src, "for l in $LOCALES; do")
+	b := strings.Index(src[a:], "done") + a + len("done")
+	if a < 0 || b < a {
+		t.Fatal("no locale loop in the Dockerfile")
+	}
+	var loop []string
+	for _, l := range strings.Split(src[a:b], "\n") {
+		l = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(l), `\`))
+		loop = append(loop, l)
+	}
+	supported, _ := filepath.Abs(filepath.Join("testdata", "debian-SUPPORTED"))
+	run := func(locales string) (string, error) {
+		gen := filepath.Join(t.TempDir(), "locale.gen")
+		script := strings.ReplaceAll(strings.Join(loop, " "), "/etc/locale.gen", gen)
+		cmd := exec.Command(sh, "-c", script)
+		cmd.Env = append(os.Environ(), "LOCALES="+locales, "SUPPORTED="+supported)
+		out, err := cmd.CombinedOutput()
+		got, _ := os.ReadFile(gen)
+		return string(got), fmt.Errorf("%w: %s", err, out)
+	}
+	got, err := run("de_DE.UTF-8 en_US.UTF-8 vi_VN.UTF-8 ca_ES.UTF-8@valencia ca_ES@valencia sr_RS.UTF-8@latin")
+	if want := "de_DE.UTF-8 UTF-8\nen_US.UTF-8 UTF-8\nvi_VN.UTF-8 UTF-8\nca_ES.UTF-8@valencia UTF-8\nca_ES@valencia UTF-8\nsr_RS.UTF-8@latin UTF-8\n"; got != want {
+		t.Fatalf("locale.gen %q (%v), want %q", got, err, want)
+	}
+	for _, bad := range []string{"de_DE@euro", "xx_YY.UTF-8"} {
+		if _, err := run("en_US.UTF-8 " + bad); !strings.Contains(err.Error(), "not a UTF-8 locale glibc knows") {
+			t.Errorf("%s: %v, want the build stopped", bad, err)
+		}
+	}
+	// and Locales spells them as the loop takes them
+	c := Config{Accounts: map[string]Spec{"a@x.io": {Env: map[string]string{"LANG": "ca_ES@valencia", "LC_TIME": "vi_VN.utf8"}}}}
+	if l, err := c.Locales(); err != nil || !slices.Equal(l, []string{"ca_ES@valencia", "en_US.UTF-8", "vi_VN.UTF-8"}) {
+		t.Fatalf("locales %q %v", l, err)
+	}
+	if _, err := (Config{Accounts: map[string]Spec{"a@x.io": {Env: map[string]string{"LANG": "de_DE"}}}}).Locales(); err == nil {
+		t.Fatal("a bare de_DE (ISO-8859-1) was taken")
+	}
+}
+
+// A container made from other settings isn't removed while the image it
+// would be made again from isn't built (T-355 review H2): a magpie whose
+// Dockerfile changed, or a locale named since, would otherwise remove
+// every idle container and make none. It is removed once the image is.
+func TestCtrReconcileKeepsAContainerUntilItsImageIsBuilt(t *testing.T) {
+	dir := ctrDocker(t)
+	ctrToolsHere(t, "1.2.3")
+	forgetUse(t)
+	c := Config{Enabled: true, Accounts: map[string]Spec{"changed@x.io": {Enabled: on()}}}
+	saveConfig(t, c)
+	saved(t, "changed@x.io")
+	name := Prefix() + AccountKey("changed@x.io")
+	t.Cleanup(func() { Forget(name) })
+	lastUsed.Lock()
+	if lastUsed.at == nil {
+		lastUsed.at = map[string]time.Time{}
+	}
+	lastUsed.at[name] = time.Now().Add(-time.Hour)
+	lastUsed.Unlock()
+	if err := os.WriteFile(filepath.Join(dir, "ps"), []byte(psLine("changed@x.io", "stale", "running")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "noimage"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Reconcile(context.Background(), "1.2.3", func(string) bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+	if log := read(t, filepath.Join(dir, "log")); removed(log, name) {
+		t.Fatalf("removed with its image not built:\n%s", log)
+	}
+	os.Remove(filepath.Join(dir, "noimage"))
+	if _, err := Reconcile(context.Background(), "1.2.3", func(string) bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+	if log := read(t, filepath.Join(dir, "log")); !removed(log, name) {
+		t.Fatalf("not made again once its image was built:\n%s", log)
 	}
 }

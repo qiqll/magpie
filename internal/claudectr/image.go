@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -23,21 +24,27 @@ var dockerfile []byte
 // names none is in it (builtin's).
 const baseLocale = "en_US.UTF-8"
 
-// utf8Locale is a UTF-8 locale as LANG may spell it: language_TERRITORY,
-// then UTF-8 in any case with or without its hyphen, then a modifier
-// (ca_ES.UTF-8@valencia).
-var utf8Locale = lazyre.New(`^([a-z]{2,3}_[A-Z]{2})\.(?i:utf-?8)(@[a-z]+)?$`)
+// localeName is a locale as LANG may spell it: language_TERRITORY, then
+// UTF-8 in any case with or without its hyphen, a modifier, or both
+// (de_DE.UTF-8, ca_ES@valencia, sr_RS.UTF-8@latin). One with no codeset is
+// UTF-8 only where glibc's SUPPORTED says so (ca_ES@valencia is, de_DE@euro
+// isn't), which the image's build checks.
+var localeName = lazyre.New(`^([a-z]{2,3}_[A-Z]{2})(\.(?i:utf-?8))?(@[a-z]+)?$`)
 
 // Locales are the UTF-8 locales c's containers name in LANG and LC_*,
-// in Defaults and in each account over them, in glibc's spelling
-// (de_DE.UTF-8), sorted, baseLocale always among them (T-355): the image
-// makes them, so a container's LANG is what it says, not C. C, POSIX and
-// C.UTF-8 are glibc's own and made by none. A locale that isn't UTF-8,
-// or isn't spelled as one, is an error naming where it is.
+// in Defaults and in each account over them, as they spell them with the
+// codeset written UTF-8 (de_DE.utf8 is de_DE.UTF-8; ca_ES@valencia stays
+// as it is), sorted, baseLocale always among them (T-355): the image makes
+// them, so a container's LANG is what it says, not C. C, POSIX and C.UTF-8
+// are glibc's own and made by none. One spelled as no locale is, or a
+// bare name with no modifier (de_DE: ISO-8859-1), is an error naming
+// where it is; accounts and variables are read in order, so the first
+// such is the one named.
 func (c Config) Locales() ([]string, error) {
 	out := []string{baseLocale}
 	add := func(where string, s Spec) error {
-		for k, v := range s.Env {
+		for _, k := range slices.Sorted(maps.Keys(s.Env)) {
+			v := s.Env[k]
 			if k != "LANG" && !strings.HasPrefix(k, "LC_") {
 				continue
 			}
@@ -45,11 +52,15 @@ func (c Config) Locales() ([]string, error) {
 			case "", "C", "POSIX", "C.UTF-8", "C.utf8":
 				continue
 			}
-			m := utf8Locale.FindStringSubmatch(v)
-			if m == nil {
+			m := localeName.FindStringSubmatch(v)
+			if m == nil || m[2] == "" && m[3] == "" {
 				return fmt.Errorf("%s, %s: env %s %q is not a UTF-8 locale like de_DE.UTF-8", Path(), where, k, v)
 			}
-			if l := m[1] + ".UTF-8" + m[2]; !slices.Contains(out, l) {
+			l := m[1] + m[3]
+			if m[2] != "" {
+				l = m[1] + ".UTF-8" + m[3]
+			}
+			if !slices.Contains(out, l) {
 				out = append(out, l)
 			}
 		}
@@ -58,8 +69,8 @@ func (c Config) Locales() ([]string, error) {
 	if err := add("defaults", builtin().over(c.Defaults)); err != nil {
 		return nil, err
 	}
-	for email, s := range c.Accounts {
-		if err := add("account "+email, builtin().over(c.Defaults).over(s)); err != nil {
+	for _, email := range slices.Sorted(maps.Keys(c.Accounts)) {
+		if err := add("account "+email, builtin().over(c.Defaults).over(c.Accounts[email])); err != nil {
 			return nil, err
 		}
 	}
@@ -84,7 +95,8 @@ func imageSum(locales []string) string {
 // its tag names the locales c's containers need (Locales), so one an
 // account names after the image was built is asked to be built again
 // (Ensure's "build the image with …") rather than run in C. A c whose
-// locales are wrong names the base image; the build says why.
+// locales are wrong names the base image here; NewTarget and NewSignIn
+// refuse such a file (Locales' error) before any container is made.
 func (c Config) DefaultImage() string {
 	locales, err := c.Locales()
 	if err != nil {

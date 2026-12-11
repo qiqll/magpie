@@ -577,8 +577,9 @@ JSON
 - `LANG`（和 `LC_*`）可以每个账号写自己的，比如 `de_DE.UTF-8`：`claude-ctr image build` 会把配置里
   所有账号写到的 UTF-8 语言一起生成进镜像（总带 `en_US.UTF-8`）。镜像的 tag 随语言列表变，所以
   **新增一种语言后要重跑 `claude-ctr image build`**，容器在空闲时按新镜像重建（或 `claude-ctr
-  recreate <邮箱>`）；没重建镜像前，容器起不来，会提示去 build。写成非 UTF-8 或拼不对的名字
-  （如 `de_DE`、`German`）build 和启动都会报错并指出是哪个账号。核对：
+  recreate <邮箱>`）；build 之前旧容器照旧跑、不会被删，日志会提示去 build。写成非 UTF-8 或拼不对的
+  名字（如 `de_DE`、`German`）时，build 和账号的下一次运行都会报错并指出是哪个账号。`vi_VN`、
+  `ca_ES@valencia` 这类 glibc 不带 `.UTF-8` 的名字两种写法都行。核对：
   `docker exec <容器> sh -c 'locale -a; echo $LANG'`。
 - 出口 IP 不在这个文件里：容器只经 magpie 的代理出网，用的是 magpie 里给
   Claude 配的代理，所有账号共用。
@@ -644,6 +645,8 @@ iptables -I INPUT -i $BR -p tcp -m multiport --dports 22,3430 -j DROP   # 端口
 | --- | --- | --- |
 | 改 `hostname`、`env`、资源、`workDir` | 改文件后 `$M claude-ctr recreate <邮箱>` | recreate 只删容器，**下一次请求**按新配置建；不 recreate 也会在容器空闲时重建 |
 | 改 `uid`、`gid`、`user` | `$M claude-ctr image build`，再 `recreate` | 同上 |
+| 给账号写一种新语言（`LANG`/`LC_*`） | `$M claude-ctr image build`，再 `recreate` | build 之前容器照旧跑（不删），日志提示去 build |
+| **升级 magpie 后**（这一版改了 Dockerfile） | `$M claude-ctr image build` 一次 | 旧容器在 build 之前照旧跑，build 后空闲时按新镜像重建 |
 | 一个账号回服务器上跑 | `$M claude-ctr disable <邮箱>` | 立刻；容器和网络在 10 分钟内的对账时删掉 |
 | 全部回服务器上跑 | `$M claude-ctr disable` | 同上 |
 | 回到旧版本 magpie | 先 `disable`，等容器删掉，再删 override 重启（见上） | — |

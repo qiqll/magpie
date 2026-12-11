@@ -20,7 +20,8 @@ import (
 )
 
 // ctrDockerScript stands in for the docker CLI in Phase 2's tests, writing
-// each call's arguments to dir/log. ps answers dir/ps; rm and stop are
+// each call's arguments to dir/log. ps answers dir/ps; image inspect finds
+// the image unless dir/noimage is there; rm and stop are
 // done (rm marks dir/removed). exec runs its command on this machine with
 // the -e names' values, the tools folder's container path as this
 // machine's; a health check is answered as a healthy container's. run -d
@@ -42,6 +43,7 @@ ps)
   cat "$dir/ps" 2>/dev/null; exit 0 ;;
 rm) touch "$dir/removed"; rm -f "$dir/state"; exit 0 ;;
 stop) exit 0 ;;
+image) [ "$1" = inspect ] && [ -f "$dir/noimage" ] && { echo "Error: No such image: x" >&2; exit 1; }; exit 0 ;;
 info) echo "Debian GNU/Linux 13 (trixie) 6.12.43+deb13-amd64" ;;
 network) [ "$1" = inspect ] && printf 'true 172.30.0.1 \n%s <no value>\n' 0123456789abcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd; exit 0 ;;
 inspect)

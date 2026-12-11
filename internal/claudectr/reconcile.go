@@ -193,6 +193,12 @@ func (c Config) reconcileLocked(ctx context.Context, version, name, key, spec, s
 		used(name)
 		return "", nil
 	}
+	if spec != nt.Hash() && !nt.imageThere(ctx) {
+		// the image it would be made again from isn't built yet: kept as
+		// it is, not removed to be made from nothing (T-355 review H2)
+		imageMissing(nt.Image)
+		return "", nil
+	}
 	if spec != nt.Hash() {
 		Forget(name)
 		if _, err := c.Docker.out(ctx, "rm", "-f", name); err != nil {

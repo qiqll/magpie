@@ -121,6 +121,11 @@ func NewTarget(c Config, configDir, hostWork, version string) (*Target, error) {
 	if err := spec.check(); err != nil {
 		return nil, fmt.Errorf("%s, account %s: %w", Path(), email, err)
 	}
+	if _, err := c.Locales(); err != nil {
+		// the image is named by every account's locales: one written wrong
+		// would put every container on another image, in C (T-355 review M1)
+		return nil, err
+	}
 	if !versionName.MatchString(version) {
 		return nil, fmt.Errorf("magpie's version %q can't name a tools folder", version)
 	}
