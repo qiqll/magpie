@@ -416,24 +416,67 @@ func fenceNet(ctx context.Context, ns NetNS, gw, bridge string, v6 bool) error {
 	if gw == "" {
 		return errors.New(noFirewall + "it has no IPv4 gateway")
 	}
-	fences.Lock()
-	if fences.by == nil {
-		fences.by = map[string]*fence{}
-	}
-	f := fences.by[fenceKey(ns, gw)]
-	if f == nil || f.bridge != bridge {
-		f = &fence{ns: ns, gw: gw, bridge: bridge}
-		fences.by[fenceKey(ns, gw)] = f
-	}
-	fences.Unlock()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.v6 = v6
-	if err := Firewall(ctx, ns, FenceOp{Do: "up", Bridge: bridge, Allow: f.allow, V6: v6, Rebuild: !f.built}); err != nil {
+	f := fenceFor(ns, gw, bridge)
+	for range 2 {
+		f.mu.Lock()
+		fences.Lock()
+		current := fences.by[fenceKey(ns, gw)]
+		fences.Unlock()
+		if current != f {
+			// the network was made again meanwhile: that fence, its bridge
+			// and its listeners
+			f.mu.Unlock()
+			f = fenceFor(ns, gw, bridge)
+			continue
+		}
+		f.v6 = v6
+		err := Firewall(ctx, ns, FenceOp{Do: "up", Bridge: f.bridge, Allow: f.allow, V6: v6, Rebuild: !f.built})
+		if err == nil {
+			f.built = true
+		}
+		f.mu.Unlock()
 		return err
 	}
-	f.built = true
-	return nil
+	return fmt.Errorf("%sthe network at %s was made again while its fence went up: this run asks again", noFirewall, gw)
+}
+
+// fenceFor is the fence of the network at gw in ns, made for bridge when
+// there is none or the network's bridge changed: the old fence, when it is
+// replaced, is waited on first (its mu), so a call still using it finishes
+// before the map names another.
+func fenceFor(ns NetNS, gw, bridge string) *fence {
+	for {
+		fences.Lock()
+		if fences.by == nil {
+			fences.by = map[string]*fence{}
+		}
+		f := fences.by[fenceKey(ns, gw)]
+		if f == nil {
+			f = &fence{ns: ns, gw: gw, bridge: bridge}
+			fences.by[fenceKey(ns, gw)] = f
+			fences.Unlock()
+			return f
+		}
+		if f.bridge == bridge {
+			fences.Unlock()
+			return f
+		}
+		fences.Unlock()
+		// the bridge changed: the old fence is not used again once the map
+		// names another, so wait for any call still on it
+		f.mu.Lock()
+		fences.Lock()
+		if fences.by[fenceKey(ns, gw)] != f {
+			fences.Unlock()
+			f.mu.Unlock()
+			continue
+		}
+		next := &fence{ns: ns, gw: gw, bridge: bridge}
+		fences.by[fenceKey(ns, gw)] = next
+		fences.Unlock()
+		f.mu.Unlock()
+		return next
+	}
 }
 
 // OpenFence lets the containers of the network at gateway gw in ns reach
@@ -449,7 +492,10 @@ var OpenFence = func(ns NetNS, gw, addr string) error {
 			return fmt.Errorf("%sno fence is up for the network at %s", noFirewall, gw)
 		}
 		f.mu.Lock()
-		if fences.by[fenceKey(ns, gw)] != f {
+		fences.Lock()
+		current := fences.by[fenceKey(ns, gw)]
+		fences.Unlock()
+		if current != f {
 			// the network was made again meanwhile: that fence, its
 			// bridge and its listeners
 			f.mu.Unlock()

@@ -1630,8 +1630,9 @@ default), a turn reaching an account with no run, shelf or branch of the
 conversation (`from == nil`), `compressApplies`: Claude Code's interactive
 mode, no client cache marks, not a subagent, not a turn going the `-p` way
 (`claudePrintWhy`), and the conversation's system prompt and messages at
-`compressFrom` (100K) tokens or more. `s.compressForeign`
-(`claude_compress.go`) then, after `compactAway` found nothing:
+`compressFrom` (100K) tokens or more. `-p` requests are included: they receive
+the compressed history as one message through `toldAs`, without `--resume`.
+`s.compressForeign` (`claude_compress.go`) then, after `compactAway` found nothing:
 
 - keeps the last `compressKeepTurns` (3) user turns as they were — fewer
   where there are fewer, but always at least one turn summarized
@@ -1644,11 +1645,12 @@ mode, no client cache marks, not a subagent, not a turn going the `-p` way
   `compressBudget`: the model's own window less 24K for its answer and
   system prompt, at most 120K runes, a CJK rune about a token);
 - asks `settings.CompressModel` — an API key provider's model, never a
-  subscription's or one turned off (`provider.CheckAPIModel`) — for a
-  summary under the headings Claude Code's own `/compact` leaves
-  (`compressSystem`), through `s.serve` as a client would (`askSummary`,
-  `ownAsk`/`askAsUser`/`reserveSide`, `sideDeadline`), a streaming client
-  kept alive meanwhile (`keepQueued`), after `maskedText` masked the
+  subscription's or one turned off (`provider.CheckAPIModel`) — for a summary
+  under the headings Claude Code's own `/compact` leaves (`compressSystem`),
+  through `s.serve` as a client would (`askSummary`, `ownAsk`/`askAsUser`/
+  `reserveSide`); every final fallback candidate is still required to be an
+  eligible API-key model, and a masking failure aborts before caching or
+  creating the account's session. A streaming client is kept alive meanwhile (`keepQueued`), after `maskedText` masked the
   user's redaction values (`redactedHits` masks it again unless that
   provider is set to skip it). The answer is kept an hour by the text's
   hash and the model (`summaryCache`, 32 of them), and a value the vendor

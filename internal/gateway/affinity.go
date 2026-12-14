@@ -1329,6 +1329,25 @@ func hardCapLeft(key string, cs []candidate, pl planned, hard int) ([]candidate,
 // account the plan left at its cap. k is the zero value when no cap holds
 // this request. ws, when given, is kept beside cs; with none left the
 // fallback doesn't happen, as when it found nobody.
+func migrateOpening(key string, c candidate, k convCaps) bool {
+	if k.held == nil {
+		return true
+	}
+	cap := k.capOf(c)
+	sticks.Lock()
+	defer sticks.Unlock()
+	current, ok := sticks.opening[key]
+	if !ok || current.who == c.who() {
+		return true
+	}
+	if cap > 0 && heldOnLocked(key, time.Now())[c.who()] >= cap {
+		return false
+	}
+	current.who, current.rest, current.model, current.effort = c.who(), c.rest, c.model, c.effort
+	sticks.opening[key] = current
+	return true
+}
+
 func hardCapSpare(k convCaps, cs []candidate, ws []Weighed) ([]candidate, []Weighed) {
 	if k.held == nil || len(cs) == 0 {
 		return cs, ws
@@ -1413,7 +1432,10 @@ func heldOnLocked(key string, now time.Time) map[string]int {
 	out := map[string]int{}
 	for i, m := range []map[string]stick{sticks.m, sticks.opening} {
 		for k, st := range m {
-			if k == key || now.Sub(st.at) > heldFor || strings.Contains(k, "|agent:") {
+			if k == key || now.Sub(st.at) > heldFor {
+				continue
+			}
+			if lead, _, agent := strings.Cut(k, "|agent:"); agent && heldLeadOnLocked(lead, now) {
 				continue
 			}
 			if _, sent := sticks.opening[k]; i == 0 && sent {
@@ -1692,6 +1714,14 @@ func busyBehind(order []Weighed, i int) bool {
 // taking a turn never brings it forward past them.
 func lastBehind(order []Weighed, i int) bool {
 	return i > 0 && i < len(order) && order[i].CreditsLast && !order[0].CreditsLast
+}
+
+func heldLeadOnLocked(key string, now time.Time) bool {
+	st, ok := sticks.m[key]
+	if !ok {
+		st, ok = sticks.opening[key]
+	}
+	return ok && now.Sub(st.at) <= heldFor
 }
 
 // subagentWithLead says key is a subagent's conversation whose lead the

@@ -3811,6 +3811,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			fastPick(cands, pl, p.ID, model, tier == "ultrafast")
 		}
 	}
+	if apiOnlyAskOf(r.Context()) {
+		cands, pl = keepAligned(cands, pl, func(c candidate) bool {
+			return c.p.Account == nil && apiCandidateModel(c.p, c.model)
+		})
+	}
+	if len(cands) == 0 && apiOnlyAskOf(r.Context()) {
+		writeError(w, from, http.StatusServiceUnavailable, "no eligible API-key model can answer the summary request")
+		turnedAway()
+		return
+	}
 	agentPick := provider.AgentEffort(agent)
 	if sealedTask {
 		cands, pl = s.sealedReaders(cands, pl, sealers)
@@ -4787,6 +4797,28 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			nearDone = nil
 		}
 		c := cands[i]
+		if apiOnlyAskOf(r.Context()) && !apiCandidateModel(c.p, c.model) {
+			call.Status, call.Error = http.StatusServiceUnavailable, "no eligible API-key model can answer the summary request"
+			if len(cands[i+1:]) == 0 {
+				writeError(w, from, call.Status, call.Error)
+				turnedAway()
+				break
+			}
+			skipped = append(skipped, c.label()+": ineligible summary fallback")
+			continue
+		}
+		if !migrateOpening(stuck, c, capped) {
+			skipped = append(skipped, c.label()+": at its conversation cap")
+			if i == len(cands)-1 {
+				opened(stuck)
+				call.Status = http.StatusTooManyRequests
+				call.Error = fmt.Sprintf("the account %s is kept on runs as many conversations at once as it may: try again when one ends", c.who())
+				writeError(w, from, call.Status, call.Error)
+				turnedAway()
+				break
+			}
+			continue
+		}
 		if q, ok := provider.Readdressed(c.p); ok {
 			// a Remote magpie saved at another address since the
 			// request read it is asked there, a retry of it too

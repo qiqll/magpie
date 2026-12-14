@@ -10,7 +10,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/yetone/magpie/internal/testenv"
 )
@@ -375,6 +377,58 @@ func TestCtrRootlessFenceMadeInTheNamespace(t *testing.T) {
 	}
 	if err := realFirewall(context.Background(), ns, FenceOp{Do: "sweep"}); err == nil || !strings.Contains(err.Error(), "Operation not permitted") {
 		t.Fatalf("nsenter refused: %v", err)
+	}
+}
+
+// A network made again while one of its fences is opening waits for that
+// open to end: the map never names a new fence while the old one is still
+// opening a listener on its bridge, so OpenFence can't return success on a
+// bridge the network no longer uses.
+func TestCtrOpenFenceWaitsForANetworkMadeAgain(t *testing.T) {
+	fenced(t, nil)
+	var blocking atomic.Bool
+	entered, release := make(chan struct{}), make(chan struct{})
+	newSpan := make(chan struct{})
+	var openedOnce atomic.Bool
+	was := Firewall
+	Firewall = func(_ context.Context, _ NetNS, op FenceOp) error {
+		switch {
+		case op.Bridge == "br-0123456789ab" && blocking.Load() && !openedOnce.Load():
+			openedOnce.Store(true)
+			close(entered)
+			<-release
+		case op.Bridge == "br-0123456789ac":
+			close(newSpan)
+		}
+		return nil
+	}
+	t.Cleanup(func() { Firewall = was })
+	if err := fenceNet(context.Background(), NetNS{}, "172.30.0.1", "br-0123456789ab", false); err != nil {
+		t.Fatal(err)
+	}
+	blocking.Store(true)
+	opened := make(chan error, 1)
+	go func() { opened <- OpenFence(NetNS{}, "172.30.0.1", "172.30.0.1:5000") }()
+	<-entered
+	replaced := make(chan error, 1)
+	go func() { replaced <- fenceNet(context.Background(), NetNS{}, "172.30.0.1", "br-0123456789ac", false) }()
+	select {
+	case <-newSpan:
+		t.Fatal("the network was made again while its fence was opening")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err := <-opened; err != nil {
+		t.Fatalf("the open ended in %v", err)
+	}
+	if err := <-replaced; err != nil {
+		t.Fatal(err)
+	}
+	fences.Lock()
+	cur := fences.by[fenceKey(NetNS{}, "172.30.0.1")]
+	fences.Unlock()
+	if cur == nil || cur.bridge != "br-0123456789ac" {
+		t.Fatalf("the map names %+v", cur)
 	}
 }
 

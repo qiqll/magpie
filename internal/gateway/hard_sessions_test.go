@@ -254,8 +254,56 @@ func TestHardSessionsCapHoldsStrictAndTurn(t *testing.T) {
 	}
 }
 
-// A request that names a subagent but no lead the gateway holds is counted
-// as a conversation of its own: a made-up agent id can't step past the cap.
+func TestHardSessionsCapMovesOpeningToFallbackAccount(t *testing.T) {
+	fresh(t)
+	hard := 1
+	a := candidate{p: provider.Provider{ID: "codex", Account: &provider.Account{User: "a@example.com"}}, model: "gpt-5.5", rest: "codex@a@example.com"}
+	b := candidate{p: provider.Provider{ID: "codex", Account: &provider.Account{User: "b@example.com"}}, model: "gpt-5.5", rest: "codex@b@example.com"}
+	key := "h3|fallback"
+	if out, _, _ := hardCapLeft(key, []candidate{a}, planned{order: []Weighed{{}}}, hard); len(out) != 1 {
+		t.Fatal("initial account was not admitted")
+	}
+	caps := convCaps{hard: hard, caps: map[string]int{a.who(): hard, b.who(): hard}, held: map[string]int{}}
+	if !migrateOpening(key, b, caps) {
+		t.Fatal("fallback account should have room")
+	}
+	sticks.Lock()
+	got := sticks.opening[key]
+	delete(sticks.opening, key)
+	sticks.Unlock()
+	if got.who != b.who() {
+		t.Fatalf("opening held on %q, want fallback %q", got.who, b.who())
+	}
+	sticks.Lock()
+	sticks.m["h3|other"] = stick{who: b.who(), at: time.Now()}
+	sticks.opening[key] = stick{who: a.who(), at: time.Now()}
+	sticks.Unlock()
+	if migrateOpening(key, b, convCaps{hard: hard, caps: map[string]int{b.who(): hard}, held: map[string]int{b.who(): hard}}) {
+		t.Fatal("full fallback account admitted")
+	}
+	sticks.Lock()
+	delete(sticks.opening, key)
+	delete(sticks.m, "h3|other")
+	sticks.Unlock()
+}
+
+func TestHardSessionsCapCountsAnIsolatedSubagent(t *testing.T) {
+	fresh(t)
+	me := provider.Provider{ID: "codex", Account: &provider.Account{User: "me@example.com"}}
+	sticks.Lock()
+	sticks.m["h5|missing|agent:child"] = stick{who: "codex@me@example.com", at: time.Now()}
+	sticks.Unlock()
+	t.Cleanup(func() {
+		sticks.Lock()
+		delete(sticks.m, "h5|missing|agent:child")
+		sticks.Unlock()
+	})
+	cs := []candidate{{p: me, model: "gpt-5.5", rest: "codex@me@example.com"}}
+	if out, _, _ := hardCapLeft("h5|next", cs, planned{order: []Weighed{{}}}, 1); len(out) != 0 {
+		t.Fatalf("new conversation admitted alongside an isolated subagent: %+v", out)
+	}
+}
+
 func TestHardSessionsCapCountsASubagentWithNoLead(t *testing.T) {
 	codexSignedIn(t)
 	b := newResetBackend(t)

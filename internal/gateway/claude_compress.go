@@ -136,7 +136,9 @@ func (s *Server) compressForeign(ctx context.Context, req *Request, p provider.P
 	} else {
 		text = masked
 	}
-	if room := compressBudget(ref); room > 0 {
+	if room := compressBudget(ref); room <= 0 {
+		return nil, fmt.Errorf("compressing the conversation: model %q has too little known context for a safe summary request", ref)
+	} else {
 		text = cutMiddle(text, room/2, room/2)
 	}
 	key := compressKey(text, ref)
@@ -154,7 +156,9 @@ func (s *Server) compressForeign(ctx context.Context, req *Request, p provider.P
 		// the reply comes back unmasked (the chat path's done puts the
 		// values back): a value it repeats is masked again, so the
 		// account's session never carries it
-		if masked, _, err := maskedText(ctx, said); err == nil {
+		if masked, _, maskErr := maskedText(ctx, said); maskErr != nil {
+			return nil, fmt.Errorf("compressing the summary: masking its values failed (%w); nothing was sent", maskErr)
+		} else {
 			said = masked
 		}
 		keepSummary(key, said)
@@ -262,8 +266,8 @@ const compressInput = 120_000
 // compressRoom is what the summarizer's answer and its system prompt are
 // left of that window, and the fewest runes a conversation is cut to.
 const (
-	compressRoom  = 24_000
-	compressFloor = 8_000
+	compressRoom   = 12_000
+	compressOutput = 8_192
 )
 
 // compressBudget is how much of a conversation the summarizer at ref is
@@ -273,22 +277,25 @@ const (
 func compressBudget(ref string) int {
 	p, model, ok := provider.Resolve(ref)
 	if !ok {
-		return compressInput
+		return 0
 	}
 	win := p.ContextOf(model)
 	if win <= 0 {
 		win = catalog.ContextOf(model)
 	}
 	if win <= 0 {
+		return 0
+	}
+	// Keep a conservative allowance for the system prompt and serialized
+	// message overhead in addition to the requested summary output.
+	room := win - compressRoom - compressOutput
+	if room <= 0 {
+		return 0
+	}
+	if room > compressInput {
 		return compressInput
 	}
-	if budget := win - compressRoom; budget < compressInput {
-		if budget < compressFloor {
-			budget = compressFloor
-		}
-		return budget
-	}
-	return compressInput
+	return room
 }
 
 func cutText(s string, n int) string {
@@ -313,7 +320,7 @@ func (s *Server) askSummary(ctx context.Context, model, text string) (string, er
 		"max_tokens": 8192,
 	}
 	body, _ := json.Marshal(req)
-	r, err := http.NewRequestWithContext(ownAsk(magpieChose(ctx)), http.MethodPost, "http://magpie/v1/chat/completions", nil)
+	r, err := http.NewRequestWithContext(apiOnlyAsk(ownAsk(magpieChose(ctx))), http.MethodPost, "http://magpie/v1/chat/completions", nil)
 	if err != nil {
 		return "", err
 	}

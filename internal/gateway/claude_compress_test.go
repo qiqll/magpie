@@ -92,7 +92,7 @@ func compressedWith(t *testing.T, h *resumeHarness) (*resumeHarness, *summarizer
 	u := &summarizer{}
 	up := httptest.NewServer(u)
 	t.Cleanup(up.Close)
-	if err := provider.Save(provider.Provider{ID: "probe", Name: "Probe", Chat: up.URL + "/v1", Key: "key", Models: []string{"cheap"}}); err != nil {
+	if err := provider.Save(provider.Provider{ID: "probe", Name: "Probe", Chat: up.URL + "/v1", Key: "key", Models: []string{"cheap"}, Contexts: map[string]int{"cheap": 64_000}}); err != nil {
 		t.Fatal(err)
 	}
 	compressOn(t, true, "probe/cheap")
@@ -405,6 +405,46 @@ func TestClaudeCompressionRefusesRatherThanTellItWhole(t *testing.T) {
 	for pid, l := range realRuns(h) {
 		if strings.Contains(l, "told ") {
 			t.Fatalf("run %s was told the conversation after the session failed:\n%.400s", pid, l)
+		}
+	}
+}
+
+func TestClaudeCompressionDoesNotFallbackToSubscription(t *testing.T) {
+	h, u := compressed(t, "")
+	sub := provider.Provider{ID: "claude-sub", Name: "Claude", Key: "subscription-token", Models: []string{"claude-sonnet-5"}, Anthropic: "https://example.invalid", Account: &provider.Account{Agent: "claude", User: "sub@example.com", Plan: "max"}}
+	if err := provider.Save(sub); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SaveGroup(provider.Group{ID: "summary-fallback", Name: "Summary fallback", Members: []string{"claude-sub/claude-sonnet-5"}}); err != nil {
+		t.Fatal(err)
+	}
+	api, err := provider.Find("probe")
+	if err != nil {
+		t.Fatal("probe provider missing")
+	}
+	api.Fallback = []string{"group/summary-fallback"}
+	if err := provider.Save(*api); err != nil {
+		t.Fatal(err)
+	}
+	h.ask("rules", longTurn("t1"), longTurn("t2"), longTurn("t3"), longTurn("t4"), longTurn("t5"))
+	if len(u.sent()) != 1 {
+		t.Fatalf("API summarizer calls: %d, want exactly one", len(u.sent()))
+	}
+	if runs := realRuns(h); len(runs) == 0 {
+		t.Fatal("expected original Claude Code request after successful API summary")
+	}
+}
+
+func TestCompressBudgetRespectsSmallModelWindows(t *testing.T) {
+	fresh(t)
+	for _, tc := range []struct{ window, want int }{
+		{4_000, 0}, {8_000, 0}, {16_000, 0}, {64_000, 43_808}, {200_000, compressInput},
+	} {
+		if err := provider.Save(provider.Provider{ID: "budget", Key: "k", Chat: "http://127.0.0.1", Models: []string{"m"}, Contexts: map[string]int{"m": tc.window}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := compressBudget("budget/m"); got != tc.want {
+			t.Errorf("window %d: budget %d, want %d", tc.window, got, tc.want)
 		}
 	}
 }
