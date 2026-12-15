@@ -21,6 +21,9 @@ function acctRenewValue(iso) {
 }
 // a datetime-local box's value as the time posted, "" for none
 const acctRenewISO = (v) => (v ? new Date(v).toISOString() : "");
+// acctRenewSame: the box's value and a time kept are the same minute, so a
+// save that left the box alone changes nothing (the box has no seconds)
+const acctRenewSame = (v, iso) => (v ? new Date(v).getTime() : 0) === (iso ? Math.floor(new Date(iso).getTime() / 60000) * 60000 : 0);
 
 // acctRenewEntry: the map's entry for an account, by its name in lower case
 const acctRenewEntry = (m, user) => m?.[String(user).toLowerCase()];
@@ -52,6 +55,8 @@ function acctRenewField(name, control) {
 // only what changed; done closes it.
 window.acctRenewFill = function (box, p, l, done) {
   const key = p.id + "/" + String(l.user).toLowerCase();
+  // one form at a time: another account's unsaved draft is no longer needed
+  for (const k of Object.keys(acctRenewTyped)) if (k !== key) delete acctRenewTyped[k];
   const typed = acctRenewTyped[key] || (acctRenewTyped[key] = {});
   const own = acctRenewEntry(p.accountPlans, l.user) || "";
   const rec = acctRenewEntry(p.accountRenewals, l.user) || {};
@@ -150,13 +155,14 @@ window.acctRenewFill = function (box, p, l, done) {
     save.classList.add("busy");
     fail.textContent = "";
     const nextPlan = plan.value.trim(), nextState = st.value, nextAt = acctRenewISO(at.value);
+    const atChanged = !acctRenewSame(at.value, rec.at);
     try {
       let got = null;
       if (nextPlan !== own) got = await api("provider/accountplan", { id: p.id, account: l.user, plan: nextPlan });
-      if (nextState !== (rec.state || "") || nextAt !== (rec.at || "")) {
+      if (nextState !== (rec.state || "") || atChanged) {
         got = await api("provider/accountrenewal", { id: p.id, account: l.user, state: nextState, at: nextAt });
       }
-      if (ipRec && (ipSt.value !== (ipRec.x.renew?.state || "") || acctRenewISO(ipAt.value) !== (ipRec.x.renew?.at || ""))) {
+      if (ipRec && (ipSt.value !== (ipRec.x.renew?.state || "") || !acctRenewSame(ipAt.value, ipRec.x.renew?.at))) {
         const renew = ipSt.value || acctRenewISO(ipAt.value)
           ? { ...(ipSt.value ? { state: ipSt.value } : {}), ...(acctRenewISO(ipAt.value) ? { at: acctRenewISO(ipAt.value) } : {}) }
           : null;

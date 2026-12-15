@@ -2,6 +2,7 @@ package renewal
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +41,41 @@ func TestCheckRenewal(t *testing.T) {
 	}
 	if !NormalRenewal(Renewal{}).IsZero() || NormalRenewal(Renewal{State: Expired}).IsZero() {
 		t.Error("what is nothing and what is a state are the same")
+	}
+}
+
+// An IP's renewal as kept is not checked again: a clock set back since
+// that puts it out of bounds holds up no other edit, and one changed to a
+// time out of bounds is refused (T-363).
+func TestIPRenewalKeptPastTheBound(t *testing.T) {
+	path := ipsHome(t)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"ips": [{"ip": "203.0.113.7", "renew": {"state": "renewed", "at": "2100-01-01T00:00:00Z"}}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	ips, rev, err := IPs()
+	if err != nil || len(ips) != 1 {
+		t.Fatal(ips, rev, err)
+	}
+	// its name changed, its renewal as it was: kept
+	ips[0].Name = "Tokyo"
+	if err := SetIPs(ips, rev, now); err != nil {
+		t.Fatalf("an edit that left its renewal alone: %v", err)
+	}
+	ips, rev, err = IPs()
+	if err != nil || ips[0].Name != "Tokyo" {
+		t.Fatalf("kept %+v %v", ips, err)
+	}
+	// changed to another time out of bounds: refused
+	ips[0].Renew = Renewal{State: Renewed, At: time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)}
+	if err := SetIPs(ips, rev, now); err == nil {
+		t.Fatal("a renewal out of bounds was taken")
+	}
+	if got, _, _ := IPs(); got[0].Name != "Tokyo" {
+		t.Fatalf("a refusal wrote over the list: %+v", got)
 	}
 }
 

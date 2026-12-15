@@ -15,18 +15,21 @@ import (
 )
 
 // normalAccountRenewals is m as it is kept: keys in lower case, a renewal
-// CheckRenewal takes normalised, an account with nothing recorded left
-// out; nil for none.
+// with a state magpie knows normalised, an account with nothing recorded
+// left out; nil for none. A time out of bounds is kept, not dropped: it
+// was taken when it was set, and a clock set back since must not lose what
+// the user recorded.
 func normalAccountRenewals(m map[string]renewal.Renewal) map[string]renewal.Renewal {
 	var out map[string]renewal.Renewal
-	now := time.Now()
 	for u, r := range m {
 		u = accountKey(u)
-		if u == "" || renewal.CheckRenewal(r, now) != nil {
+		switch r.State {
+		case "", renewal.Renewed, renewal.Unrenewed, renewal.Expired:
+		default:
 			continue
 		}
 		r = renewal.NormalRenewal(r)
-		if r.IsZero() {
+		if u == "" || r.IsZero() {
 			continue
 		}
 		if out == nil {

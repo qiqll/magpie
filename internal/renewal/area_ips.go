@@ -61,10 +61,13 @@ func normIP(s string) string {
 	return ip.String()
 }
 
-func keptTimes(ips []IP) map[string]time.Time {
-	kept := map[string]time.Time{}
+// keptIPs is the list's records by their address, what CheckIPs leaves
+// as it was: an opening or a renewal the user told then isn't checked
+// again (T-155 review L2).
+func keptIPs(ips []IP) map[string]IP {
+	kept := map[string]IP{}
 	for _, x := range ips {
-		kept[x.IP] = x.Opened
+		kept[x.IP] = x
 	}
 	return kept
 }
@@ -103,7 +106,7 @@ func AddAreaIP(areaID string, x IP, now time.Time) (IP, error) {
 	x.Proxies = slices.Clone(x.Proxies)
 	x.Area, x.AddedBy = areaID, AddedByArea
 	all := append(slices.Clone(was), x)
-	if err := CheckIPs(all, keptTimes(was), now); err != nil {
+	if err := CheckIPs(all, keptIPs(was), now); err != nil {
 		return IP{}, err
 	}
 	if err := writeIPs(all); err != nil {
@@ -126,7 +129,7 @@ func ChangeAreaIP(areaID, ip string, now time.Time, fn func(*IP) error) (IP, err
 	if i < 0 {
 		return IP{}, ErrIPNotFound
 	}
-	kept := keptTimes(ips)
+	kept := keptIPs(ips)
 	was := ips[i]
 	c := was
 	c.Proxies = slices.Clone(was.Proxies)
@@ -232,7 +235,7 @@ func AddAreaProxies(areaID string, adds []AreaProxyAdd, now time.Time, taken fun
 	if !changed {
 		return out, nil
 	}
-	if err := CheckIPs(all, keptTimes(was), now); err != nil {
+	if err := CheckIPs(all, keptIPs(was), now); err != nil {
 		return nil, err
 	}
 	return out, writeIPs(all)
@@ -293,7 +296,7 @@ func MoveAreaProxy(areaID, from, proxyID, to string, now time.Time, moved func(t
 	default:
 		all = append(all, IP{IP: addr, Proxies: []string{url}, Area: areaID, AddedBy: AddedByArea})
 	}
-	if err := CheckIPs(all, keptTimes(was), now); err != nil {
+	if err := CheckIPs(all, keptIPs(was), now); err != nil {
 		return err
 	}
 	if err := writeIPs(all); err != nil {

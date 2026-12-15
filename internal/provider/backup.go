@@ -165,6 +165,9 @@ func mirror(ps []Provider, gs []Group, settingsHere bool) error {
 			// with none: a magpie from before T-154 drops the field, and
 			// only the user knows the dates (T-154 review M4)
 			p.AccountOpened = keptOpened(h.AccountOpened, p.AccountOpened, p.AccountAdded)
+			// and the renewals told here, as a magpie from before T-363
+			// drops them
+			p.AccountRenewals = keptOpened(h.AccountRenewals, p.AccountRenewals, p.AccountAdded)
 			// and the idle times set here, as a magpie from before T-242 drops them
 			p.AccountBindIdle = keptOpened(h.AccountBindIdle, p.AccountBindIdle, p.AccountAdded)
 			p.KeepLogin, p.KeepLoginAs, p.SwitchOnly, p.RestartApp = h.KeepLogin, h.KeepLoginAs, h.SwitchOnly, h.RestartApp

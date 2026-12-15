@@ -63,6 +63,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/plugin"
+	"github.com/yetone/magpie/internal/renewal"
 	"github.com/yetone/magpie/internal/settings"
 )
 
@@ -2008,6 +2009,8 @@ func noteAdded(added []loginAccount, renamed map[loginAccount]loginAccount, left
 		days, hadDays := f.Providers[i].AccountUsedDays[old.user]
 		grad, wasGrad := f.Providers[i].AccountGraduated[old.user]
 		opened, wasOpened := f.Providers[i].AccountOpened[old.user]
+		renew, wasRenew := f.Providers[i].AccountRenewals[old.user]
+		plan, hadPlan := f.Providers[i].AccountPlans[old.user]
 		idle, hadIdle := f.Providers[i].AccountBindIdle[old.user]
 		delete(entry(old.id).AccountAdded, old.user)
 		entry(now.id).AccountAdded[now.user] = t
@@ -2058,6 +2061,30 @@ func noteAdded(added []loginAccount, renamed map[loginAccount]loginAccount, left
 				n.AccountOpened = map[string]time.Time{}
 			}
 			n.AccountOpened[now.user] = opened
+		}
+		if wasRenew {
+			// and the renewal it recorded (T-363)
+			o := entry(old.id)
+			o.AccountRenewals = maps.Clone(o.AccountRenewals)
+			delete(o.AccountRenewals, old.user)
+			n := entry(now.id)
+			n.AccountRenewals = maps.Clone(n.AccountRenewals)
+			if n.AccountRenewals == nil {
+				n.AccountRenewals = map[string]renewal.Renewal{}
+			}
+			n.AccountRenewals[now.user] = renew
+		}
+		if hadPlan {
+			// and the plan type the user set for it (T-362)
+			o := entry(old.id)
+			o.AccountPlans = maps.Clone(o.AccountPlans)
+			delete(o.AccountPlans, old.user)
+			n := entry(now.id)
+			n.AccountPlans = maps.Clone(n.AccountPlans)
+			if n.AccountPlans == nil {
+				n.AccountPlans = map[string]string{}
+			}
+			n.AccountPlans[now.user] = plan
 		}
 		if hadIdle {
 			// and its bound users' idle time (T-242)

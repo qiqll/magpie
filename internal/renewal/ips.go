@@ -128,10 +128,9 @@ func SetIPs(ips []IP, rev string, now time.Time) error {
 	if at != rev {
 		return ErrIPsChanged
 	}
-	kept := map[string]time.Time{}
+	kept := keptIPs(was)
 	owned := map[string]IP{}
 	for _, x := range was {
-		kept[x.IP] = x.Opened
 		owned[x.IP] = x
 	}
 	if err := CheckIPs(ips, kept, now); err != nil {
@@ -183,12 +182,13 @@ func writeIPs(ips []IP) error {
 // CheckIPs says whether ips can be kept, normalizing each in place: an
 // address IPv4 or IPv6 takes (written as Go writes it), none twice, a
 // name of at most 80 characters, an opening time CheckOpened takes, a
-// renewal CheckRenewal takes (T-363), at most MaxIPProxies proxies each,
-// one settings.CheckProxy takes and not "direct" (each trimmed, one
-// listed twice kept once), and at most MaxIPs of them. An IP's time as
-// kept (kept, by its address) is not checked again, so one a clock set
-// back since puts out of bounds holds up no other edit (T-155 review L2).
-func CheckIPs(ips []IP, kept map[string]time.Time, now time.Time) error {
+// new or changed renewal CheckRenewal takes (T-363), at most MaxIPProxies
+// proxies each, one settings.CheckProxy takes and not "direct" (each
+// trimmed, one listed twice kept once), and at most MaxIPs of them. An
+// IP's opening or renewal as kept (kept, by its address) is not checked
+// again, so one a clock set back since puts out of bounds holds up no
+// other edit (T-155 review L2).
+func CheckIPs(ips []IP, kept map[string]IP, now time.Time) error {
 	if len(ips) > MaxIPs {
 		return fmt.Errorf("at most %d IPs are kept, not %d", MaxIPs, len(ips))
 	}
@@ -208,7 +208,8 @@ func CheckIPs(ips []IP, kept map[string]time.Time, now time.Time) error {
 		if utf8.RuneCountInString(x.Name) > 80 {
 			return fmt.Errorf("the name of %s is longer than 80 characters", x.IP)
 		}
-		if was, ok := kept[x.IP]; !x.Opened.IsZero() && !(ok && was.Equal(x.Opened)) {
+		was, had := kept[x.IP]
+		if !x.Opened.IsZero() && !(had && was.Opened.Equal(x.Opened)) {
 			if err := CheckOpened(x.Opened, now); err != nil {
 				return fmt.Errorf("%s: %w", x.IP, err)
 			}
@@ -216,8 +217,10 @@ func CheckIPs(ips []IP, kept map[string]time.Time, now time.Time) error {
 		if !x.Opened.IsZero() {
 			x.Opened = x.Opened.UTC()
 		}
-		if err := CheckRenewal(x.Renew, now); err != nil {
-			return fmt.Errorf("%s: %w", x.IP, err)
+		if !had || was.Renew != x.Renew {
+			if err := CheckRenewal(x.Renew, now); err != nil {
+				return fmt.Errorf("%s: %w", x.IP, err)
+			}
 		}
 		x.Renew = NormalRenewal(x.Renew)
 		// a list of its own: the caller's is never written in

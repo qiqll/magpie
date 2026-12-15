@@ -53,7 +53,7 @@ function serve(lang, seen) {
       const body = req.postDataJSON();
       seen.ipPosts.push(body);
       if (body.rev !== seen.rev) return json({ error: "the IPs were changed elsewhere since they were read" }, 409);
-      seen.ipRenew = body.ips[0].renew || null;
+      seen.ipRenew = body.ips[0].renew ? { ...body.ips[0].renew, ...(body.ips[0].renew.at ? { at: body.ips[0].renew.at.replace(".000Z", "Z") } : {}) } : null;
       seen.rev = "r" + (seen.ipPosts.length + 1);
       return json({ ips: ipsOf(), rev: seen.rev });
     }
@@ -66,7 +66,7 @@ function serve(lang, seen) {
     if (url.pathname === "/api/provider/accountrenewal" && req.method() === "POST") {
       const body = req.postDataJSON();
       seen.posts.push(body);
-      seen.renew = body.state || body.at ? { ...(body.state ? { state: body.state } : {}), ...(body.at ? { at: body.at } : {}) } : null;
+      seen.renew = body.state || body.at ? { ...(body.state ? { state: body.state } : {}), ...(body.at ? { at: body.at.replace(".000Z", "Z") } : {}) } : null;
       return json(providersOf());
     }
     if (url.pathname.startsWith("/api/")) return json({});
@@ -143,13 +143,30 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(await again.locator(".acct-renew-plan").inputValue(), "Pro Team");
       assert.equal(await again.locator(".acct-renew-state").inputValue(), "renewed");
       assert.equal(await again.locator(".acct-renew-at").inputValue(), "2026-12-01T10:30");
-      await again.locator(".acct-renew-state").selectOption("");
-      await again.locator(".acct-renew-at").fill("");
+      // a Save that leaves everything as it was posts nothing, and writes
+      // no IP list: the server's time has no seconds of the client's
+      const posts = seen.posts.length, ipPosts = seen.ipPosts.length;
       await again.locator(".acct-renew-save").click();
+      await page.waitForFunction(() => !document.querySelector(".acct-renew"));
+      assert.equal(seen.posts.length, posts, "a save that changed nothing posted");
+      assert.equal(seen.ipPosts.length, ipPosts, "a save that changed nothing wrote the IP list");
+      // reopened, clearing takes both off
+      await row.locator(".acc-renew").click();
+      const again2 = page.locator(".acct-renew");
+      await again2.waitFor();
+      await again2.locator(".acct-renew-state").selectOption("");
+      await again2.locator(".acct-renew-at").fill("");
+      await again2.locator(".acct-renew-save").click();
       await page.waitForFunction(() => !document.querySelector(".acct-renew"));
       assert.deepEqual(seen.posts.at(-1), { id: "codex", account: ME, state: "", at: "" });
       assert.equal(seen.renew, null);
       assert.equal(seen.ipPosts.length, 1, "nothing of the IP changed, so it isn't posted again");
+      assert.deepEqual(errors, []);
+
+      // Models › Accounts shows the plan the user set before its agent's
+      await page.goto("http://magpie.test/?view=accounts");
+      await page.locator(`#acxList .row.acx[data-user="${ME}"]`).waitFor();
+      assert.match(await page.locator(`#acxList .row.acx[data-user="${ME}"] .sub`).textContent(), /Pro Team/);
       assert.deepEqual(errors, []);
     });
   }

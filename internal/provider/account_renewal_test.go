@@ -3,6 +3,7 @@ package provider
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -77,6 +78,90 @@ func TestAccountRenewalKept(t *testing.T) {
 	forgetAdded("codex", "renamed@example.com")
 	if s, _ := storedPicks("codex"); s.AccountRenewals["renamed@example.com"].State != "" {
 		t.Fatalf("removed, its renewal stayed: %v", s.AccountRenewals)
+	}
+}
+
+// A login renamed as logins.json is written (noteAdded) takes its renewal
+// to its new name, as it does its start date (T-363).
+func TestAccountRenewalMovesWithARenamedLogin(t *testing.T) {
+	firstUsedFixture(t, time.Hour)
+	if err := SetAccountRenewal("codex", "new@example.com", renewal.Renewal{State: renewal.Renewed}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetAccountPlan("codex", "new@example.com", "Pro Team"); err != nil {
+		t.Fatal(err)
+	}
+	noteAdded(nil, map[loginAccount]loginAccount{{"codex", "new@example.com"}: {"codex", "renamed@example.com"}}, nil)
+	if s, _ := storedPicks("codex"); s.AccountRenewals["renamed@example.com"].State != renewal.Renewed || len(s.AccountRenewals) != 1 {
+		t.Fatalf("renamed: %v", s.AccountRenewals)
+	}
+	// the plan type T-362 keeps goes with it too
+	if s, _ := storedPicks("codex"); s.AccountPlans["renamed@example.com"] != "Pro Team" || len(s.AccountPlans) != 1 {
+		t.Fatalf("renamed, the plan: %v", s.AccountPlans)
+	}
+	forgetAdded("codex", "renamed@example.com")
+	if s, _ := storedPicks("codex"); s.AccountRenewals != nil {
+		t.Fatalf("removed under its new name, kept %v", s.AccountRenewals)
+	}
+}
+
+// A sync from a magpie that doesn't know the field (its record has none)
+// keeps the renewals told here, of the accounts it has; a record with them
+// brings its own, so one cleared there goes across (T-363).
+func TestAccountRenewalSyncFromBefore(t *testing.T) {
+	firstUsedFixture(t, time.Hour)
+	ps, err := Stored()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := slices.Clone(ps) // the other computer's, from before T-363
+	if err := SetAccountRenewal("codex", "new@example.com", renewal.Renewal{State: renewal.Unrenewed}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Mirror(old, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := AccountRenewalOf("codex", "new@example.com"); !ok || got.State != renewal.Unrenewed {
+		t.Fatalf("a record with none took the renewal told here: %+v %v", got, ok)
+	}
+
+	came := slices.Clone(old)
+	for i := range came {
+		if came[i].ID == "codex" {
+			came[i].AccountRenewals = map[string]renewal.Renewal{"new@example.com": {State: renewal.Expired}}
+		}
+	}
+	if err := Mirror(came, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := AccountRenewalOf("codex", "new@example.com"); got.State != renewal.Expired {
+		t.Fatalf("a record with one: %+v", got)
+	}
+}
+
+// A renewal whose time a clock set back since puts out of bounds is kept,
+// not dropped from the record by the next write.
+func TestAccountRenewalKeptPastTheBound(t *testing.T) {
+	firstUsedFixture(t, time.Hour)
+	// written by hand, or by a magpie whose clock was right: past the
+	// bound a clock set back since puts on it
+	if err := editStored("codex", func(q *Provider) bool {
+		q.AccountRenewals = map[string]renewal.Renewal{"new@example.com": {State: renewal.Renewed, At: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)}}
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Find("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := *p
+	q.AccountRenewals = nil
+	if err := Save(q); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := storedPicks("codex"); s.AccountRenewals["new@example.com"].State != renewal.Renewed {
+		t.Fatalf("an unrelated write dropped it: %v", s.AccountRenewals)
 	}
 }
 
