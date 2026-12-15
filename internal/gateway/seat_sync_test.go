@@ -72,7 +72,7 @@ func TestFirstOfPrefersWhereTheConversationWas(t *testing.T) {
 		t.Fatal(err)
 	}
 	uses := seatUsesOf("codex", defaultTiers, "bob")
-	first := firstOf("codex", pool, pl, tier, uses, nil, "")
+	first := firstOf("codex", pool, pl, tier, bindShares{base: defaultTiers}, uses, nil, "")
 	if first < 0 {
 		t.Fatal("none picked")
 	}
@@ -80,13 +80,13 @@ func TestFirstOfPrefersWhereTheConversationWas(t *testing.T) {
 	if pool[first].who() == other {
 		other = "codex@me@example.com"
 	}
-	if i := firstOf("codex", pool, pl, tier, uses, nil, other); i < 0 || pool[i].who() != other {
+	if i := firstOf("codex", pool, pl, tier, bindShares{base: defaultTiers}, uses, nil, other); i < 0 || pool[i].who() != other {
 		t.Fatalf("conversation on %s: picked %d", other, i)
 	}
-	if i := firstOf("codex", pool, pl, tier, uses, nil, "claude@"+other); i != first {
+	if i := firstOf("codex", pool, pl, tier, bindShares{base: defaultTiers}, uses, nil, "claude@"+other); i != first {
 		t.Fatalf("a stick of another provider: picked %d, want %d", i, first)
 	}
-	if i := firstOf("codex", pool, pl, tier, uses, map[string]string{other: "why"}, other); i < 0 || pool[i].who() == other {
+	if i := firstOf("codex", pool, pl, tier, bindShares{base: defaultTiers}, uses, map[string]string{other: "why"}, other); i < 0 || pool[i].who() == other {
 		t.Fatalf("a stick to an account to be signed in again: picked %d", i)
 	}
 }

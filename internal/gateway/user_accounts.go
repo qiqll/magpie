@@ -1171,6 +1171,12 @@ func bindUser(keyID, user string, tier Tier, named bool, p provider.Provider, ca
 	tiers, _ := loadTiers() // read already by tierOf: what it said
 	// with the provider's own shares, Settings', read before the lock
 	tiers, tier, sharesErr := tiersFor(tiers, tier, p.ID)
+	// and its shares by account plan, each account's plan, and whether
+	// users of different tiers share one (T-362), read before the lock too
+	bs, plansErr := bindSharesFor(p, tiers)
+	if sharesErr == nil {
+		sharesErr = plansErr
+	}
 	// which of p's accounts have to be signed in again, read before the
 	// lock: logins.json isn't read while userBinds is held
 	lapsedWho := lapsedOf(p.ID, cands, pl)
@@ -1275,15 +1281,15 @@ func bindUser(keyID, user string, tier Tier, named bool, p provider.Provider, ca
 		if sharesErr != nil {
 			return nil, pl, ub, userRefusal{status: http.StatusServiceUnavailable, unknown: true, msg: fmt.Sprintf("%s: settings.json can't be read, so how many users an account of the provider takes isn't known, and %q isn't bound to one now; nothing was sent. magpie's log says why", UserHeader, user)}
 		}
-		uses := seatUsesBy(keyID, p.ID, tiers, user, budget, tier.Share)
+		uses := seatUsesBy(keyID, p.ID, bs, user, budget, tier.Share)
 		uses.withLowUse(low)
-		pick := firstOf(p.ID, cands, pl, tier, uses, lapsedWho, prefer)
+		pick := firstOf(p.ID, cands, pl, tier, bs, uses, lapsedWho, prefer)
 		if pick < 0 {
-			if slices.ContainsFunc(cands, func(c candidate) bool { return c.p.ID == p.ID && !uses.of(c).takes(tier) }) {
+			if slices.ContainsFunc(cands, func(c candidate) bool { return c.p.ID == p.ID && !uses.of(c).takes(bs.tierFor(c.who(), tier)) }) {
 				// some are another's alone, or shared by as many as can:
 				// those others' accounts are never asked for it
 				ub.Why = "full"
-				return nil, pl, ub, fullRefusal(user, tier, p.ID, cands, pl, uses, lapsedWho)
+				return nil, pl, ub, fullRefusal(user, tier, p.ID, cands, pl, uses, bs, lapsedWho)
 			}
 			// none can answer now: routed as it would be among the
 			// provider's, bound once one can; never on to another's
@@ -1293,7 +1299,7 @@ func bindUser(keyID, user string, tier Tier, named bool, p provider.Provider, ca
 			return cands, pl, ub, userRefusal{}
 		}
 		kept = []userSeat{{Who: cands[pick].who(), Account: shownAs(cands[pick]), At: time.Now().UTC()}}
-		noteLowUseSeat(p.ID, cands[pick].who(), user, tier, uses, low)
+		noteLowUseSeat(p.ID, cands[pick].who(), user, tier, bs, uses, low)
 		setSeats(keyID, p.ID, user, kept)
 		keepTier()
 		saveUsersLogged()
@@ -1441,6 +1447,9 @@ type seatUse struct {
 	// low: its week is of low use (lowUseOf), so it takes one user of
 	// lowUseTier more than the share (T-279)
 	low bool
+	// mix: users of different tiers may share it (settings.ProviderSharesMixTiers,
+	// T-362)
+	mix bool
 }
 
 // on is how many users are on the account, the one asking among them.
@@ -1454,9 +1463,10 @@ func (u seatUse) on() int {
 // takes says the account has a seat for one more user, of tier: as many
 // as its share and each user's on it let it have (one more of lowUseTier
 // on an account of low use, T-279), by_use, their use (seatUse.over), and
-// every user on it of that tier (T-243).
+// every user on it of that tier (T-243) unless users of different tiers
+// may share it (mix, T-362).
 func (u seatUse) takes(tier Tier) bool {
-	return u.seatedAs(tier) && !u.otherTier(tier.Name)
+	return u.seatedAs(tier) && (u.mix || !u.otherTier(tier.Name))
 }
 
 // seatedAs is seated for a user of tier: with one seat more on an account
@@ -1494,7 +1504,8 @@ func (u seatUse) otherTier(name string) bool {
 }
 
 // seatUses is how each account of provider pid is taken, lower-cased
-// who → its use, each user's share its tier's in tiers (Tiers.shareOf).
+// who → its use, each user's share its tier's in the account's plan's
+// tiers (bindShares.tiersOf, T-362; the provider's by tier before).
 // user's own seats, under any gateway key of its group (userGroup), never
 // keep it off an account (the owner's decision, 2026-10-30), and another
 // name bound under several keys of a group is one user. A name is the
@@ -1512,7 +1523,7 @@ type seatUses map[string]seatUse
 
 // seatUsesOf is seatUsesBy for user of a caller without a gateway key.
 func seatUsesOf(pid string, tiers Tiers, user string) seatUses {
-	return seatUsesBy("", pid, tiers, user, nil, 0)
+	return seatUsesBy("", pid, bindShares{base: tiers}, user, nil, 0)
 }
 
 // seatUsesBy is how each account of provider pid is taken for user, of
@@ -1520,7 +1531,10 @@ func seatUsesOf(pid string, tiers Tiers, user string) seatUses {
 // their use for user, of a tier with share, marked so (seatUse.over) by
 // budget: none with budget nil, or for a tier that doesn't share (1: an
 // account it takes is one nobody is on) or shares with no limit (0).
-func seatUsesBy(keyID, pid string, tiers Tiers, user string, budget *useBudget, share int) seatUses {
+// Each user's share is its tier's in the account's plan's shares
+// (bindShares, T-362). Called with userBinds not held: it reads nothing
+// but what the caller read before it.
+func seatUsesBy(keyID, pid string, bs bindShares, user string, budget *useBudget, share int) seatUses {
 	uses := seatUses{}
 	asking := userName{userGroup(keyID), user}
 	on := map[string]map[userName]int{}       // who → the users counted on it, each its tier's share
@@ -1528,14 +1542,18 @@ func seatUsesBy(keyID, pid string, tiers Tiers, user string, budget *useBudget, 
 	for k, ps := range userBinds.m {
 		for n, b := range ps[pid] {
 			name := userName{userGroup(k), n}
-			share, tierName := tiers.shareOf(b.Tier), tiers.nameOf(b.Tier)
 			for _, s := range b.seats() {
 				who := strings.ToLower(s.Who)
+				// the share is the user's tier's in the account's plan's
+				// (T-362), the account its seat's
+				tiers := bs.tiersOf(s.Who)
+				share, tierName := tiers.shareOf(b.Tier), tiers.nameOf(b.Tier)
 				if seatsOf[name] == nil {
 					seatsOf[name] = map[string]bool{}
 				}
 				seatsOf[name][who] = true
 				u := uses[who]
+				u.mix = bs.mix
 				if name == asking {
 					// its own seat: counted toward which is picked,
 					// never toward its share
@@ -1598,20 +1616,20 @@ func (uses seatUses) of(c candidate) seatUse { return uses[strings.ToLower(c.who
 // to first: as spareOf picks, and when every one is past routes.LowShare,
 // the one of those not resting nor marked revoked all the same. -1 for
 // none. Called with userBinds held.
-func firstOf(pid string, cands []candidate, pl planned, tier Tier, uses seatUses, lapsedWho map[string]string, prefer string) int {
+func firstOf(pid string, cands []candidate, pl planned, tier Tier, bs bindShares, uses seatUses, lapsedWho map[string]string, prefer string) int {
 	if prefer != "" {
 		// where the conversation was answered, when it takes the user:
 		// not resting, nor to be signed in again, with a seat for tier
 		for i, c := range cands {
-			if c.p.ID == pid && strings.EqualFold(c.who(), prefer) && uses.of(c).takes(tier) && !resting(c) && lapsedWho[strings.ToLower(c.who())] == "" {
+			if c.p.ID == pid && strings.EqualFold(c.who(), prefer) && uses.of(c).takes(bs.tierFor(c.who(), tier)) && !resting(c) && lapsedWho[strings.ToLower(c.who())] == "" {
 				return i
 			}
 		}
 	}
-	if i := spareOf(pid, cands, pl, nil, true, tier, uses, lapsedWho); i >= 0 {
+	if i := spareOf(pid, cands, pl, nil, true, tier, bs, uses, lapsedWho); i >= 0 {
 		return i
 	}
-	return spareOf(pid, cands, pl, nil, false, tier, uses, lapsedWho)
+	return spareOf(pid, cands, pl, nil, false, tier, bs, uses, lapsedWho)
 }
 
 // spareOf is the account of provider pid in cands to bind a user of tier
@@ -1628,10 +1646,10 @@ func firstOf(pid string, cands []candidate, pl planned, tier Tier, uses seatUses
 // between those alike.
 // Those held at a cap aren't among cands. -1 for none. Called with
 // userBinds held.
-func spareOf(pid string, cands []candidate, pl planned, seats []userSeat, room bool, tier Tier, uses seatUses, lapsedWho map[string]string) int {
+func spareOf(pid string, cands []candidate, pl planned, seats []userSeat, room bool, tier Tier, bs bindShares, uses seatUses, lapsedWho map[string]string) int {
 	pick := -1
 	for i, c := range cands {
-		if c.p.ID != pid || seatIn(seats, c.who()) || !uses.of(c).takes(tier) || resting(c) || lapsedWho[strings.ToLower(c.who())] != "" {
+		if c.p.ID != pid || seatIn(seats, c.who()) || !uses.of(c).takes(bs.tierFor(c.who(), tier)) || resting(c) || lapsedWho[strings.ToLower(c.who())] != "" {
 			continue
 		}
 		if room && i < len(pl.order) && pl.order[i].Known && pl.order[i].Used >= routes.LowShare {
@@ -1681,12 +1699,12 @@ func onlyOf(pid string, cands []candidate, pl planned) ([]candidate, planned) {
 // until its rest's end or its window's renewal; with none of them
 // resting or held, "seats", unknown until when, as a user leaves an
 // account only when it goes.
-func fullRefusal(user string, tier Tier, pid string, cands []candidate, pl planned, uses seatUses, lapsedWho map[string]string) userRefusal {
+func fullRefusal(user string, tier Tier, pid string, cands []candidate, pl planned, uses seatUses, bs bindShares, lapsedWho map[string]string) userRefusal {
 	r := userRefusal{status: http.StatusTooManyRequests, limit: limitSeats}
 	var why []string
 	marked := false
 	for _, c := range cands {
-		if c.p.ID != pid || !uses.of(c).takes(tier) {
+		if c.p.ID != pid || !uses.of(c).takes(bs.tierFor(c.who(), tier)) {
 			continue
 		}
 		if rest, ok := restingOf(c); ok {
@@ -1700,7 +1718,7 @@ func fullRefusal(user string, tier Tier, pid string, cands []candidate, pl plann
 	}
 	var held []Weighed
 	for _, c := range append(slices.Clone(pl.held), pl.capped...) {
-		if c.p.ID != pid || !uses.of(c).takes(tier) {
+		if c.p.ID != pid || !uses.of(c).takes(bs.tierFor(c.who(), tier)) {
 			continue
 		}
 		for _, w := range pl.left {
@@ -1722,19 +1740,23 @@ func fullRefusal(user string, tier Tier, pid string, cands []candidate, pl plann
 		why = append(why, "one is signed out by its vendor")
 	}
 	if len(why) == 0 {
-		r.msg = fmt.Sprintf("%s: no account of the provider is free for %q: each is taken by as many users as can share it (its %s%s, %s)%s%s; nothing was sent", UserHeader, user, tier.shares(), uses.lowUseSaid(pid, cands, tier), UserTierHeader, uses.tierSaid(pid, cands, tier), uses.byUseSaid(pid, cands))
+		r.msg = fmt.Sprintf("%s: no account of the provider is free for %q: each is taken by as many users as can share it (its %s%s, %s)%s%s; nothing was sent", UserHeader, user, tier.shares(), uses.lowUseSaid(pid, cands, tier, bs), UserTierHeader, uses.tierSaid(pid, cands, tier, bs), uses.byUseSaid(pid, cands))
 		return r
 	}
-	r.msg = fmt.Sprintf("%s: no account of the provider is free for %q: of those its %s%s (%s) can share, the first back %s, and the others are taken%s%s; nothing was sent", UserHeader, user, tier.shares(), uses.lowUseSaid(pid, cands, tier), UserTierHeader, strings.Join(why, "; "), uses.tierSaid(pid, cands, tier), uses.byUseSaid(pid, cands))
+	r.msg = fmt.Sprintf("%s: no account of the provider is free for %q: of those its %s%s (%s) can share, the first back %s, and the others are taken%s%s; nothing was sent", UserHeader, user, tier.shares(), uses.lowUseSaid(pid, cands, tier, bs), UserTierHeader, strings.Join(why, "; "), uses.tierSaid(pid, cands, tier, bs), uses.byUseSaid(pid, cands))
 	return r
 }
 
 // tierSaid is what a refusal adds when an account of provider pid among
 // cands with a seat by the shares has users of another tier than tier on
-// it: "", or ", or are shared by users of another tier (…)" (T-243).
-func (uses seatUses) tierSaid(pid string, cands []candidate, tier Tier) string {
+// it: "", or ", or are shared by users of another tier (…)" (T-243;
+// nothing when users of different tiers may share an account, T-362).
+func (uses seatUses) tierSaid(pid string, cands []candidate, tier Tier, bs bindShares) string {
+	if bs.mix {
+		return ""
+	}
 	for _, c := range cands {
-		if u := uses.of(c); c.p.ID == pid && u.seatedAs(tier) && u.otherTier(tier.Name) {
+		if u := uses.of(c); c.p.ID == pid && u.seatedAs(bs.tierFor(c.who(), tier)) && u.otherTier(tier.Name) {
 			return fmt.Sprintf(", or are shared by users of another tier (an account is shared by users of one tier only, and tier %s's users join none another tier's are on)", tier.Name)
 		}
 	}
@@ -1743,13 +1765,15 @@ func (uses seatUses) tierSaid(pid string, cands []candidate, tier Tier) string {
 
 // lowUseSaid is what a refusal adds when an account of provider pid
 // among cands is of low use for tier (T-279): "", or that it took one
-// user more than the share said.
-func (uses seatUses) lowUseSaid(pid string, cands []candidate, tier Tier) string {
-	if !strings.EqualFold(tier.Name, lowUseTier) || oneMore(tier.Share) == tier.Share {
+// user more than the share said. An account's share is its plan's
+// (T-362).
+func (uses seatUses) lowUseSaid(pid string, cands []candidate, tier Tier, bs bindShares) string {
+	if !strings.EqualFold(tier.Name, lowUseTier) {
 		return ""
 	}
 	for _, c := range cands {
-		if c.p.ID == pid && uses.of(c).low {
+		t := bs.tierFor(c.who(), tier)
+		if c.p.ID == pid && uses.of(c).low && oneMore(t.Share) != t.Share {
 			return fmt.Sprintf(" (and %s, of low use, one %s user more)", shownAs(c), tier.Name)
 		}
 	}
@@ -1853,10 +1877,20 @@ func growUser(u *UserBound, pool []candidate, poolPl planned, cands []candidate,
 	if mine >= u.max {
 		return refuse(u.atTier(mine), limitAccounts)
 	}
+	var bs bindShares // how binding takes its accounts, read below
 	tiers, _ := loadTiers()
 	// the provider's own shares, Settings', as bindUser's; unknown, no
 	// spare is added
 	tiers, _, err := tiersFor(tiers, u.tier, u.pid)
+	if err == nil {
+		// and its shares by account plan, each account's plan, and
+		// whether users of different tiers share one (T-362)
+		prov := provider.Provider{ID: u.pid}
+		if p, found := provider.Find(u.pid); found == nil {
+			prov = *p
+		}
+		bs, err = bindSharesFor(prov, tiers)
+	}
 	if err != nil {
 		return refuse("settings.json can't be read, so how many users an account of the provider takes isn't known", "")
 	}
@@ -1895,7 +1929,7 @@ func growUser(u *UserBound, pool []candidate, poolPl planned, cands []candidate,
 	if n := len(slices.DeleteFunc(slices.Clone(now), func(st userSeat) bool { return keyHeld(st, u.pid, pool, left) })); n >= u.max {
 		return refuse(u.atTier(n), limitAccounts)
 	}
-	uses := seatUsesBy(u.key, u.pid, tiers, u.User, budget, u.tier.Share)
+	uses := seatUsesBy(u.key, u.pid, bs, u.User, budget, u.tier.Share)
 	uses.withLowUse(low)
 	// an account at its cap of conversations at once isn't picked,
 	// as one the user is on already isn't: this conversation can't start
@@ -1906,17 +1940,17 @@ func growUser(u *UserBound, pool []candidate, poolPl planned, cands []candidate,
 			skip = append(slices.Clip(skip), userSeat{Who: c.who()})
 		}
 	}
-	pick := spareOf(u.pid, pool, poolPl, skip, true, u.tier, uses, lapsedWho)
+	pick := spareOf(u.pid, pool, poolPl, skip, true, u.tier, bs, uses, lapsedWho)
 	if pick < 0 {
 		if !slices.ContainsFunc(pool, func(c candidate) bool {
-			return c.p.ID == u.pid && !seatIn(now, c.who()) && uses.of(c).takes(u.tier)
+			return c.p.ID == u.pid && !seatIn(now, c.who()) && uses.of(c).takes(bs.tierFor(c.who(), u.tier))
 		}) {
-			return refuse(fmt.Sprintf("every other account of the provider is taken by as many users as can share it (its %s%s, %s)%s%s", u.tier.shares(), uses.lowUseSaid(u.pid, pool, u.tier), UserTierHeader, uses.tierSaid(u.pid, pool, u.tier), uses.byUseSaid(u.pid, pool)), "")
+			return refuse(fmt.Sprintf("every other account of the provider is taken by as many users as can share it (its %s%s, %s)%s%s", u.tier.shares(), uses.lowUseSaid(u.pid, pool, u.tier, bs), UserTierHeader, uses.tierSaid(u.pid, pool, u.tier, bs), uses.byUseSaid(u.pid, pool)), "")
 		}
 		return refuse("no other account of the provider has room to be added", "")
 	}
 	seats := append(slices.Clone(now), userSeat{Who: pool[pick].who(), Account: shownAs(pool[pick]), At: time.Now().UTC()})
-	noteLowUseSeat(u.pid, pool[pick].who(), u.User, u.tier, uses, low)
+	noteLowUseSeat(u.pid, pool[pick].who(), u.User, u.tier, bs, uses, low)
 	setSeats(u.key, u.pid, u.User, seats)
 	saveUsersLogged()
 	added, addedPl := ownedBy(seats[len(seats)-1:], u.pid, pool, poolPl)

@@ -110,9 +110,12 @@ func oneMore(share int) int {
 }
 
 // noteLowUseSeat logs that user, of tier, is bound to who of provider
-// pid as the one user more its low use takes, when it is (uses).
-func noteLowUseSeat(pid, who, user string, tier Tier, uses seatUses, low lowUse) {
+// pid as the one user more its low use takes, when it is (uses). The
+// share is who's account's own: its plan's, or the provider's by tier
+// (T-362).
+func noteLowUseSeat(pid, who, user string, tier Tier, bs bindShares, uses seatUses, low lowUse) {
 	u := uses[strings.ToLower(who)]
+	tier = bs.tierFor(who, tier)
 	if !u.low || u.seated(tier.Share) {
 		return
 	}

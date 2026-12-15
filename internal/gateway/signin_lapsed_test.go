@@ -952,8 +952,8 @@ func TestSpareOfGoesByTheLapsesReadBefore(t *testing.T) {
 		t.Fatal(err)
 	}
 	uses := seatUsesOf("codex", defaultTiers, "bob")
-	i := firstOf("codex", pool, pl, tier, uses, lapsed, "")
-	r := fullRefusal("bob", tier, "codex", pool, pl, uses, lapsed)
+	i := firstOf("codex", pool, pl, tier, bindShares{base: defaultTiers}, uses, lapsed, "")
+	r := fullRefusal("bob", tier, "codex", pool, pl, uses, bindShares{base: defaultTiers}, lapsed)
 	userBinds.Unlock()
 	if i < 0 || pool[i].p.Account.User != "spare@example.com" {
 		t.Fatalf("picked %d", i)
