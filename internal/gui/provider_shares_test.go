@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -110,6 +112,146 @@ func TestTierLowUseByProviderSaved(t *testing.T) {
 		t.Fatalf("cleared: %d %v", code, settings.Load().ProviderLowUse)
 	}
 	if code, _ := post(`{"provider":"gone"}`); code != 200 {
+		t.Fatalf("gone cleared: %d", code)
+	}
+}
+
+// Settings › Growth policy sets how many users an account of a provider's
+// plan type is bound to, by tier (T-362): POST
+// /api/settings/provider-shares with a plan keeps it by the plan's
+// lower-cased name, apart from the provider's shares by tier; none clears
+// that plan's policy, and a plan type or a share it can't take is refused,
+// writing nothing.
+func TestPlanSharesByProviderSaved(t *testing.T) {
+	sandboxHome(t)
+	if _, err := provider.Add(provider.Provider{ID: "own", Name: "Own", Chat: "http://127.0.0.1:1/v1", Key: "sk-own", Models: []string{"m1"}}); err != nil {
+		t.Fatal(err)
+	}
+	srv := Handler(nil, nil)
+	post := func(body string) (int, settingsJSON) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest("POST", "/api/settings/provider-shares", strings.NewReader(body)))
+		var s settingsJSON
+		if rec.Code == 200 {
+			if err := json.Unmarshal(rec.Body.Bytes(), &s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return rec.Code, s
+	}
+	// the provider's shares by tier stay apart from its plans'
+	code, s := post(`{"provider":"own","shares":{"free":4}}`)
+	if code != 200 || !maps.Equal(settings.Load().ProviderShares["own"], map[string]int{"free": 4}) {
+		t.Fatalf("by tier: %d %v", code, settings.Load().ProviderShares)
+	}
+	code, s = post(`{"provider":"own","plan":"Pro","shares":{"free":1,"2":2}}`)
+	if want := map[string]map[string]int{"pro": {"free": 1, "plus": 2}}; code != 200 || !reflect.DeepEqual(settings.Load().ProviderPlanShares["own"], want) || !reflect.DeepEqual(s.ProviderPlanShares, settings.Load().ProviderPlanShares) || s.PlanMost != 64 {
+		t.Fatalf("by plan: %d %v", code, settings.Load().ProviderPlanShares)
+	}
+	if !maps.Equal(settings.Load().ProviderShares["own"], map[string]int{"free": 4}) {
+		t.Fatalf("a plan's shares were written over: %v", settings.Load().ProviderShares)
+	}
+	// the state names each provider's plans, the user's first
+	if got := s.SharePlans["own"]; len(got) != 0 {
+		t.Fatalf("sharePlans %v", s.SharePlans)
+	}
+	for _, body := range []string{
+		`{"provider":"own","plan":"  ","shares":{"free":1}}`,
+		`{"provider":"own","plan":"pro","shares":{"gold":1}}`,
+		`{"provider":"own","plan":"pro","shares":{"free":-1}}`,
+		`{"provider":"own","plan":"pro","shares":{"free":1001}}`,
+		`{"provider":"gone","plan":"pro","shares":{"free":1}}`,
+		`{"provider":"","plan":"pro","shares":{"free":1}}`,
+	} {
+		if code, _ := post(body); code != 400 || !reflect.DeepEqual(settings.Load().ProviderPlanShares["own"], map[string]map[string]int{"pro": {"free": 1, "plus": 2}}) {
+			t.Fatalf("%s: %d %v", body, code, settings.Load().ProviderPlanShares)
+		}
+	}
+	// none clears that plan's policy, the provider's shares by tier kept
+	if code, _ := post(`{"provider":"own","plan":"pro","shares":null}`); code != 200 || settings.Load().ProviderPlanShares != nil || !maps.Equal(settings.Load().ProviderShares["own"], map[string]int{"free": 4}) {
+		t.Fatalf("cleared: %d %v %v", code, settings.Load().ProviderPlanShares, settings.Load().ProviderShares)
+	}
+	// a provider's shares by tier removed take its plans with them
+	if code, _ := post(`{"provider":"own","plan":"free","shares":{"free":2}}`); code != 200 || settings.Load().ProviderPlanShares == nil {
+		t.Fatalf("a plan: %d %v", code, settings.Load().ProviderPlanShares)
+	}
+	if code, _ := post(`{"provider":"own","shares":null}`); code != 200 || settings.Load().ProviderShares != nil || settings.Load().ProviderPlanShares != nil {
+		t.Fatalf("removed: %d %v %v", code, settings.Load().ProviderShares, settings.Load().ProviderPlanShares)
+	}
+}
+
+// Users of different tiers may share one account only when the user turns
+// it on (T-362): POST /api/settings/provider-shares-mix-tiers keeps it,
+// and off is what every gateway did before.
+func TestSharesMixTiersSaved(t *testing.T) {
+	sandboxHome(t)
+	srv := Handler(nil, nil)
+	post := func(body string) (int, settingsJSON) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest("POST", "/api/settings/provider-shares-mix-tiers", strings.NewReader(body)))
+		var s settingsJSON
+		if rec.Code == 200 {
+			if err := json.Unmarshal(rec.Body.Bytes(), &s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return rec.Code, s
+	}
+	if settings.Load().ProviderSharesMixTiers {
+		t.Fatal("mixing on before any is set")
+	}
+	if code, s := post(`{"on":true}`); code != 200 || !settings.Load().ProviderSharesMixTiers || !s.ProviderSharesMixTiers {
+		t.Fatalf("on: %d %v", code, settings.Load().ProviderSharesMixTiers)
+	}
+	if code, s := post(`{"on":false}`); code != 200 || settings.Load().ProviderSharesMixTiers || s.ProviderSharesMixTiers {
+		t.Fatalf("off: %d %v", code, settings.Load().ProviderSharesMixTiers)
+	}
+	if code, _ := post(`{"on":"yes"}`); code != 400 {
+		t.Fatalf("words: %d", code)
+	}
+}
+
+// Settings › Growth policy names each provider's plan types (T-362), the
+// account editor's too: POST /api/settings/provider-plans keeps them
+// cleaned, once whatever the case, none for the vendor's, and a plan type
+// it can't take is refused.
+func TestProviderPlansSaved(t *testing.T) {
+	sandboxHome(t)
+	if _, err := provider.Add(provider.Provider{ID: "own", Name: "Own", Chat: "http://127.0.0.1:1/v1", Key: "sk-own", Models: []string{"m1"}}); err != nil {
+		t.Fatal(err)
+	}
+	srv := Handler(nil, nil)
+	post := func(body string) (int, settingsJSON) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest("POST", "/api/settings/provider-plans", strings.NewReader(body)))
+		var s settingsJSON
+		if rec.Code == 200 {
+			if err := json.Unmarshal(rec.Body.Bytes(), &s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return rec.Code, s
+	}
+	code, s := post(`{"provider":"own","plans":[" Pro ","pro","Team",""]}`)
+	if want := []string{"Pro", "Team"}; code != 200 || !slices.Equal(settings.Load().ProviderPlans["own"], want) || !slices.Equal(s.SharePlans["own"], want) || s.PlanMost != 64 {
+		t.Fatalf("%d %v %v", code, settings.Load().ProviderPlans, s.SharePlans)
+	}
+	for _, body := range []string{
+		`{"provider":"gone","plans":["pro"]}`,
+		`{"provider":"","plans":["pro"]}`,
+		`{"provider":"own","plans":["` + strings.Repeat("p", 65) + `"]}`,
+	} {
+		if code, _ := post(body); code != 400 || !slices.Equal(settings.Load().ProviderPlans["own"], []string{"Pro", "Team"}) {
+			t.Fatalf("%s: %d %v", body, code, settings.Load().ProviderPlans)
+		}
+	}
+	if code, _ := post(`{"provider":"own","plans":null}`); code != 200 || settings.Load().ProviderPlans != nil {
+		t.Fatalf("cleared: %d %v", code, settings.Load().ProviderPlans)
+	}
+	if code, _ := post(`{"provider":"gone","plans":null}`); code != 200 {
 		t.Fatalf("gone cleared: %d", code)
 	}
 }

@@ -257,7 +257,12 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.CompressForeign = true                                            // and its settings/compress-foreign, the compression of a foreign conversation (T-358)
 	was.CompressModel = "probe/cheap"                                     // the model that compression asks, saved with it
 	was.ProviderShares = map[string]map[string]int{"codex": {"free": 10}} // and its settings/provider-shares (T-243)
-	was.ProviderLowUse = map[string]int{"codex": 10}                      // and its settings/provider-low-use (T-279)
+	// and its shares by account plan, its plan types and whether users of
+	// different tiers share one account (T-362)
+	was.ProviderPlanShares = map[string]map[string]map[string]int{"codex": {"pro": {"free": 1}}}
+	was.ProviderPlans = map[string][]string{"codex": {"free", "pro"}}
+	was.ProviderSharesMixTiers = true
+	was.ProviderLowUse = map[string]int{"codex": 10} // and its settings/provider-low-use (T-279)
 	was.MTLS = true                                                       // Network and sharing's settings/mtls
 	was.Wallpaper = 1700000000000                                         // Settings > General's Background image, appearance/wallpaper
 	was.Contrast = settings.ContrastMore                                  // Settings > General's Increase contrast, sent by its own row alone

@@ -488,6 +488,12 @@ type settingsJSON struct {
 	ShareTiers     []shareTierJSON     `json:"shareTiers"`
 	ShareProviders []shareProviderJSON `json:"shareProviders"`
 	ShareMost      int                 `json:"shareMost"`
+	// SharePlans is each provider's plan types as the shares by account
+	// plan name them (T-362): the user's, else its vendor's, with each
+	// plan one of its accounts carries that none lists, in order; PlanMost
+	// is the longest a plan type may be, in characters
+	SharePlans map[string][]string `json:"sharePlans,omitempty"`
+	PlanMost   int                 `json:"planMost"`
 	// LowUseMost is the highest low use a provider may name, in percent
 	// a day (settings.ProviderLowUse, T-279)
 	LowUseMost int `json:"lowUseMost"`
@@ -947,6 +953,7 @@ func settingsState() settingsJSON {
 	s.NewAccountWarmupFewest, s.NewAccountWarmupMost = settings.NewAccountWarmupFewest, settings.NewAccountWarmupMost
 	s.CompressChoices = compressChoices()
 	s.ShareTiers, s.ShareProviders, s.ShareMost = shareTiers(), shareProviders(), settings.ShareMost
+	s.SharePlans, s.PlanMost = sharePlans(), settings.ProviderPlanMost
 	s.LowUseMost = settings.LowUseMost
 	s.AddrEnv = os.Getenv("MAGPIE_ADDR")
 	s.NameEnv = settings.EnvName()
@@ -2220,17 +2227,112 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	// how many users an account of a provider may be bound to, by the
 	// user's tier, in place of user-tiers.json's share (T-243), as
 	// Settings › Growth policy sets it: the provider's shares by tier,
-	// null or none for the file's
+	// null or none for the file's. With Plan, the shares of the
+	// provider's accounts of that plan type (T-362), in place of its
+	// shares by tier.
 	mux.HandleFunc("POST /api/settings/provider-shares", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Provider string         `json:"provider"`
+			Plan     string         `json:"plan"`
 			Shares   map[string]int `json:"shares"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
 			return
 		}
-		shares, err := providerShares(in.Provider, in.Shares)
+		s, err := settings.LoadChecked()
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		if in.Plan != "" {
+			plan, shares, err := providerPlanShares(in.Provider, in.Plan, in.Shares)
+			if err != nil {
+				fail(rw, err)
+				return
+			}
+			if len(shares) == 0 {
+				delete(s.ProviderPlanShares[in.Provider], plan)
+				if len(s.ProviderPlanShares[in.Provider]) == 0 {
+					delete(s.ProviderPlanShares, in.Provider)
+				}
+			} else {
+				if s.ProviderPlanShares == nil {
+					s.ProviderPlanShares = map[string]map[string]map[string]int{}
+				}
+				if s.ProviderPlanShares[in.Provider] == nil {
+					s.ProviderPlanShares[in.Provider] = map[string]map[string]int{}
+				}
+				s.ProviderPlanShares[in.Provider][plan] = shares
+			}
+			if len(s.ProviderPlanShares) == 0 {
+				s.ProviderPlanShares = nil
+			}
+		} else {
+			shares, err := providerShares(in.Provider, in.Shares)
+			if err != nil {
+				fail(rw, err)
+				return
+			}
+			if len(shares) == 0 {
+				delete(s.ProviderShares, in.Provider)
+				// the provider's shares gone, its plans' go with them
+				delete(s.ProviderPlanShares, in.Provider)
+			} else {
+				if s.ProviderShares == nil {
+					s.ProviderShares = map[string]map[string]int{}
+				}
+				s.ProviderShares[in.Provider] = shares
+			}
+			if len(s.ProviderShares) == 0 {
+				s.ProviderShares = nil
+			}
+			if len(s.ProviderPlanShares) == 0 {
+				s.ProviderPlanShares = nil
+			}
+		}
+		if err := settings.Save(s); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
+	// whether users of different tiers may share one account of a
+	// provider (T-362), as Settings › Growth policy sets it: off, as by
+	// default, an account is shared by users of one tier only
+	mux.HandleFunc("POST /api/settings/provider-shares-mix-tiers", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			On bool `json:"on"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		s, err := settings.LoadChecked()
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		s.ProviderSharesMixTiers = in.On
+		if err := settings.Save(s); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
+	// each provider's plan types (T-362), as Settings › Growth policy
+	// offers them and the account editor sets an account's: each plan
+	// cleaned, none twice whatever the case, null or none for the vendor's
+	mux.HandleFunc("POST /api/settings/provider-plans", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Provider string   `json:"provider"`
+			Plans    []string `json:"plans"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		plans, err := providerPlansOf(in.Provider, in.Plans)
 		if err != nil {
 			fail(rw, err)
 			return
@@ -2240,16 +2342,16 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		if len(shares) == 0 {
-			delete(s.ProviderShares, in.Provider)
+		if len(plans) == 0 {
+			delete(s.ProviderPlans, in.Provider)
 		} else {
-			if s.ProviderShares == nil {
-				s.ProviderShares = map[string]map[string]int{}
+			if s.ProviderPlans == nil {
+				s.ProviderPlans = map[string][]string{}
 			}
-			s.ProviderShares[in.Provider] = shares
+			s.ProviderPlans[in.Provider] = plans
 		}
-		if len(s.ProviderShares) == 0 {
-			s.ProviderShares = nil
+		if len(s.ProviderPlans) == 0 {
+			s.ProviderPlans = nil
 		}
 		if err := settings.Save(s); err != nil {
 			fail(rw, err)
