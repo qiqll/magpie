@@ -14,6 +14,7 @@ package gateway
 // before, an account is shared by users of one tier only.
 
 import (
+	"slices"
 	"strings"
 	"sync"
 
@@ -64,19 +65,60 @@ func bindSharesFor(p provider.Provider, tiers Tiers) (bindShares, error) {
 	if err != nil {
 		return bindShares{}, err
 	}
-	bs := bindShares{base: tiers, mix: mix, plan: map[string]string{}}
-	for key, own := range plans[p.ID] {
+	bs := bindShares{base: tiers, mix: mix}
+	own := plans[p.ID]
+	if len(own) == 0 {
+		// no plan has shares of its own: every account follows the
+		// provider's by tier, and its plan needn't be read (T-362)
+		return bs, nil
+	}
+	bs.plan = map[string]string{}
+	for key, byTier := range own {
+		// a plan as it is looked up: one written by hand in another
+		// spelling ("Pro") is the same plan, and one that can't be a plan
+		// type is none
+		key = settings.PlanKey(key)
+		if key == "" || settings.CheckPlan(key) != "" || len(byTier) == 0 {
+			continue
+		}
+		t := tiers.forProvider(byTier)
+		if was, twice := bs.byPlan[key]; twice {
+			t = stricter(was, t)
+		}
 		if bs.byPlan == nil {
 			bs.byPlan = map[string]Tiers{}
 		}
-		bs.byPlan[key] = tiers.forProvider(own)
+		bs.byPlan[key] = t
 	}
 	for _, c := range seatCandidates(p) {
 		if a := c.p.Account; a != nil {
-			bs.plan[strings.ToLower(c.who())] = settings.PlanKey(c.p.PlanOf(a))
+			plan := c.p.PlanOf(a)
+			if settings.CheckPlan(plan) != "" {
+				plan = "" // not a plan type magpie knows: the provider's
+			}
+			bs.plan[strings.ToLower(c.who())] = settings.PlanKey(plan)
 		}
 	}
 	return bs, nil
+}
+
+// stricter is two shares of one plan, named twice in settings.json (by
+// hand, in two spellings), as one: each tier the fewer users, 0 (any
+// number) the most.
+func stricter(a, b Tiers) Tiers {
+	out := a
+	out.Tiers = slices.Clone(a.Tiers)
+	for _, y := range b.Tiers {
+		i := slices.IndexFunc(out.Tiers, func(x Tier) bool { return x.Name == y.Name })
+		if i < 0 {
+			out.Tiers = append(out.Tiers, y)
+			continue
+		}
+		if was := out.Tiers[i].Share; y.Share == 0 || was != 0 && y.Share < was {
+			out.Tiers[i].Share = y.Share
+		}
+	}
+	return out
 }
 
 // allPlanShares is every provider's shares by account plan

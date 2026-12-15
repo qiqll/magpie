@@ -1462,9 +1462,13 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 					out["provider_shares"] = shares
 				}
 			}
-			// an account is shared by users of one tier alone (T-243);
-			// a magpie before that doesn't say
-			out["one_tier"] = true
+			// an account is shared by users of one tier alone (T-243),
+			// unless the user lets different tiers share one (T-362); a
+			// magpie before that doesn't say, nor one whose settings can't
+			// be read
+			if _, mix, err := allPlanShares(); err == nil && !mix {
+				out["one_tier"] = true
+			}
 			// how long a user may send nothing before its accounts are let
 			// go; an older magpie, which lets nobody go, doesn't say
 			out["idle_hours"] = BindIdleHours()

@@ -1,7 +1,6 @@
 package settings
 
 import (
-	"maps"
 	"slices"
 	"testing"
 )
@@ -30,24 +29,5 @@ func TestProviderPlansAndShares(t *testing.T) {
 	}
 	if PlanKey("  Pro Plus ") != "pro plus" || PlanKey("") != "" {
 		t.Fatalf("plan keys %q %q", PlanKey("  Pro Plus "), PlanKey(""))
-	}
-	// a plan named twice takes the fewer users, 0 the most; out of range
-	// and empty are refused
-	got, err := NormalPlanShares(map[string]map[string]int{
-		"Pro":   {"free": 3, "plus": 0},
-		"pro":   {"free": 2},
-		" Team": {"free": 1},
-	})
-	if err != nil || !maps.Equal(got["pro"], map[string]int{"free": 2, "plus": 0}) || !maps.Equal(got["team"], map[string]int{"free": 1}) {
-		t.Fatalf("%v %v", got, err)
-	}
-	for _, in := range []map[string]map[string]int{
-		{"pro": {"free": -1}},
-		{"pro": {"free": ShareMost + 1}},
-		{"  ": {"free": 1}},
-	} {
-		if _, err := NormalPlanShares(in); err == nil {
-			t.Fatalf("%v was taken", in)
-		}
 	}
 }

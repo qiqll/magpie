@@ -416,7 +416,7 @@ function growthSharesRow(s) {
   const row = el("div", "row pref growth-shares");
   const who = el("div", "who");
   who.append(el("div", "name", t("Users per account, by provider")),
-    el("div", "sub", t("With the gateway bound by user, how many users one account of a provider may be bound to, by each user's tier. Empty follows user-tiers.json (its number shown); 1 is the user's own alone, 0 any number. A provider's Plan picks All plans or one plan type, whose accounts follow shares of their own (empty follows the provider's). An account is shared by users of one tier only; users of several tiers bound to one before keep it.")));
+    el("div", "sub", t("With the gateway bound by user, how many users one account of a provider may be bound to, by each user's tier. Empty follows user-tiers.json (its number shown); 1 is the user's own alone, 0 any number. A provider's Plan picks All plans or one plan type, whose accounts follow shares of their own (empty follows the provider's). Unless you let different tiers share one below, an account is shared by users of one tier only; users of several tiers bound to one before keep it.")));
   row.append(who);
   const tiers = s.shareTiers || [], most = s.shareMost || 1000, lowMost = s.lowUseMost || 100;
   // the tier an account of low use takes one more user of (lowUseTier)

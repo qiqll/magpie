@@ -10,6 +10,7 @@ package settings
 // is set and bound by all the same.
 
 import (
+	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -77,7 +78,7 @@ func CheckPlan(plan string) string {
 	case plan == "":
 		return "a plan type is needed"
 	case utf8.RuneCountInString(plan) > ProviderPlanMost:
-		return "a plan type is at most 64 characters"
+		return fmt.Sprintf("a plan type is at most %d characters", ProviderPlanMost)
 	}
 	return ""
 }
@@ -100,57 +101,6 @@ func NormalPlans(plans []string) []string {
 		out = append(out, p)
 		if len(out) == ProviderPlansMost {
 			break
-		}
-	}
-	return out
-}
-
-// NormalPlanShares is shares as it is kept: each plan by its PlanKey, each
-// share 0 to ShareMost, a plan named twice the fewer users (0, any number,
-// the most); a share out of range or a plan that can't be one is refused.
-func NormalPlanShares(shares map[string]map[string]int) (map[string]map[string]int, error) {
-	var out map[string]map[string]int
-	for plan, byTier := range shares {
-		k := PlanKey(plan)
-		if bad := CheckPlan(plan); bad != "" {
-			return nil, &planError{plan: plan, why: bad}
-		}
-		if len(byTier) == 0 {
-			continue
-		}
-		kept := map[string]int{}
-		for tier, n := range byTier {
-			if n < 0 || n > ShareMost {
-				return nil, &planError{plan: plan, why: "a share is 0 to 1000 users"}
-			}
-			kept[tier] = n
-		}
-		if out == nil {
-			out = map[string]map[string]int{}
-		}
-		if was, twice := out[k]; twice {
-			kept = fewer(was, kept)
-		}
-		out[k] = kept
-	}
-	return out, nil
-}
-
-// planError is a plan type, or a share of it, refused.
-type planError struct{ plan, why string }
-
-func (e *planError) Error() string { return "plan " + e.plan + ": " + e.why }
-
-// fewer is two shares of one plan after a merge: each tier's fewer users,
-// 0 (any number) the most.
-func fewer(a, b map[string]int) map[string]int {
-	out := map[string]int{}
-	for t, n := range a {
-		out[t] = n
-	}
-	for t, n := range b {
-		if was, ok := out[t]; !ok || n == 0 || was != 0 && n < was {
-			out[t] = n
 		}
 	}
 	return out

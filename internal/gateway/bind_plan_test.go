@@ -2,6 +2,11 @@ package gateway
 
 import (
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync"
 	"testing"
 
 	"github.com/yetone/magpie/internal/provider"
@@ -134,5 +139,99 @@ func TestUsersOfDifferentTiersShareAnAccountWhenLet(t *testing.T) {
 	asked(true)
 	if seats := seatsIn(t, "codex"); len(seats["alice"]) != 1 || len(seats["bob"]) != 1 || seats["alice"][0] != seats["bob"][0] {
 		t.Fatalf("not one account: %v", seats)
+	}
+}
+
+// A spare added for a user whose accounts are all out (growUser) is
+// bound by its own plan's share too (T-362): two Pro accounts that take
+// one free user each leave the other no room for the spare, while the
+// provider's own shares, which would take any number, would have.
+func TestSpareOfASpareGoesByTheAccountsPlan(t *testing.T) {
+	codexSignedIn(t, "b@example.com")
+	for _, u := range []string{"me@example.com", "b@example.com"} {
+		if err := provider.SetAccountPlan("codex", u, "pro"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTiers(t, noShareTiers)
+	providerShares(t, map[string]map[string]int{"codex": {"free": 0}})
+	providerPlanShares(t, map[string]map[string]map[string]int{"codex": {"pro": {"free": 1}}})
+	asked, _ := usersUpstream(t, nil)
+	s := byUser(New())
+	for _, u := range []string{"alice", "bob"} {
+		if rec := tierPost(s, u, "free", "hi"); rec.Code != 200 {
+			t.Fatalf("%s: %d %s", u, rec.Code, rec.Body.String())
+		}
+	}
+	asked(true)
+	// alice's account rests out of its allowance, and the other, Bob's, is
+	// where a spare would go
+	seats := seatsIn(t, "codex")
+	if len(seats["alice"]) != 1 || len(seats["bob"]) != 1 || seats["alice"][0] == seats["bob"][0] {
+		t.Fatalf("not apart: %v", seats)
+	}
+	acct := map[string]string{"me@example.com": "acct-1", "b@example.com": "acct-2"}[seats["alice"][0]]
+	if acct == "" {
+		t.Fatalf("alice on %q", seats["alice"][0])
+	}
+	// the backend refuses alice's account as out of its allowance (a
+	// quota rest growUser adds a spare beside), and answers the other
+	var mu sync.Mutex
+	var tried []string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		id := r.Header.Get("chatgpt-account-id")
+		mu.Lock()
+		tried = append(tried, id)
+		mu.Unlock()
+		if id == acct {
+			w.WriteHeader(http.StatusTooManyRequests)
+			io.WriteString(w, `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","resets_in_seconds":7200}}`)
+			return
+		}
+		io.WriteString(w, sse(
+			`data: {"type":"response.created","response":{"id":"r1","model":"gpt-5.5"}}`,
+			`data: {"type":"response.output_text.delta","delta":"pong"}`,
+			`data: {"type":"response.completed","response":{"id":"r1","usage":{"input_tokens":7,"output_tokens":1}}}`))
+	}))
+	t.Cleanup(up.Close)
+	was := provider.CodexBase
+	provider.CodexBase = up.URL + "/backend-api/codex"
+	t.Cleanup(func() { provider.CodexBase = was })
+	// the accounts as they are rebuilt read the backend now standing in
+	provider.ForgetAccounts()
+	if rec := tierPost(s, "alice", "free", "again"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("alice with her account out: %d %s", rec.Code, rec.Body.String())
+	}
+	mu.Lock()
+	got := slices.Clone(tried)
+	mu.Unlock()
+	for _, id := range got {
+		if id != acct {
+			t.Fatalf("Bob's account was asked for the spare: %v", got)
+		}
+	}
+}
+
+// A plan written into settings.json by hand in another spelling is the
+// same plan (T-362): "PRO" and "Pro" are the account's "pro", and two
+// spellings of one plan take the fewer users, never the read order's.
+func TestPlanSharesNamedByHand(t *testing.T) {
+	codexSignedIn(t)
+	if err := provider.SetAccountPlan("codex", "me@example.com", "pro"); err != nil {
+		t.Fatal(err)
+	}
+	writeTiers(t, noShareTiers)
+	providerShares(t, map[string]map[string]int{"codex": {"free": 0}})
+	providerPlanShares(t, map[string]map[string]map[string]int{"codex": {"PRO": {"free": 3}, "Pro": {"free": 1}}})
+	usersUpstream(t, nil)
+	s := byUser(New())
+	if rec := tierPost(s, "alice", "free", "hi"); rec.Code != 200 {
+		t.Fatalf("alice: %d %s", rec.Code, rec.Body.String())
+	}
+	// the plan's own share, the fewer of the two spellings: the account is
+	// alice's alone, where the provider's would take any number
+	if rec := tierPost(s, "bob", "free", "hi"); rec.Code != 429 {
+		t.Fatalf("bob on a Pro account: %d %s", rec.Code, rec.Body.String())
 	}
 }

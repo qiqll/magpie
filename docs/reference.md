@@ -3190,7 +3190,10 @@ alone, and may have several of them, up to its `max_accounts`. Nobody
 joins such an account, a `share` 2 (free) user neither, and its user
 joins none another is on: no setting beyond `share` is needed for that.
 
-An account is shared by users of one tier only (T-243): a user joins no
+An account is shared by users of one tier only (T-243), unless the user
+lets users of different tiers share one (`providerSharesMixTiers`, off by
+default; `POST /api/settings/provider-shares-mix-tiers` with `{"on":
+true}`, T-362, where each tier's share still holds): a user joins no
 account a user of another tier is on, whatever both tiers' `share`, the
 alias a binding keeps counted as its tier and a tier gone from the file
 as the default. Users of several tiers bound to one account before
@@ -3216,6 +3219,24 @@ bound are served). For example, with the
 built-in tiers, codex free 10 and plus, pro and max 2 lets ten free
 users share a Codex account and two plus users another, while Claude's
 accounts keep plus, pro and max alone and free two to one.
+
+A provider's shares can be set by the account's plan type as well
+(T-362): Settings › Growth policy's same row's Plan selector picks All
+plans (the shares above) or one plan type, whose accounts follow shares
+of their own, empty following the provider's by tier. They are kept in
+settings.json (`providerPlanShares`: provider id → plan (lower case) →
+tier name → share, `POST /api/settings/provider-shares` with
+`{"provider": id, "plan": plan, "shares": {tier: n}}`; null clears that
+plan, and null with no plan clears the provider and its plans). An
+account's plan is the one the user set for it (`provider/accountplan`,
+`AccountPlans` in providers.json) or its agent's (`Account.Plan`), and a
+plan with no shares of its own follows the provider's by tier, as before.
+A provider's plan types are its own setting (`providerPlans`, else the
+vendor's defaults magpie knows, `POST /api/settings/provider-plans` with
+`{"provider": id, "plans": [plan…]}`), and a plan one of its accounts
+carries that none lists is kept as it is, a custom value. The same
+settings.json's `providerSharesMixTiers` lets users of different tiers
+share one account, off as by default.
 
 A provider can also give its accounts of low use one free user more
 (T-279): Settings › Growth policy's "free +1 under (% a day)" beside the

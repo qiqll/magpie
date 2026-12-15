@@ -136,6 +136,9 @@ func providerPlansOf(pid string, in []string) ([]string, error) {
 	if len(in) > 0 && !providerInList(pid) {
 		return nil, fmt.Errorf("%q isn't in Providers", pid)
 	}
+	if len(in) > settings.ProviderPlansMost {
+		return nil, fmt.Errorf("a provider lists at most %d plan types", settings.ProviderPlansMost)
+	}
 	for _, plan := range in {
 		if strings.TrimSpace(plan) == "" {
 			continue // an empty row is no plan
@@ -155,14 +158,14 @@ func sharePlans() map[string][]string {
 	s := settings.Load()
 	out := map[string][]string{}
 	for _, p := range provider.All() {
-		plans := slices.Clone(s.PlansOf(p.ID))
+		plans := settings.NormalPlans(s.PlansOf(p.ID))
 		seen := map[string]bool{}
 		for _, x := range plans {
 			seen[settings.PlanKey(x)] = true
 		}
 		add := func(plan string) {
 			k := settings.PlanKey(plan)
-			if k == "" || seen[k] {
+			if k == "" || seen[k] || settings.CheckPlan(plan) != "" {
 				return
 			}
 			seen[k] = true

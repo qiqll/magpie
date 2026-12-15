@@ -122,7 +122,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const row = page.locator("#growthList .growth-shares");
         await row.waitFor();
         assert.equal((await row.locator(".who .name").textContent()).trim(), x("Users per account, by provider"));
-        assert.equal((await row.locator(".who .sub").textContent()).trim(), x("With the gateway bound by user, how many users one account of a provider may be bound to, by each user's tier. Empty follows user-tiers.json (its number shown); 1 is the user's own alone, 0 any number. A provider's Plan picks All plans or one plan type, whose accounts follow shares of their own (empty follows the provider's). An account is shared by users of one tier only; users of several tiers bound to one before keep it."));
+        assert.equal((await row.locator(".who .sub").textContent()).trim(), x("With the gateway bound by user, how many users one account of a provider may be bound to, by each user's tier. Empty follows user-tiers.json (its number shown); 1 is the user's own alone, 0 any number. A provider's Plan picks All plans or one plan type, whose accounts follow shares of their own (empty follows the provider's). Unless you let different tiers share one below, an account is shared by users of one tier only; users of several tiers bound to one before keep it."));
         assert.deepEqual(await rows(page), ["Codex free=10 plus=(1) pro=(1) max=(1)"]);
         const wide = async (what) => {
           const past = await page.evaluate(() => Math.max(...[...document.querySelectorAll("#growthList .growth-shares, #growthList .growth-shares *")].map((e) => e.getBoundingClientRect().right)) - document.documentElement.clientWidth);
