@@ -2257,6 +2257,10 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 					delete(s.ProviderPlanShares, in.Provider)
 				}
 			} else {
+				if _, kept := s.ProviderPlanShares[in.Provider][plan]; !kept && len(s.ProviderPlanShares[in.Provider]) >= settings.ProviderPlansMost {
+					fail(rw, fmt.Errorf("a provider has shares for at most %d plans", settings.ProviderPlansMost))
+					return
+				}
 				if s.ProviderPlanShares == nil {
 					s.ProviderPlanShares = map[string]map[string]map[string]int{}
 				}

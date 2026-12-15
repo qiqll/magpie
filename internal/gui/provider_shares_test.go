@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -253,5 +254,36 @@ func TestProviderPlansSaved(t *testing.T) {
 	}
 	if code, _ := post(`{"provider":"gone","plans":null}`); code != 200 {
 		t.Fatalf("gone cleared: %d", code)
+	}
+}
+
+// A provider has shares for at most settings.ProviderPlansMost plans
+// (T-362): the list can't grow without bound, and one already set is
+// changed all the same.
+func TestPlanSharesByProviderAreBounded(t *testing.T) {
+	sandboxHome(t)
+	if _, err := provider.Add(provider.Provider{ID: "own", Name: "Own", Chat: "http://127.0.0.1:1/v1", Key: "sk-own", Models: []string{"m1"}}); err != nil {
+		t.Fatal(err)
+	}
+	srv := Handler(nil, nil)
+	post := func(body string) int {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest("POST", "/api/settings/provider-shares", strings.NewReader(body)))
+		return rec.Code
+	}
+	for i := range settings.ProviderPlansMost {
+		if code := post(`{"provider":"own","plan":"p` + strconv.Itoa(i) + `","shares":{"free":1}}`); code != 200 {
+			t.Fatalf("plan %d: %d", i, code)
+		}
+	}
+	if code := post(`{"provider":"own","plan":"one-too-many","shares":{"free":1}}`); code != 400 {
+		t.Fatalf("one plan too many: %d", code)
+	}
+	if code := post(`{"provider":"own","plan":"p0","shares":{"free":2}}`); code != 200 {
+		t.Fatalf("a plan already set: %d", code)
+	}
+	if len(settings.Load().ProviderPlanShares["own"]) != settings.ProviderPlansMost {
+		t.Fatalf("plans kept %d", len(settings.Load().ProviderPlanShares["own"]))
 	}
 }
