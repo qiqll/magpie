@@ -161,7 +161,7 @@ function renderGrowth(s) {
     el("div", "sub" + (growthErr ? " err" : ""), growthErr || t(GROWTH_SAYS)));
   head.append(who);
   box.append(head);
-  if (!cur) return box.append(growthIdleRow(s), growthSharesRow(s));
+  if (!cur) return box.append(growthIdleRow(s), growthSharesRow(s), growthMixRow(s));
   // the saved policies' chart is asked again on each draw: its accounts'
   // days move on while the page stays open (review L4)
   if (!growthDraft) growthChart.key = "";
@@ -240,7 +240,7 @@ function renderGrowth(s) {
   discard.onclick = () => { growthDraft = null; growthErr = ""; redraw(); };
   fv.append(save, discard);
   foot.append(fw, fv);
-  box.append(foot, growthIdleRow(s), growthSessionsHardRow(s), growthWarmupRow(s), growthCompressRow(s), growthSharesRow(s));
+  box.append(foot, growthIdleRow(s), growthSessionsHardRow(s), growthWarmupRow(s), growthCompressRow(s), growthSharesRow(s), growthMixRow(s));
 }
 
 // growthIdleRow is how long a user bound to a provider's accounts (the
@@ -401,19 +401,22 @@ function growthCompressRow(s) {
 }
 
 // growthSharesRow is how many users an account of a provider may be
-// bound to by the user's tier (T-243), the gateway bound by user: a row a
-// provider with its own shares, an input a tier, empty to follow
-// user-tiers.json's share (its placeholder), each change saved at once
-// (settings/provider-shares) apart from the policies' draft. A provider
-// is added from a menu, and kept off the list again with no share set.
-// With a free tier, a last input a provider's low use (T-279): under that
-// daily share of its week an account takes one free user more, empty off
-// (settings/provider-low-use).
+// bound to by the user's tier (T-243), the gateway bound by user, and by
+// the account's plan type too (T-362): a row a provider with its own
+// shares, an input a tier, empty to follow user-tiers.json's share (its
+// placeholder), each change saved at once (settings/provider-shares) apart
+// from the policies' draft. A provider's Plan selector picks All plans,
+// the shares every account of it follows, or one plan type, whose accounts
+// follow the inputs shown apart from the provider's (empty follows its by
+// tier). A provider is added from a menu, and kept off the list again with
+// nothing saved of it. With a free tier, a last input a provider's low use
+// (T-279): under that daily share of its week an account takes one free
+// user more, empty off (settings/provider-low-use).
 function growthSharesRow(s) {
   const row = el("div", "row pref growth-shares");
   const who = el("div", "who");
   who.append(el("div", "name", t("Users per account, by provider")),
-    el("div", "sub", t("With the gateway bound by user, how many users one account of a provider may be bound to, by each user's tier. Empty follows user-tiers.json (its number shown); 1 is the user's own alone, 0 any number. An account is shared by users of one tier only; users of several tiers bound to one before keep it.")));
+    el("div", "sub", t("With the gateway bound by user, how many users one account of a provider may be bound to, by each user's tier. Empty follows user-tiers.json (its number shown); 1 is the user's own alone, 0 any number. A provider's Plan picks All plans or one plan type, whose accounts follow shares of their own (empty follows the provider's). An account is shared by users of one tier only; users of several tiers bound to one before keep it.")));
   row.append(who);
   const tiers = s.shareTiers || [], most = s.shareMost || 1000, lowMost = s.lowUseMost || 100;
   // the tier an account of low use takes one more user of (lowUseTier)
@@ -423,34 +426,41 @@ function growthSharesRow(s) {
     return row;
   }
   const names = new Map((s.shareProviders || []).map((p) => [p.id, p.name]));
-  // the providers shown: those with shares or a low use saved, and one
-  // just added
-  const shown = [...new Set([...Object.keys(s.providerShares || {}), ...(free ? Object.keys(s.providerLowUse || {}) : [])])];
+  // the providers shown: those with shares or a low use saved, by tier or
+  // by plan, and one just added
+  const shown = [...new Set([...Object.keys(s.providerShares || {}), ...Object.keys(s.providerPlanShares || {}), ...(free ? Object.keys(s.providerLowUse || {}) : [])])];
   const added = growthSharesRow.added?.filter((id) => !shown.includes(id) && names.has(id)) || [];
   growthSharesRow.added = added;
   const ids = [...shown, ...added].sort((a, b) => (names.get(a) || a).localeCompare(names.get(b) || b));
+  // the plan type each provider's row shows: All plans (""), or one of its
+  // plans (T-362). Kept across redraws, as a provider just added is.
+  const chosen = growthSharesRow.plan || (growthSharesRow.plan = {});
+  const planKey = (p) => p.trim().replace(/\s+/g, " ").toLowerCase();
   const wrap = el("div", "growth-shares-wrap");
   const grid = el("div", "growth-shares-grid");
-  grid.style.gridTemplateColumns = `minmax(4em, 12em) repeat(${tiers.length}, minmax(3.2em, 4.5em))${free ? " minmax(3.6em, 5em)" : ""} auto`;
+  grid.style.gridTemplateColumns = `minmax(3.4em, 11em) minmax(3.6em, 6em) repeat(${tiers.length}, minmax(2.8em, 4.5em))${free ? " minmax(2.9em, 5em)" : ""} auto`;
   grid.setAttribute("role", "table");
   grid.setAttribute("aria-label", t("Users per account, by provider"));
   const cell = (cls, text) => { const c = el("div", cls, text); c.setAttribute("role", "cell"); return c; };
-  grid.append(cell("gs-head", t("Provider")), ...tiers.map((x) => { const c = cell("gs-head gs-tier", x.name); c.title = x.aliases?.length ? `${x.name} (${x.aliases.join(", ")})` : x.name; return c; }));
+  grid.append(cell("gs-head", t("Provider")), cell("gs-head gs-plan-head", t("Plan")), ...tiers.map((x) => { const c = cell("gs-head gs-tier", x.name); c.title = x.aliases?.length ? `${x.name} (${x.aliases.join(", ")})` : x.name; return c; }));
   if (free) { const c = cell("gs-head gs-low-head", t("free +1 under")); c.title = t("free +1 under (% a day)"); grid.append(c); }
   grid.append(cell("gs-head", ""));
-  // whether provider id has shares, or a low use, saved, as the settings
-  // now say
+  // whether provider id has shares by tier, shares by plan, or a low use,
+  // saved, as the settings now say
   const ownShares = (id) => Object.keys((prefs || s).providerShares?.[id] || {}).length > 0;
+  const ownPlans = (id) => Object.keys((prefs || s).providerPlanShares?.[id] || {}).length > 0;
   const ownLow = (id) => free && (prefs || s).providerLowUse?.[id] != null;
   const redraw = () => row.replaceWith(growthSharesRow(prefs || s));
-  // send is the provider's shares as its inputs hold them, null with none,
-  // each after the one before it of the row (chain): two cells changed in
-  // turn never race, the later sent last with both
-  const send = (id, inputs, chain) => {
+  // send is the provider's shares, or its plan's, as its inputs hold them,
+  // null with none, each after the one before it of the row (chain): two
+  // cells changed in turn never race, the later sent last with both
+  const send = (id, inputs, chain, plan = "") => {
     const out = {};
     tiers.forEach((x, i) => { const v = inputs[i].value.trim(); if (v !== "") out[x.name] = +v; });
     const none = !Object.keys(out).length;
-    const go = () => writingPrefs(api("settings/provider-shares", { provider: id, shares: none ? null : out }))
+    const body = { provider: id, shares: none ? null : out };
+    if (plan) body.plan = plan;
+    const go = () => writingPrefs(api("settings/provider-shares", body))
       .then((ns) => { prefs = state.settings = ns; gone(id); status(t("Saved"), "ok", 1500); });
     const p = chain.at.then(go, go);
     chain.at = p.catch(() => {});
@@ -458,8 +468,9 @@ function growthSharesRow(s) {
   };
   // gone drops provider id's row once nothing of it is saved
   const gone = (id) => {
-    if (ownShares(id) || ownLow(id)) return;
+    if (ownShares(id) || ownPlans(id) || ownLow(id)) return;
     growthSharesRow.added = (growthSharesRow.added || []).filter((x) => x !== id);
+    delete chosen[id];
     redraw();
   };
   // sendLow is the provider's low use as its input holds it, null empty,
@@ -473,20 +484,54 @@ function growthSharesRow(s) {
   };
   const lowInputs = new Map();
   for (const id of ids) {
-    const own = s.providerShares?.[id] || {};
+    const base = s.providerShares?.[id] || {};
+    const plans = s.sharePlans?.[id] || [];
+    const plan = chosen[id] || "";
+    const own = plan ? (s.providerPlanShares?.[id]?.[planKey(plan)] || {}) : base;
+    const label = names.get(id) || id;
     const chain = { at: Promise.resolve() };
-    const name = cell("gs-name", names.get(id) || id);
+    const name = cell("gs-name", label);
     name.title = names.has(id) ? id : t("{id} is no longer in Providers", { id });
     if (!names.has(id)) name.classList.add("gone");
     grid.append(name);
+    // All plans, then each of the provider's plan types, and one an account
+    // of it carries that none lists (a custom value)
+    const sel = el("select", "gs-plan");
+    sel.setAttribute("aria-label", t("Shares for {provider}: all its accounts, or one plan type", { provider: label }));
+    const all = el("option", "", t("All plans"));
+    all.value = "";
+    sel.append(all);
+    const listed = [];
+    for (const p of plans) {
+      if (listed.some((x) => planKey(x) === planKey(p))) continue;
+      listed.push(p);
+      const o = el("option", "", p);
+      o.value = p;
+      sel.append(o);
+    }
+    if (plan && !listed.some((x) => planKey(x) === planKey(plan))) {
+      const o = el("option", "", plan);
+      o.value = plan;
+      sel.append(o);
+    }
+    sel.value = plan;
+    sel.onchange = () => { chosen[id] = sel.value; redraw(); };
+    const planCell = cell("gs-cell gs-plan-cell");
+    planCell.append(sel);
+    grid.append(planCell);
     const inputs = tiers.map((x) => {
-      const i = input(own[x.name] == null ? "" : String(own[x.name]), String(x.share), "number");
+      const v = own[x.name] == null ? "" : String(own[x.name]);
+      // a plan's empty input follows the provider's share by tier, shown
+      const ph = plan && base[x.name] != null ? String(base[x.name]) : String(x.share);
+      const i = input(v, ph, "number");
       i.className = "gs-share";
       i.dataset.tier = x.name;
       i.min = "0";
       i.max = String(most);
       i.step = "1";
-      i.setAttribute("aria-label", t("Users per account of {provider} for tier {tier}", { provider: names.get(id) || id, tier: x.name }));
+      i.setAttribute("aria-label", plan
+        ? t("Users per account of {provider}'s {plan} accounts for tier {tier}", { provider: label, plan, tier: x.name })
+        : t("Users per account of {provider} for tier {tier}", { provider: label, tier: x.name }));
       let sent = i.value;
       i.onchange = () => {
         const v = i.value.trim();
@@ -498,7 +543,7 @@ function growthSharesRow(s) {
         }
         const was = sent;
         sent = v;
-        send(id, inputs, chain).catch((e) => { if (sent === v) { sent = was; i.value = was; } statusErr(e); });
+        send(id, inputs, chain, plan).catch((e) => { if (sent === v) { sent = was; i.value = was; } statusErr(e); });
       };
       const c = cell("gs-cell");
       c.append(i);
@@ -512,7 +557,7 @@ function growthSharesRow(s) {
       i.min = "1";
       i.max = String(lowMost);
       i.step = "1";
-      i.setAttribute("aria-label", t("Free +1 under this share a day of the week, for {provider}", { provider: names.get(id) || id }));
+      i.setAttribute("aria-label", t("Free +1 under this share a day of the week, for {provider}", { provider: label }));
       let sent = i.value;
       i.onchange = () => {
         const v = i.value.trim();
@@ -532,16 +577,16 @@ function growthSharesRow(s) {
     }
     const rm = el("button", "text gs-remove", t("Remove"));
     rm.type = "button";
-    rm.setAttribute("aria-label", t("Follow user-tiers.json for {provider}", { provider: names.get(id) || id }));
+    rm.setAttribute("aria-label", t("Follow user-tiers.json for {provider}", { provider: label }));
     // saved since the row was drawn too (a provider just added): its
-    // shares as the settings now say
+    // shares as the settings now say. Removing takes its plans with it.
     rm.onclick = () => {
-      const shares = ownShares(id), low = ownLow(id), li = lowInputs.get(id);
-      if (!shares && !low) { growthSharesRow.added = (growthSharesRow.added || []).filter((x) => x !== id); return redraw(); }
+      const shares = ownShares(id), plans = ownPlans(id), low = ownLow(id), li = lowInputs.get(id);
+      if (!shares && !plans && !low) { growthSharesRow.added = (growthSharesRow.added || []).filter((x) => x !== id); delete chosen[id]; return redraw(); }
       const was = inputs.map((i) => i.value), lowWas = li?.value;
-      if (shares) {
+      if (shares || plans) {
         inputs.forEach((i) => { i.value = ""; });
-        send(id, inputs, chain).catch((e) => { inputs.forEach((i, n) => { i.value = was[n]; }); statusErr(e); });
+        send(id, inputs, chain, "").catch((e) => { inputs.forEach((i, n) => { i.value = was[n]; }); statusErr(e); });
       }
       if (low) {
         li.value = "";
@@ -573,6 +618,27 @@ function growthSharesRow(s) {
   };
   wrap.append(add);
   row.append(wrap);
+  return row;
+}
+
+// growthMixRow is whether users of different tiers may share one account
+// of a provider (settings.ProviderSharesMixTiers, T-362), saved at once
+// (settings/provider-shares-mix-tiers): off, as by default, an account is
+// shared by users of one tier only, as it always was.
+function growthMixRow(s) {
+  const row = el("div", "row pref growth-mix");
+  const who = el("div", "who");
+  who.append(el("div", "name", t("Users of different tiers on one account")),
+    el("div", "sub", t("On, users of different tiers (free, plus…) may be bound to one account of a provider, each tier's share still holding; off, as by default, an account is shared by users of one tier only, as it always was. Users of several tiers bound to one before keep it.")));
+  const val = el("div", "val");
+  const save = (want) => {
+    if (want === !!s.providerSharesMixTiers) return;
+    writingPrefs(api("settings/provider-shares-mix-tiers", { on: want }))
+      .then((ns) => { prefs = state.settings = ns; row.replaceWith(growthMixRow(ns)); status(t("Saved"), "ok", 1500); },
+        (e) => { statusErr(e); row.replaceWith(growthMixRow(prefs || s)); });
+  };
+  val.append(segs([["off", t("Off")], ["on", t("On")]], s.providerSharesMixTiers ? "on" : "off", (v) => save(v === "on")));
+  row.append(who, val);
   return row;
 }
 

@@ -14,7 +14,7 @@ import (
 var (
 	keyAndListFields = []string{
 		"ID", "Name", "Was", "Gave", "Icon", "IconFrom", "Preset", "Catalog", "Website", "KeysURL", "IconURL",
-		"Hidden", "Quiet", "Tucked", "Forgot", "AccountNames",
+		"Hidden", "Quiet", "Tucked", "Forgot", "AccountNames", "AccountPlans",
 		"Key", "AccessKeyID", "SecretAccessKey", "SessionToken", "KeyName", "Keys", "KeyProtocol", "KeyWeight", "KeyPlan",
 		"Chat", "Responses", "Anthropic", "Gemini", "GeminiFilled", "Decide", "BaseAPI", "ModelsURL", "Addresses",
 		"AuthHeader", "ClientCert", "ClientKey", "ServerCA", "ServerPin", "ZhipuTeam", "Vertex",

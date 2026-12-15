@@ -44,10 +44,28 @@ function serve(lang, seen) {
     if (url.pathname === "/api/settings/provider-shares") {
       const b = req.postDataJSON();
       seen.posts.push(b);
+      if (b.plan) {
+        // a plan's shares, kept by its lower-cased name (T-362)
+        const by = { ...(seen.settings.providerPlanShares || {}) };
+        const one = { ...(by[b.provider] || {}) };
+        const key = b.plan.trim().replace(/\s+/g, " ").toLowerCase();
+        if (b.shares) one[key] = b.shares;
+        else delete one[key];
+        if (Object.keys(one).length) by[b.provider] = one;
+        else delete by[b.provider];
+        seen.settings = { ...seen.settings, providerPlanShares: by };
+        return json(seen.settings);
+      }
       const all = { ...seen.settings.providerShares };
       if (b.shares) all[b.provider] = b.shares;
       else delete all[b.provider];
       seen.settings = { ...seen.settings, providerShares: all };
+      return json(seen.settings);
+    }
+    if (url.pathname === "/api/settings/provider-shares-mix-tiers") {
+      const b = req.postDataJSON();
+      seen.posts.push(b);
+      seen.settings = { ...seen.settings, providerSharesMixTiers: !!b.on };
       return json(seen.settings);
     }
     if (url.pathname === "/api/settings") return json(seen.settings);
@@ -86,6 +104,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
             lang, theme: "light", tray: "panel", currency: "usd", textSize: 100, proxy: "", version: "test", dir: "/test", lanURLs: [], redactWords: [], visionModels: [], imageGenModels: [],
             fx: { rate: 7.2, at: new Date().toISOString(), stale: false }, proxies: [], growthPolicyList: BUILTINS, growthInEffect: "standard", bindIdleDefault: 60, bindIdleMost: 720,
             shareTiers: TIERS, shareProviders: PROVIDERS, shareMost: 1000, providerShares: { codex: { free: 10 } },
+            sharePlans: { codex: ["pro", "free"], claude: ["free", "pro"] }, providerPlanShares: { codex: { pro: { free: 1 } } }, providerSharesMixTiers: false, planMost: 64,
           },
         };
         const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
@@ -103,7 +122,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const row = page.locator("#growthList .growth-shares");
         await row.waitFor();
         assert.equal((await row.locator(".who .name").textContent()).trim(), x("Users per account, by provider"));
-        assert.equal((await row.locator(".who .sub").textContent()).trim(), x("With the gateway bound by user, how many users one account of a provider may be bound to, by each user's tier. Empty follows user-tiers.json (its number shown); 1 is the user's own alone, 0 any number. An account is shared by users of one tier only; users of several tiers bound to one before keep it."));
+        assert.equal((await row.locator(".who .sub").textContent()).trim(), x("With the gateway bound by user, how many users one account of a provider may be bound to, by each user's tier. Empty follows user-tiers.json (its number shown); 1 is the user's own alone, 0 any number. A provider's Plan picks All plans or one plan type, whose accounts follow shares of their own (empty follows the provider's). An account is shared by users of one tier only; users of several tiers bound to one before keep it."));
         assert.deepEqual(await rows(page), ["Codex free=10 plus=(1) pro=(1) max=(1)"]);
         const wide = async (what) => {
           const past = await page.evaluate(() => Math.max(...[...document.querySelectorAll("#growthList .growth-shares, #growthList .growth-shares *")].map((e) => e.getBoundingClientRect().right)) - document.documentElement.clientWidth);
@@ -154,6 +173,34 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.deepEqual(seen.posts[2], { provider: "claude", shares: null });
         await page.waitForFunction(() => document.querySelectorAll("#growthList .growth-shares-grid .gs-name").length === 1);
         assert.deepEqual(await rows(page), ["Codex free=10 plus=2 pro=(1) max=(1)"]);
+        // a plan type's shares are its own (T-362): Pro's shown apart from
+        // the provider's, saved with its plan, and followed by its accounts
+        const plan = page.locator("#growthList .growth-shares-grid .gs-plan").first();
+        assert.deepEqual(await plan.locator("option").allTextContents(), [x("All plans"), "pro", "free"]);
+        await reach(page, plan);
+        await plan.selectOption("pro");
+        await page.waitForFunction(() => document.querySelector("#growthList .gs-share[data-tier=\"free\"]")?.value === "1");
+        assert.deepEqual(await rows(page), ["Codex free=1 plus=(2) pro=(1) max=(1)"]);
+        const plusP = page.locator('#growthList .gs-share[data-tier="plus"]').first();
+        await reach(page, plusP);
+        await plusP.fill("2");
+        await plusP.press("Enter");
+        await until(() => seen.posts.length === 4);
+        assert.deepEqual(seen.posts[3], { provider: "codex", plan: "pro", shares: { free: 1, plus: 2 } });
+        await page.waitForFunction((said) => document.querySelector("#status.ok")?.textContent === said, x("Saved"));
+        // and back to every account of the provider, as it was
+        await plan.selectOption("");
+        await page.waitForFunction(() => document.querySelector("#growthList .gs-share[data-tier=\"free\"]")?.value === "10");
+        assert.deepEqual(await rows(page), ["Codex free=10 plus=2 pro=(1) max=(1)"]);
+        // users of different tiers may share one account only when told
+        const mix = page.locator("#growthList .growth-mix");
+        await mix.waitFor();
+        assert.equal((await mix.locator(".who .name").textContent()).trim(), x("Users of different tiers on one account"));
+        await reach(page, mix.locator('.segs button[data-seg="on"]'));
+        await mix.locator('.segs button[data-seg="on"]').click();
+        await until(() => seen.posts.length === 5);
+        assert.deepEqual(seen.posts[4], { on: true });
+        await page.waitForFunction(() => document.querySelector('#growthList .growth-mix .segs button[data-seg="on"]')?.getAttribute("aria-pressed") === "true");
         // one out of range, or words, is said, not sent, and put back
         // (last: a long refusal floats over the page's foot)
         const left = page.locator('#growthList .growth-shares-grid .gs-share[data-tier="plus"]').first();
@@ -163,7 +210,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.waitForFunction(() => document.querySelector("#status.err"));
         assert.equal((await page.locator("#status").textContent()).trim(), x("An account is shared by 1 to {n} users, or 0 for any number", { n: 1000 }));
         assert.equal(await left.inputValue(), "2");
-        assert.equal(seen.posts.length, 3);
+        assert.equal(seen.posts.length, 5);
         assert.deepEqual(errors, []);
       });
     }
