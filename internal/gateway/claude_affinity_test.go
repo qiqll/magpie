@@ -129,9 +129,16 @@ func restartClaudeAccounts() {
 // sends it to.
 func askClaudeAccount(t *testing.T, h http.Handler, s *Server, msgs string) (code int, said string, aff *Affinity) {
 	t.Helper()
+	return askClaudeSession(t, h, s, "s-1", msgs)
+}
+
+// askClaudeSession is a turn of the session id, answered by whichever
+// account routing sends it to.
+func askClaudeSession(t *testing.T, h http.Handler, s *Server, session, msgs string) (code int, said string, aff *Affinity) {
+	t.Helper()
 	body := `{"model":"claude/claude-opus-5-5","max_tokens":100,"tools":[{"name":"read","input_schema":{"type":"object"}}],"messages":` + msgs + `}`
 	r := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body))
-	r.Header.Set("x-claude-code-session-id", "s-1")
+	r.Header.Set("x-claude-code-session-id", session)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, r)
 	var res struct {
@@ -334,5 +341,144 @@ func TestClaudeAffinityKeepsTheUsersStays(t *testing.T) {
 	}
 	if tokOf(second) == tokOf(first) {
 		t.Fatalf("Stays: Off kept the conversation on %s: %+v", tokOf(first), aff)
+	}
+}
+
+// An answer is written to claude-affinity.json behind it, once in a while:
+// a Claude subscription answered every few seconds wrote and renamed the
+// file on each answer. The gateway's end writes what is waiting, as does a
+// moment later by itself.
+func TestClaudeAffinityWrittenBehind(t *testing.T) {
+	fresh(t)
+	was := claudeAffinityFlushAfter
+	claudeAffinityFlushAfter = 2 * time.Second // as outside a test binary
+	t.Cleanup(func() {
+		flushClaudeAffinity()
+		claudeAffinityFlushAfter = was
+		forgetClaudeAffinityForTest()
+	})
+	forgetClaudeAffinityForTest()
+	os.Remove(claudeAffinityPath())
+	p := provider.Provider{ID: "claude", Account: &provider.Account{Agent: "claude", User: "a@example.com"}}
+	for i := range 200 {
+		claudeAnswers(strconv.Itoa(i), "claude-opus-5-5", p)
+	}
+	if _, err := os.Stat(claudeAffinityPath()); err == nil {
+		t.Fatal("claude-affinity.json written on an answer")
+	}
+	if _, ok := claudeAnswered("199"); !ok {
+		t.Fatal("the last answer isn't known in memory")
+	}
+	flushClaudeAffinity() // as the gateway ends
+	b, err := os.ReadFile(claudeAffinityPath())
+	if err != nil {
+		t.Fatalf("not written as the gateway ends: %v", err)
+	}
+	var saved map[string]claudeAffinityEntry
+	if err := json.Unmarshal(b, &saved); err != nil || len(saved) != 200 {
+		t.Fatalf("written %d conversations (%v), want 200", len(saved), err)
+	}
+
+	// and by itself, a moment later
+	claudeAffinityFlushAfter = 10 * time.Millisecond
+	os.Remove(claudeAffinityPath())
+	claudeAnswers("late", "claude-opus-5-5", p)
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if b, err := os.ReadFile(claudeAffinityPath()); err == nil && json.Unmarshal(b, &saved) == nil && saved["late"].Account != "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("an answer never written")
+		}
+	}
+}
+
+// The record in memory is bounded too: an answer past the latest
+// conversations drops the expired, then the oldest, rather than growing for
+// as long as magpie runs.
+func TestClaudeAffinityBoundedInMemory(t *testing.T) {
+	fresh(t)
+	t.Cleanup(forgetClaudeAffinityForTest)
+	forgetClaudeAffinityForTest()
+	now := time.Now()
+	claudeAffinity.Lock()
+	for i := range claudeAffinityKept {
+		claudeAffinity.m[strconv.Itoa(i)] = claudeAffinityEntry{Provider: "claude", Account: "a@example.com", At: now.Add(-time.Duration(i+1) * time.Second)}
+	}
+	claudeAffinity.m["expired"] = claudeAffinityEntry{Provider: "claude", Account: "a@example.com", At: now.Add(-claudeAffinityKeep - time.Minute)}
+	claudeAffinity.Unlock()
+	p := provider.Provider{ID: "claude", Account: &provider.Account{Agent: "claude", User: "a@example.com"}}
+	claudeAnswers("new", "claude-opus-5-5", p)
+	claudeAnswers("newer", "claude-opus-5-5", p)
+	claudeAffinity.Lock()
+	n := len(claudeAffinity.m)
+	_, expired := claudeAffinity.m["expired"]
+	_, oldest := claudeAffinity.m[strconv.Itoa(claudeAffinityKept-1)]
+	_, newest := claudeAffinity.m["newer"]
+	claudeAffinity.Unlock()
+	switch {
+	case expired:
+		t.Error("an expired conversation is still held in memory")
+	case !newest:
+		t.Error("the newest answer isn't held")
+	case n != claudeAffinityKept:
+		t.Errorf("%d conversations held, want %d", n, claudeAffinityKept)
+	case oldest:
+		t.Error("the oldest conversation wasn't dropped for the newest")
+	}
+}
+
+// A conversation claude-affinity puts back after a restart is one that was
+// already running where it goes, as one affinity keeps by its cache is: the
+// caps of conversations at once don't hold it (T-346 holds the ones
+// beginning, and affinity-kept conversations already go past it after a
+// restart). A conversation beginning afterwards is held to them as ever.
+func TestClaudeAffinityPutsBackConversationsTheCapsDontHold(t *testing.T) {
+	twoClaudeAccounts(t)
+	if err := provider.SetRouting("claude", provider.Ordered); err != nil {
+		t.Fatal(err)
+	}
+	s := New()
+	t.Cleanup(s.subscription.abortAll)
+	// two conversations, both answered on the first account
+	code, first, _ := askClaudeSession(t, s.Handler(), s, "s-1", `[`+accountMsg("user", "one")+`]`)
+	if code != 200 || first == "" {
+		t.Fatalf("the first conversation: %d %q", code, first)
+	}
+	code, second, _ := askClaudeSession(t, s.Handler(), s, "s-2", `[`+accountMsg("user", "two")+`]`)
+	if code != 200 || second == "" {
+		t.Fatalf("the second conversation: %d %q", code, second)
+	}
+	if tokOf(second) != tokOf(first) {
+		t.Fatalf("the two conversations began on different accounts: %s and %s", tokOf(first), tokOf(second))
+	}
+	// the restart, under a cap of one conversation an account, and routing
+	// that would put the next new one elsewhere anyway
+	hardSessions(t, new(1))
+	if err := provider.SetRouting("claude", provider.LeastUsed); err != nil {
+		t.Fatal(err)
+	}
+	s.subscription.abortAll()
+	restartClaudeAccounts()
+	next := New()
+	t.Cleanup(next.subscription.abortAll)
+	code, again, aff := askClaudeSession(t, next.Handler(), next, "s-1", accountNextTurn(first))
+	if code != 200 || tokOf(again) != tokOf(first) {
+		t.Fatalf("the first conversation after the restart: %d %q, want %s: %+v", code, again, tokOf(first), aff)
+	}
+	// the other restored conversation goes back there too, as one kept by
+	// its cache would
+	code, other, aff := askClaudeSession(t, next.Handler(), next, "s-2", accountNextTurn(second))
+	if code != 200 || tokOf(other) != tokOf(first) {
+		t.Fatalf("the second conversation after the restart: %d %q, want %s: %+v", code, other, tokOf(first), aff)
+	}
+	// a conversation beginning now is held to the cap: the account runs
+	// those two, so it starts on the other
+	code, started, aff := askClaudeSession(t, next.Handler(), next, "s-3", `[`+accountMsg("user", "three")+`]`)
+	if code != 200 {
+		t.Fatalf("a new conversation under the cap: %d %q", code, started)
+	}
+	if tokOf(started) == tokOf(first) {
+		t.Fatalf("a new conversation started on the account at its cap: %+v", aff)
 	}
 }

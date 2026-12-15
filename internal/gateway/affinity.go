@@ -133,7 +133,10 @@ type Affinity struct {
 	// "busy" (its plugin says the model is busier than settings.BusyLoad
 	// and one that isn't leads, at a new turn: busyBehind),
 	// "strict" (Stays: Strict, kept whatever it is), "lead" (put with the
-	// key or account its session's main conversation is on: withSession).
+	// key or account its session's main conversation is on: withSession),
+	// "account" (a Claude subscription conversation, put back on the
+	// account that answered it before magpie restarted: claudeStays,
+	// served by T-360's record where no run is left to ask).
 	Why string `json:"why"`
 	// Spread is, for a new conversation ("first") a session kept whole put
 	// on the key or account the fewest others are on (leastHeld), how many

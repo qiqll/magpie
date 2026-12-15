@@ -25,6 +25,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -89,7 +91,7 @@ func claudeAffinityKey(model string, in http.Header, body []byte) string {
 func loadClaudeAffinity() {
 	path := claudeAffinityPath()
 	fi, err := os.Stat(path)
-	if path != claudeAffinity.from {
+	if claudeAffinity.from != "" && path != claudeAffinity.from {
 		// another home, another magpie's file: what was read under the one
 		// before is no part of this one (a test's HOME, a moved settings
 		// folder)
@@ -111,7 +113,7 @@ func loadClaudeAffinity() {
 	now := time.Now()
 	for key, e := range saved {
 		if e.Provider == "" || e.Account == "" || now.Sub(e.At) > claudeAffinityKeep {
-			continue
+			continue // no account: its own magpie forgot it, and the file carries none
 		}
 		if old, ok := claudeAffinity.m[key]; ok && !old.At.Before(e.At) {
 			continue
@@ -127,7 +129,7 @@ func claudeAnswered(conv string) (claudeAffinityEntry, bool) {
 	defer claudeAffinity.Unlock()
 	loadClaudeAffinity()
 	e, ok := claudeAffinity.m[conv]
-	if !ok || time.Since(e.At) > claudeAffinityKeep {
+	if !ok || e.Account == "" || time.Since(e.At) > claudeAffinityKeep {
 		return claudeAffinityEntry{}, false
 	}
 	return e, true
@@ -154,11 +156,14 @@ func claudeAnswers(conv, model string, p provider.Provider) {
 			}
 		}
 		for len(claudeAffinity.m) > claudeAffinityKept {
-			oldest, at := "", now
+			oldest, at := "", time.Time{}
 			for key, e := range claudeAffinity.m {
-				if !e.At.After(at) {
+				if oldest == "" || e.At.Before(at) {
 					oldest, at = key, e.At
 				}
+			}
+			if oldest == "" {
+				break
 			}
 			delete(claudeAffinity.m, oldest)
 		}
@@ -170,6 +175,8 @@ func claudeAnswers(conv, model string, p provider.Provider) {
 // claudeUnanswered forgets conv's account, when p's account answered it,
 // as its reply broke off: the agent's retry goes by routing again, as it
 // does with the stick (unanswered), not back to the one that just broke off.
+// The forget is a record with no account, kept in memory so a save's reload
+// of the file doesn't read the old one back; the file is written without it.
 func claudeUnanswered(conv string, p provider.Provider) {
 	if conv == "" || p.Account == nil || p.Account.Agent != "claude" {
 		return
@@ -177,9 +184,9 @@ func claudeUnanswered(conv string, p provider.Provider) {
 	claudeAffinity.Lock()
 	loadClaudeAffinity()
 	e, ok := claudeAffinity.m[conv]
-	ok = ok && e.Provider == p.ID && e.Account == p.Account.User
+	ok = ok && e.Account != "" && e.Provider == p.ID && strings.EqualFold(e.Account, p.Account.User)
 	if ok {
-		delete(claudeAffinity.m, conv)
+		claudeAffinity.m[conv] = claudeAffinityEntry{At: time.Now()}
 	}
 	claudeAffinity.Unlock()
 	if ok {
@@ -199,7 +206,7 @@ func claudeStays(conv string, cs []candidate, pl planned) ([]candidate, planned,
 	}
 	at := -1
 	for i, c := range cs {
-		if c.p.Account == nil || c.p.Account.Agent != "claude" || c.p.ID != e.Provider || c.p.Account.User != e.Account {
+		if c.p.Account == nil || c.p.Account.Agent != "claude" || c.p.ID != e.Provider || !strings.EqualFold(c.p.Account.User, e.Account) {
 			continue
 		}
 		if e.Model != "" && c.model != e.Model {
@@ -299,7 +306,9 @@ func flushClaudeAffinityAt(path string) {
 }
 
 // saveClaudeAffinity writes the latest conversations' accounts to the file,
-// only for this user to read.
+// only for this user to read. The file is read again first: the magpie
+// handing over answers beside this one, and a save made from what was in
+// memory alone would write its answers out.
 func saveClaudeAffinity() {
 	claudeAffinitySaving.Lock()
 	defer claudeAffinitySaving.Unlock()
@@ -315,10 +324,13 @@ func saveClaudeAffinity() {
 	}
 	var ks []kept
 	claudeAffinity.Lock()
+	loadClaudeAffinity()
 	for key, e := range claudeAffinity.m {
-		if now.Sub(e.At) <= claudeAffinityKeep {
-			ks = append(ks, kept{key, e})
+		if e.Account == "" || now.Sub(e.At) > claudeAffinityKeep {
+			// a forget: the file carries none, and the next start reads none
+			continue
 		}
+		ks = append(ks, kept{key, e})
 	}
 	claudeAffinity.Unlock()
 	slices.SortFunc(ks, func(a, b kept) int { return b.e.At.Compare(a.e.At) })
@@ -339,7 +351,9 @@ func saveClaudeAffinity() {
 	if err != nil {
 		return
 	}
-	tmp := path + ".magpie-tmp"
+	// a name of this process's own: the magpie handing over writes this file
+	// beside this one, and one temp path would have each take the other's
+	tmp := path + ".magpie-tmp-" + strconv.Itoa(os.Getpid())
 	if os.WriteFile(tmp, data, 0o600) != nil {
 		return
 	}

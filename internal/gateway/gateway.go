@@ -4293,11 +4293,18 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	conv := ""
 	if !isGroup && p.Account != nil && p.Account.Agent == "claude" {
 		conv = claudeAffinityKey(model, r.Header, plain)
-		if pin == "" && userBound == nil && checkpoint == nil && !rotate && mode != provider.AffinityOff && mode != provider.AffinityTurn && !aff.Kept &&
+		if pin == "" && userBound == nil && checkpoint == nil && !rotate && mode != provider.AffinityTurn && !aff.Kept &&
 			(aff.Why == "first" || aff.Why == "no-cache" || aff.Why == "cold") {
 			if cs, ppl, moved := claudeStays(conv, cands, pl); moved {
 				cands, pl = cs, ppl
 				aff.Kept, aff.Why = true, "account"
+				if holdsConversations(provider.HardSessionsCap()) {
+					// counted where it starts, as hardCapLeft counts one:
+					// a conversation beginning beside it sees it there
+					sticks.Lock()
+					sticks.opening[stuck] = stick{rest: cands[0].rest, who: cands[0].who(), model: cands[0].model, effort: cands[0].effort, at: time.Now()}
+					sticks.Unlock()
+				}
 			}
 		}
 	}
@@ -4332,6 +4339,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// Turn, and one routed afresh, are held alike. One answered keeps
 		// its account (affine keeps it), a turn under way is "turn", and a
 		// subagent whose lead the gateway holds goes with it (withLead).
+		// A conversation claude-affinity put back after magpie's end
+		// ("account", T-360) is one that was already running there, as one
+		// affinity keeps is: the caps don't hold it, and its start is
+		// counted for the conversations beginning beside it.
 		// With every account that serves the model at its cap, the request
 		// is refused with 429, never queued and never served there. The
 		// start is counted in the same hold of sticks that counted
@@ -7173,8 +7184,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				// long on the way is forgotten (#3453)
 				forgetOverflow(stuck, c)
 				// and the conversation's account, past magpie's end: a
-				// restart's next turn goes back to it (T-360)
-				claudeAnswers(conv, model, c.p)
+				// restart's next turn goes back to it (T-360). A fallback's
+				// answer writes none: routing gives the conversation back to
+				// the provider's own as soon as one can take it
+				if c.p.ID == p.ID && c.model == model {
+					claudeAnswers(conv, model, c.p)
+				}
 			}
 			// the trigger was kept, so whoever answered sealed it: a
 			// fallback whose own native compaction is off too, whose seal

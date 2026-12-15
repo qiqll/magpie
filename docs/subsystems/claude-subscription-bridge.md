@@ -2725,13 +2725,21 @@ each entry is the conversation's id and model, the account that answered it
 (the provider and the account's user), and when — nothing of the
 conversation itself. Affinity keeps a conversation only while its cache is
 worth keeping (`no-cache`, `cold`), and the turn after a restart has no run
-to ask, so `serve` puts that account first for the turn (`claudeStays`;
+and no stick at all (`first`), so `serve` puts that account first for the
+turn (`claudeStays`;
 `Affinity.Kept` with `Why` `account`) while the account is among the
 candidates and can take it: one removed, resting, held back, all but used
 up or a fallback's gives none, and what the user set (Stays: Off or Turn,
-In turn, a pin, a user bound, a compaction's reader) is kept. An answer
+In turn, a pin, a user bound, a compaction's reader) is kept, and neither is
+a conversation asked through a routing group, whose members route it as
+they did. The caps of conversations at once don't hold it, as they don't
+hold one affinity keeps: it was already running there, and its start is
+counted (`sticks.opening`) for the conversations beginning beside it. The
+warm-up aside of a long conversation doesn't come between it and its
+account either. An answer
 writes the account (`claudeAnswers`); one whose reply broke off forgets it,
-as the stick is forgotten (`claudeUnanswered`). The file bounds what it
+as the stick is forgotten (`claudeUnanswered`), and a fallback's answer
+writes none. The file bounds what it
 keeps as `affinity.json` does: the latest 4096 conversations, none older
 than 30 days. `TestClaudeConversationGoesBackToItsAccountAfterARestart`,
 `TestClaudeAccountRemovedGoesOnElsewhere`, `TestClaudeAffinityFileHoldsNoConversation`.
@@ -2812,7 +2820,7 @@ go test -tags nogui ./internal/gateway/ -run 'TestClaudeTaskNotification|TestWit
 go test -race -tags nogui ./internal/gateway/ -run 'TestClaudeCompact|TestMovedSessions' -count=1
 go test ./internal/claudetui/ -run 'TestShimCompact' -count=1
 go test -tags nogui ./internal/gateway/ -run 'TestClaudeAnswerAfterTheRunEnded|TestClaudeEndedRuns|TestClaudeTurnSentAgain|TestClaudeBranchFor' -count=1
-go test -tags nogui ./internal/gateway/ -run 'TestClaudeConversationGoesBackToItsAccountAfterARestart|TestClaudeAccountRemovedGoesOnElsewhere|TestClaudeAffinityFile' -count=1
+go test -tags nogui ./internal/gateway/ -run 'TestClaudeConversationGoesBackToItsAccountAfterARestart|TestClaudeAccountRemovedGoesOnElsewhere|TestClaudeAffinity' -count=1
 ```
 
 `claude_rewritten_test.go` has a case for each relaxation and one for each
