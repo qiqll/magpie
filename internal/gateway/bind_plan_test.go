@@ -119,7 +119,7 @@ func TestPlanWithoutSharesFollowsTheProviders(t *testing.T) {
 // so (settings.ProviderSharesMixTiers, T-362): off, as by default, a Plus
 // user joins no account a Free one is on; on, it does, its own tier's
 // share holding.
-func TestUsersOfDifferentTiersShareAnAccountWhenLet(t *testing.T) {
+func TestPlanUsersOfDifferentTiersShareAnAccountWhenLet(t *testing.T) {
 	codexSignedIn(t)
 	asked, _ := usersUpstream(t, nil)
 	writeTiers(t, noShareTiers)

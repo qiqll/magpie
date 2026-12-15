@@ -185,7 +185,7 @@ func TestPlanSharesByProviderSaved(t *testing.T) {
 // Users of different tiers may share one account only when the user turns
 // it on (T-362): POST /api/settings/provider-shares-mix-tiers keeps it,
 // and off is what every gateway did before.
-func TestSharesMixTiersSaved(t *testing.T) {
+func TestPlanSharesMixTiersSaved(t *testing.T) {
 	sandboxHome(t)
 	srv := Handler(nil, nil)
 	post := func(body string) (int, settingsJSON) {
