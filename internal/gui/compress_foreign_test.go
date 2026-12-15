@@ -137,6 +137,23 @@ func TestCompressForeignThresholdRoute(t *testing.T) {
 	if f := got(t); f != nil {
 		t.Fatalf("null left %v, want the default", f)
 	}
+	// the threshold alone leaves the switch and the model as they are: a
+	// field the body leaves out is kept, never read as off or as no model
+	if code, body := post(`{"from":50000}`); code != 200 {
+		t.Fatalf("from alone: %d %s", code, body)
+	}
+	s := settings.Load()
+	if !s.CompressForeign || s.CompressModel != "probe/cheap" || s.CompressFrom == nil || *s.CompressFrom != 50_000 {
+		t.Fatalf("from alone: on %v, model %q, from %v", s.CompressForeign, s.CompressModel, s.CompressFrom)
+	}
+	// a body past what the row sends is refused unread, and a refused value
+	// is said back cut short, never the caller's whole body
+	if code, _ := post(`{"on":true,"model":"probe/cheap","from":"` + strings.Repeat("a", 20_000) + `"}`); code == 200 {
+		t.Fatal("a 20K body was saved")
+	}
+	if code, said := post(`{"on":true,"model":"probe/cheap","from":"` + strings.Repeat("a", 4_000) + `"}`); code != 400 || len(said) > 300 {
+		t.Fatalf("a long value: %d, %d bytes said", code, len(said))
+	}
 	// a value kept while the switch is off, and read back on turning it on
 	at(t, nil)
 	if code, body := post(`{"on":false,"model":"","from":50000}`); code != 200 {
@@ -145,7 +162,7 @@ func TestCompressForeignThresholdRoute(t *testing.T) {
 	if f := got(t); f == nil || *f != 50_000 {
 		t.Fatalf("50000 with the switch off saved as %v", f)
 	}
-	s := settings.Load()
+	s = settings.Load()
 	if s.CompressForeign || s.CompressModel != "probe/cheap" {
 		t.Fatalf("off with 50000: on %v, model %q", s.CompressForeign, s.CompressModel)
 	}

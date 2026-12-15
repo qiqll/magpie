@@ -130,7 +130,7 @@ func sessionText(t *testing.T, config, sid string) string {
 }
 
 // longTurn is a user turn of ~25K tokens, so that five of them are a
-// conversation past compressFrom.
+// conversation past the 100K it is compressed from (settings.CompressFromTokens).
 func longTurn(mark string) string {
 	return mark + ": " + strings.Repeat("the work goes on. ", 5200)
 }
@@ -230,7 +230,7 @@ func TestClaudeCompressionOnlyTheFirstTurn(t *testing.T) {
 	}
 
 	h2, u2 := compressed(t, "")
-	// the account answers it turn by turn, and it grows past compressFrom
+	// the account answers it turn by turn, and it grows past the threshold
 	// there: its turns are not compressed, they go on in that one run
 	said := []string{"a1"}
 	h2.ask("rules", said...)
@@ -451,7 +451,7 @@ func TestCompressBudgetRespectsSmallModelWindows(t *testing.T) {
 
 // compressApplies leaves the turn as it is with the switch off, with no
 // model picked, for a client placing its own cache marks, and for a
-// conversation under compressFrom.
+// conversation under the threshold.
 func TestCompressApplies(t *testing.T) {
 	fresh(t)
 	claudeTUIRuns = true

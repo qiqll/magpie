@@ -400,32 +400,51 @@ function growthCompressRow(s) {
   }
   sel.value = s.compressModel || "";
   // on is the switch as saved, not as the row was drawn: a model picked
-  // after it was turned on is saved with it on (the row's s is stale then)
+  // after it was turned on is saved with it on (the row's s is stale then).
+  // Every save sends the row's whole state — switch, model, threshold — so
+  // two edits made one after the other never write a stale one of the
+  // other back, and each save waits for the one before it (chain).
   let on = !!s.compressForeign, sent = s.compressModel || "", kept = s.compressFrom == null ? "" : String(s.compressFrom);
+  let chain = Promise.resolve();
+  const send = (body) => {
+    const p = chain.then(() => writingPrefs(api("settings/compress-foreign", body)), () => writingPrefs(api("settings/compress-foreign", body)));
+    chain = p.catch(() => {});
+    return p;
+  };
+  const took = (ns) => {
+    prefs = state.settings = ns;
+    on = !!ns.compressForeign;
+    sent = ns.compressModel || "";
+    sel.value = sent;
+    kept = ns.compressFrom == null ? "" : String(ns.compressFrom);
+    if (from.value !== kept) from.value = kept;
+  };
   const save = (want) => {
     on = want;
-    const was = sent;
     sent = sel.value;
-    return writingPrefs(api("settings/compress-foreign", { on, model: sent }))
-      .then((ns) => { prefs = state.settings = ns; on = !!ns.compressForeign; sent = ns.compressModel || ""; sel.value = sent; status(t("Saved"), "ok", 1500); },
-        (e) => { if (sent !== was) { sent = was; sel.value = was; } statusErr(e); });
+    return send({ on, model: sent, from: kept === "" ? null : +kept })
+      .then((ns) => { took(ns); status(t("Saved"), "ok", 1500); }, statusErr);
   };
   sel.onchange = () => save(on);
   // the threshold, saved with the switch and its model as they are now;
   // empty is the default, and anything but a whole number above 0 is said
-  // and put back
+  // and put back. A number input reads "" for text it can't parse ("5e",
+  // "-"): that is not an empty box, and must not clear the saved size.
   from.onchange = () => {
     const v = from.value.trim();
-    if (v !== "" && (!/^\d+$/.test(v) || +v < 1)) {
+    if (v === "" && from.validity?.badInput) {
       status(t("The compression starts at a whole number of tokens above 0, or empty for 100K"), "err");
       from.value = kept;
       return;
     }
-    const was = kept;
+    if (v !== "" && (!/^\d+$/.test(v) || !Number.isSafeInteger(+v) || +v < 1)) {
+      status(t("The compression starts at a whole number of tokens above 0, or empty for 100K"), "err");
+      from.value = kept;
+      return;
+    }
     kept = v;
-    writingPrefs(api("settings/compress-foreign", { on, model: sent, from: v === "" ? null : +v }))
-      .then((ns) => { prefs = state.settings = ns; kept = ns.compressFrom == null ? "" : String(ns.compressFrom); from.value = kept; status(t("Saved"), "ok", 1500); },
-        (e) => { if (kept === v) { kept = was; from.value = was; } statusErr(e); });
+    send({ on, model: sent, from: v === "" ? null : +v })
+      .then((ns) => { took(ns); status(t("Saved"), "ok", 1500); }, statusErr);
   };
   const seg = segs([["off", t("Off")], ["on", t("On")]], s.compressForeign ? "on" : "off", (v) => save(v === "on"));
   val.append(from, sizes, seg, sel);

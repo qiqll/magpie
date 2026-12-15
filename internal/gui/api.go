@@ -2178,11 +2178,16 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	// the compression of a foreign conversation (T-358), as Settings ›
 	// Growth policy sets it: on, and the API key model it goes through (the
 	// cheapest one when none is named), and from how many tokens it starts
-	// (T-359)
+	// (T-359). A field the body leaves out is kept as it was saved: the
+	// row sends all three, and the threshold alone must not turn the
+	// switch off.
 	mux.HandleFunc("POST /api/settings/compress-foreign", func(rw http.ResponseWriter, r *http.Request) {
+		// a switch, a model and a number: a body past this is no such
+		// thing, refused before it is read (as settings/join's is)
+		r.Body = http.MaxBytesReader(rw, r.Body, 8<<10)
 		var in struct {
-			On    bool            `json:"on"`
-			Model string          `json:"model"`
+			On    *bool           `json:"on"`
+			Model *string         `json:"model"`
 			From  json.RawMessage `json:"from"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -2199,8 +2204,15 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		model := strings.TrimSpace(in.Model)
-		if in.On && model == "" {
+		on := s.CompressForeign
+		if in.On != nil {
+			on = *in.On
+		}
+		model := s.CompressModel
+		if in.Model != nil {
+			model = strings.TrimSpace(*in.Model)
+		}
+		if on && model == "" {
 			// Automatic, picked while on: the cheapest one now, saved as
 			// itself so the page shows what is asked
 			cheap, ok := provider.CheapestAPIModel()
@@ -2215,7 +2227,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			// same one
 			model = s.CompressModel
 		}
-		if in.On || model != s.CompressModel {
+		if on || model != s.CompressModel {
 			// turned on, the model asked is checked again even if it is
 			// the saved one: a provider turned off or removed since would
 			// fail every long turn instead of saying so here
@@ -2224,7 +2236,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 				return
 			}
 		}
-		s.CompressForeign, s.CompressModel = in.On, model
+		s.CompressForeign, s.CompressModel = on, model
 		if set {
 			s.CompressFrom = tokens // nil is the default again (100K)
 		}
@@ -4637,7 +4649,13 @@ func compressFrom(raw json.RawMessage) (tokens *int, set bool, err error) {
 	if err := json.Unmarshal(raw, &n); err == nil && n >= 1 {
 		return &n, true, nil
 	}
-	return nil, false, fmt.Errorf("compression starts at a whole number of tokens above 0, not %s: enter the conversation's size from which it is compressed, or clear it for %d", strings.TrimSpace(string(raw)), settings.DefaultCompressFrom)
+	// what was sent is said back to the caller only, cut short: a body is
+	// never echoed whole (its length is the caller's)
+	said := []rune(strings.TrimSpace(string(raw)))
+	if len(said) > 32 {
+		said = append(said[:32], '…')
+	}
+	return nil, false, fmt.Errorf("compression starts at a whole number of tokens above 0, not %s: enter the conversation's size from which it is compressed, or clear it for %d", string(said), settings.DefaultCompressFrom)
 }
 
 // compressChoices are the API key providers' models a foreign conversation

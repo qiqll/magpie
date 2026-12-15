@@ -90,6 +90,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await from.inputValue(), "");
         assert.equal(await from.getAttribute("placeholder"), "100000");
         assert.equal((await from.getAttribute("aria-label")).trim(), x("Tokens a conversation is compressed from"));
+        // the three sizes it offers, any whole number still taken
+        assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("#growth-compress-sizes option")].map((o) => o.value)), ["50000", "100000", "150000"]);
 
         // 0 is said and put back, nothing sent
         await from.fill("0");
@@ -104,7 +106,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await off.getAttribute("aria-pressed"), "true");
         await on.click();
         await until(() => seen.posts.length === 1);
-        assert.deepEqual(seen.posts[0], ["settings", { on: true, model: "" }]);
+        assert.deepEqual(seen.posts[0], ["settings", { on: true, model: "", from: null }]);
         await page.waitForFunction((said) => document.querySelector("#status.ok")?.textContent === said, x("Saved"));
         assert.equal(await on.getAttribute("aria-pressed"), "true");
 
@@ -113,7 +115,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal((await sel.locator("option").first().textContent()).trim(), x("Automatic · the cheapest API key model"));
         await sel.selectOption("probe/cheap");
         await until(() => seen.posts.length === 2);
-        assert.deepEqual(seen.posts[1], ["settings", { on: true, model: "probe/cheap" }]);
+        assert.deepEqual(seen.posts[1], ["settings", { on: true, model: "probe/cheap", from: null }]);
 
         // a whole number of tokens is saved with the switch and the model
         // as they are now
@@ -126,7 +128,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // off again: saved off, its model kept
         await off.click();
         await until(() => seen.posts.length === 4);
-        assert.deepEqual(seen.posts[3], ["settings", { on: false, model: "probe/cheap" }]);
+        assert.deepEqual(seen.posts[3], ["settings", { on: false, model: "probe/cheap", from: 60000 }]);
         assert.deepEqual(errors, []);
       });
     }
