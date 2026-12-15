@@ -410,6 +410,9 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.CompressForeign = cur.CompressForeign             // and the compression of a foreign conversation (compress-foreign, T-358)
 	in.CompressModel = cur.CompressModel
 	in.ProviderShares = cur.ProviderShares // and each provider's users per account (provider-shares, T-243)
+	in.ProviderPlanShares = cur.ProviderPlanShares
+	in.ProviderPlans = cur.ProviderPlans
+	in.ProviderSharesMixTiers = cur.ProviderSharesMixTiers
 	in.ProviderLowUse = cur.ProviderLowUse // and the low use that seats one more free user (provider-low-use, T-279)
 	in.Brand = cur.Brand                   // set by hand in settings.json (T-301)
 	in.CodexAgentsV1 = cur.CodexAgentsV1

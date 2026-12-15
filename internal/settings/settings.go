@@ -655,6 +655,29 @@ type Settings struct {
 	// that provider; a provider or tier not named keeps the file's. Set
 	// on its own (settings/provider-shares) from Settings › Growth policy.
 	ProviderShares map[string]map[string]int `json:"providerShares,omitempty"`
+	// ProviderPlanShares is, by provider id and account plan type, how
+	// many users an account of that plan may be bound to, by the user's
+	// tier (T-362): provider → plan (in lower case) → tier name → share,
+	// each in place of ProviderShares' for that provider and tier. An
+	// account's plan is the one the user set for it (provider.AccountPlans)
+	// or its agent's (Account.Plan), and a plan not named here follows
+	// ProviderShares, as every account did before. Set on its own
+	// (settings/provider-shares with a plan) from Settings › Growth
+	// policy.
+	ProviderPlanShares map[string]map[string]map[string]int `json:"providerPlanShares,omitempty"`
+	// ProviderPlans is, by provider id, the plan types its accounts are
+	// known by (T-362): the account editor offers them and the binding
+	// policy names them. A provider not named uses ProviderPlanDefaults
+	// (its vendor's), and a plan an account has that none names is kept
+	// as the account's own (a custom value). Set on its own
+	// (settings/provider-plans) from Settings › Growth policy.
+	ProviderPlans map[string][]string `json:"providerPlans,omitempty"`
+	// ProviderSharesMixTiers lets users of different tiers share one
+	// account of a provider (T-362): off, as by default and as before, an
+	// account is shared by users of one tier only (user-tiers.json's, or
+	// ProviderShares'). Set on its own (settings/provider-shares-mix-tiers)
+	// from Settings › Growth policy.
+	ProviderSharesMixTiers bool `json:"providerSharesMixTiers,omitempty"`
 	// ProviderLowUse is, by provider id, the daily share of an account's
 	// week below which it takes one free user more than its share
 	// (gateway --bind=user, T-279): in percent, 1 to LowUseMost, the
