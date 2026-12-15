@@ -695,6 +695,13 @@ type Provider struct {
 	// It is magpie's own: the vendor's or plugin's sign-in never sees it
 	// (see account_names.go).
 	AccountNames map[string]string `json:"accountNames,omitempty"`
+	// AccountPlans is, for a subscription, the plan type the user set for
+	// each account they changed it on (T-362), by the account's name in
+	// lower case, in place of the plan its agent says: the binding policy
+	// binds accounts by their plan (settings.ProviderPlanShares). Unset,
+	// an account follows its agent's plan (Account.Plan). See
+	// account_plans.go.
+	AccountPlans map[string]string `json:"accountPlans,omitempty"`
 	// KeySpendCaps is, for a provider of API keys, how much each key the
 	// user capped may spend, in USD as the Usage page prices its calls,
 	// a day, a month or in all, by its KeyID: past it, routing takes the
@@ -1241,6 +1248,7 @@ func (p Provider) clone() Provider {
 	p.AccountOpened = maps.Clone(p.AccountOpened)
 	p.AccountBindIdle = maps.Clone(p.AccountBindIdle)
 	p.AccountNames = maps.Clone(p.AccountNames)
+	p.AccountPlans = maps.Clone(p.AccountPlans)
 	p.KeySpendCaps = maps.Clone(p.KeySpendCaps)
 	p.KeyOwnBalances = maps.Clone(p.KeyOwnBalances)
 	p.KeyPriceRates = maps.Clone(p.KeyPriceRates)
@@ -1393,6 +1401,7 @@ func accountSettings(a, pk Provider) Provider {
 	a.UseFirst = pk.UseFirst
 	a.NoStandIn = pk.NoStandIn
 	a.AccountNames = pk.AccountNames
+	a.AccountPlans = pk.AccountPlans
 	a.AgentAccounts = pk.AgentAccounts // the account each agent uses
 	a.MaxConcurrency, a.PinUpstream = pk.MaxConcurrency, pk.PinUpstream
 	a.MaxAccounts = pk.MaxAccounts
@@ -2412,6 +2421,7 @@ func normalize(p Provider) Provider {
 	p.AccountBindIdle = normalBindIdle(p.AccountBindIdle)
 	p.AccountWindowAmounts = normalWindowAmounts(p.AccountWindowAmounts)
 	p.AccountNames = normalAccountNames(p.AccountNames)
+	p.AccountPlans = normalAccountPlans(p.AccountPlans)
 	p.KeySpendCaps = normalKeySpendCaps(p.KeySpendCaps)
 	p.KeyOwnBalances = normalKeyOwnBalances(p.KeyOwnBalances)
 	p.KeyPriceRates = normalKeyPriceRates(p.KeyPriceRates)
