@@ -2161,6 +2161,15 @@ func forgetAdded(agent string, users ...string) {
 			}
 			changed = true
 		}
+		// and the renewal it recorded (T-363)
+		if _, ok := p.AccountRenewals[accountKey(u)]; ok {
+			p.AccountRenewals = maps.Clone(p.AccountRenewals)
+			delete(p.AccountRenewals, accountKey(u))
+			if len(p.AccountRenewals) == 0 {
+				p.AccountRenewals = nil
+			}
+			changed = true
+		}
 		// and how long its bound users may be idle (T-242)
 		if _, ok := p.AccountBindIdle[accountKey(u)]; ok {
 			p.AccountBindIdle = maps.Clone(p.AccountBindIdle)

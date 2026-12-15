@@ -33,12 +33,15 @@ import (
 // may have given it. Neither changes through the owner's whole list
 // (SetIPs): GiveIP, TakeBackIP and the area's own writes set them.
 type IP struct {
-	IP      string    `json:"ip"`
-	Name    string    `json:"name,omitempty"`
-	Opened  time.Time `json:"opened,omitzero"`
-	Proxies []string  `json:"proxies,omitempty"`
-	Area    string    `json:"area,omitempty"`
-	AddedBy string    `json:"addedBy,omitempty"`
+	IP     string    `json:"ip"`
+	Name   string    `json:"name,omitempty"`
+	Opened time.Time `json:"opened,omitzero"`
+	// Renew is the renewal the user recorded for this IP (T-363): whether
+	// it is renewed, not renewed or expired, and when.
+	Renew   Renewal  `json:"renew,omitzero"`
+	Proxies []string `json:"proxies,omitempty"`
+	Area    string   `json:"area,omitempty"`
+	AddedBy string   `json:"addedBy,omitempty"`
 }
 
 // AddedByArea is IP.AddedBy for an IP an area's admin made.
@@ -179,12 +182,12 @@ func writeIPs(ips []IP) error {
 
 // CheckIPs says whether ips can be kept, normalizing each in place: an
 // address IPv4 or IPv6 takes (written as Go writes it), none twice, a
-// name of at most 80 characters, an opening time CheckOpened takes, at
-// most MaxIPProxies proxies each, one settings.CheckProxy takes and not
-// "direct" (each trimmed, one listed twice kept once), and at most MaxIPs
-// of them. An IP's time as kept (kept, by its address) is
-// not checked again, so one a clock set back since puts out of bounds
-// holds up no other edit (T-155 review L2).
+// name of at most 80 characters, an opening time CheckOpened takes, a
+// renewal CheckRenewal takes (T-363), at most MaxIPProxies proxies each,
+// one settings.CheckProxy takes and not "direct" (each trimmed, one
+// listed twice kept once), and at most MaxIPs of them. An IP's time as
+// kept (kept, by its address) is not checked again, so one a clock set
+// back since puts out of bounds holds up no other edit (T-155 review L2).
 func CheckIPs(ips []IP, kept map[string]time.Time, now time.Time) error {
 	if len(ips) > MaxIPs {
 		return fmt.Errorf("at most %d IPs are kept, not %d", MaxIPs, len(ips))
@@ -213,6 +216,10 @@ func CheckIPs(ips []IP, kept map[string]time.Time, now time.Time) error {
 		if !x.Opened.IsZero() {
 			x.Opened = x.Opened.UTC()
 		}
+		if err := CheckRenewal(x.Renew, now); err != nil {
+			return fmt.Errorf("%s: %w", x.IP, err)
+		}
+		x.Renew = NormalRenewal(x.Renew)
 		// a list of its own: the caller's is never written in
 		var proxies []string
 		for _, p := range x.Proxies {

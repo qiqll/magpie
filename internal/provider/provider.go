@@ -33,6 +33,7 @@ import (
 	"github.com/yetone/magpie/internal/lastgood"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/netproxy"
+	"github.com/yetone/magpie/internal/renewal"
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/steady"
 )
@@ -663,6 +664,14 @@ type Provider struct {
 	// (moveAccountSettings), goes when the user removes the account
 	// (forgetAdded), and a sync or backup carries it with the record.
 	AccountOpened map[string]time.Time `json:"accountOpened,omitempty"`
+	// AccountRenewals is, for a subscription, the renewal the user
+	// recorded for each account (T-363), by its name in lower case:
+	// whether it is renewed, not renewed or expired, and when. Set on its
+	// own (provider/accountrenewal, SetAccountRenewal); the editor's Save
+	// keeps what the file has. It moves with an account renamed
+	// (moveAccountSettings), goes when the user removes the account
+	// (forgetAdded), and a sync or backup carries it with the record.
+	AccountRenewals map[string]renewal.Renewal `json:"accountRenewals,omitempty"`
 	// AccountBindIdle is, for a subscription, how many hours a user bound
 	// to each account (gateway --bind=user) sends the provider nothing
 	// before that account is let go of it (T-242), by its name in lower
@@ -1246,6 +1255,7 @@ func (p Provider) clone() Provider {
 	p.AccountGrowthSkipped = maps.Clone(p.AccountGrowthSkipped)
 	p.AccountGraduated = maps.Clone(p.AccountGraduated)
 	p.AccountOpened = maps.Clone(p.AccountOpened)
+	p.AccountRenewals = maps.Clone(p.AccountRenewals)
 	p.AccountBindIdle = maps.Clone(p.AccountBindIdle)
 	p.AccountNames = maps.Clone(p.AccountNames)
 	p.AccountPlans = maps.Clone(p.AccountPlans)
@@ -1397,6 +1407,7 @@ func accountSettings(a, pk Provider) Provider {
 	a.CapStop, a.CapCareful = pk.CapStop, pk.CapCareful
 	a.GrowthPolicy, a.AccountGrowthPolicy, a.AccountGrowthSkipped = pk.GrowthPolicy, pk.AccountGrowthPolicy, pk.AccountGrowthSkipped
 	a.AccountOpened = pk.AccountOpened
+	a.AccountRenewals = pk.AccountRenewals
 	a.AccountBindIdle = pk.AccountBindIdle
 	a.UseFirst = pk.UseFirst
 	a.NoStandIn = pk.NoStandIn
@@ -1724,6 +1735,8 @@ func saveRead(p *Provider, account bool, now *listing) (wrote, asked bool, err e
 		p.AccountGraduated = was.AccountGraduated
 		// and when its accounts' periods were opened is set on its own (T-154)
 		p.AccountOpened = was.AccountOpened
+		// and the renewal each says is set on its own (T-363)
+		p.AccountRenewals = was.AccountRenewals
 		// and how long its accounts' bound users may be idle (T-242)
 		p.AccountBindIdle = was.AccountBindIdle
 		// and which accounts' proxies an area put there (T-224)
@@ -2418,6 +2431,7 @@ func normalize(p Provider) Provider {
 	p.AccountGrowthSkipped = normalAccountAdded(p.AccountGrowthSkipped)
 	p.AccountGraduated = normalAccountAdded(p.AccountGraduated)
 	p.AccountOpened = normalAccountAdded(p.AccountOpened)
+	p.AccountRenewals = normalAccountRenewals(p.AccountRenewals)
 	p.AccountBindIdle = normalBindIdle(p.AccountBindIdle)
 	p.AccountWindowAmounts = normalWindowAmounts(p.AccountWindowAmounts)
 	p.AccountNames = normalAccountNames(p.AccountNames)

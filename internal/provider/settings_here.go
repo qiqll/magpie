@@ -45,7 +45,7 @@ var settingFields = []string{
 	// ramp, which this computer's own use and caps are read by; a bound
 	// user's idle time beside them
 	"GrowthPolicy", "AccountGrowthPolicy", "AccountGrowthSkipped", "AccountAdded", "AccountFirstUsed",
-	"AccountUsedDays", "AccountGraduated", "AccountOpened", "AccountBindIdle",
+	"AccountUsedDays", "AccountGraduated", "AccountOpened", "AccountRenewals", "AccountBindIdle",
 	// the connection; an area's proxies are marks on AccountProxies' values
 	// (this server's areas' own), so they stay with them
 	"InsecureTLS", "HTTP1", "Resolve", "Proxy", "AccountProxies", "AreaProxies",

@@ -327,6 +327,10 @@ type providerJSON struct {
 	// (renewal.Of): when it ends, the days left and whether it is due, for
 	// Models › Accounts to say. Nothing is worked out on the page
 	AccountRenewal map[string]*renewal.State `json:"accountRenewal,omitempty"`
+	// the renewal the user recorded for each account, by its name in
+	// lower case (provider.AccountRenewalOf, T-363): renewed, not renewed
+	// or expired, and when
+	AccountRenewals map[string]renewal.Renewal `json:"accountRenewals,omitempty"`
 	// where a custom provider's balance is asked (see provider.Balance)
 	BalanceURL    string `json:"balanceURL,omitempty"`
 	BalancePath   string `json:"balancePath,omitempty"`
@@ -1159,6 +1163,12 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 					out.AccountRenewal = map[string]*renewal.State{}
 				}
 				out.AccountRenewal[strings.ToLower(strings.TrimSpace(r))] = st
+			}
+			if renew, ok := provider.AccountRenewalOf(p.ID, r); ok {
+				if out.AccountRenewals == nil {
+					out.AccountRenewals = map[string]renewal.Renewal{}
+				}
+				out.AccountRenewals[strings.ToLower(strings.TrimSpace(r))] = renew
 			}
 		}
 	}
@@ -2406,6 +2416,11 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// Opened, for accountopened: when the account's paid period
 			// was opened (RFC 3339), "" to take it off (T-154)
 			Opened string `json:"opened"`
+			// State and At, for accountrenewal: the renewal the user
+			// recorded for the account (T-363): renewed, unrenewed or
+			// expired, and when (RFC 3339), both empty to take it off
+			State string `json:"state"`
+			At    string `json:"at"`
 			// Hours, for accountbindidle: how long a user bound to the
 			// account may be idle before it is let go, 0 for Settings'
 			// (T-242)
@@ -3307,6 +3322,19 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			}
 		case "accountplan":
 			if err := provider.SetAccountPlan(in.ID, req.Account, req.Plan); err != nil {
+				fail(rw, err)
+				return
+			}
+		case "accountrenewal":
+			var at time.Time
+			if v := strings.TrimSpace(req.At); v != "" {
+				var err error
+				if at, err = time.Parse(time.RFC3339, v); err != nil {
+					fail(rw, fmt.Errorf("the renewal time %q isn't a time", v))
+					return
+				}
+			}
+			if err := provider.SetAccountRenewal(in.ID, req.Account, renewal.Renewal{State: req.State, At: at}); err != nil {
 				fail(rw, err)
 				return
 			}
