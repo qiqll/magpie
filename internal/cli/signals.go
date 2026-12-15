@@ -60,6 +60,8 @@ func finishSignalGateway(s os.Signal) {
 	proc.EndProbes()
 	provider.FlushServed() // a gateway's last answers, noted and not yet written
 	gateway.FlushSticks()  // and who answered which conversation
+	// and the account each Claude subscription conversation goes on on
+	gateway.FlushClaudeAffinity()
 	// and the session index, or the next start reads every
 	// file a scan read since the last save again
 	savedWithin(sessionsSaved, saveOnSignal)

@@ -1165,6 +1165,10 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 			log.Printf("gateway: ending before image descriptions could all be saved; the next start may describe them again")
 		}
 		s.subscription.abortAll()
+		// the account each Claude subscription conversation goes on on,
+		// written before the next gateway is told it may accept: its first
+		// turn has no run to ask (sessionsSaved is closed below)
+		flushClaudeAffinity()
 		close(s.sessionsSaved)
 		provider.FlushServed() // what answered last, kept for the next start and the CLI
 		flushSticks()          // who answered which conversation, for the next start or the magpie handed over to
@@ -4277,6 +4281,26 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// T-041); a pin is to its one alone, as above
 		gt.spread(scope, stuck, leadOn)
 	}
+	// A Claude subscription conversation goes back to the account that
+	// answered it, from a record that outlives magpie (claude-affinity,
+	// T-360): a run is this magpie's Claude Code process, so the turn after
+	// a restart has none, and affinity keeps a conversation only while its
+	// cache is worth it — a short one, a cold one, and a restarted one's
+	// first turn are not. What the user set (Stays: Off or Turn, In turn, a
+	// pin, a user bound, a compaction's reader) and an account that can't
+	// take the turn now are no preference; one affinity already keeps is
+	// kept there.
+	conv := ""
+	if !isGroup && p.Account != nil && p.Account.Agent == "claude" {
+		conv = claudeAffinityKey(model, r.Header, plain)
+		if pin == "" && userBound == nil && checkpoint == nil && !rotate && mode != provider.AffinityOff && mode != provider.AffinityTurn && !aff.Kept &&
+			(aff.Why == "first" || aff.Why == "no-cache" || aff.Why == "cold") {
+			if cs, ppl, moved := claudeStays(conv, cands, pl); moved {
+				cands, pl = cs, ppl
+				aff.Kept, aff.Why = true, "account"
+			}
+		}
+	}
 	sessionsMoved := false
 	if !aff.Kept && !aff.Within && pin == "" && !subagentWithLead(stuck) {
 		// a conversation with a long history already that isn't kept where
@@ -7098,6 +7122,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// off, the stick gone and the retry routed as a new one)
 			if (hit == nil || !hit.Compact) && aff.Why != "strict" {
 				unanswered(stuck, c)
+				claudeUnanswered(conv, c.p)
 			}
 			if hw.looped != "" {
 				// the model looped (#1359): its account and key are not at
@@ -7147,6 +7172,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				// what it answered, it holds: whatever it refused as too
 				// long on the way is forgotten (#3453)
 				forgetOverflow(stuck, c)
+				// and the conversation's account, past magpie's end: a
+				// restart's next turn goes back to it (T-360)
+				claudeAnswers(conv, model, c.p)
 			}
 			// the trigger was kept, so whoever answered sealed it: a
 			// fallback whose own native compaction is off too, whose seal

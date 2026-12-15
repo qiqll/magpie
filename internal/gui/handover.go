@@ -187,8 +187,10 @@ func (ho *handover) run() {
 	}
 	defer c.Close()
 	// the routing the new one goes on with: which account each
-	// conversation stuck to
+	// conversation stuck to, and which Claude subscription account each
+	// goes on on, a restart having no run for its next turn
 	gateway.FlushSticks()
+	gateway.FlushClaudeAffinity()
 	// the tool calls of this one's Claude Code runs, which their helper
 	// sends to the port the new one will serve, come back here
 	cbSock := filepath.Join(ho.offer.Dir(), "cb")
