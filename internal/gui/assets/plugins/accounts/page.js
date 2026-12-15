@@ -776,7 +776,10 @@ function acxCard(r) {
     d.append(v);
     facts.append(el("dt", "", t(k)), d);
   };
-  if (l.plan) fact("Plan", "acx-plan", accountPlan({ agent: a.agent, builtin: a.builtin, plan: l.plan }));
+  // the plan type the user set for it comes before the one its agent says
+  // (provider.AccountPlans, T-362)
+  const ownPlan = p.accountPlans?.[acxLow(l.user)] || "";
+  if (l.plan || ownPlan) fact("Plan", "acx-plan", accountPlan({ agent: a.agent, builtin: a.builtin, plan: l.plan, own: ownPlan }));
   if (r.added) fact("Added", "acx-added", acxDay(r.added));
   else {
     const u = el("span", "acx-unknown", t("Unknown"));
@@ -853,7 +856,8 @@ function acxRow(r) {
   row.append(icon(p.icon || a.agent, true));
   const [who, alias] = acxWho(r);
   const proxy = acxProxyOf(p, l.user);
-  const sub = [p.name, alias ? l.user : "", l.plan ? accountPlan({ agent: a.agent, builtin: a.builtin, plan: l.plan }) : "", proxy ? t("Proxy: {proxy}", { proxy: proxyName(proxy) }) : ""].filter(Boolean);
+  const ownPlan = p.accountPlans?.[acxLow(l.user)] || "";
+  const sub = [p.name, alias ? l.user : "", l.plan || ownPlan ? accountPlan({ agent: a.agent, builtin: a.builtin, plan: l.plan, own: ownPlan }) : "", proxy ? t("Proxy: {proxy}", { proxy: proxyName(proxy) }) : ""].filter(Boolean);
   who.append(el("div", "sub", sub.join(" · ")));
   row.append(who);
 

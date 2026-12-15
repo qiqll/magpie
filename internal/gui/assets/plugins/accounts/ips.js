@@ -282,7 +282,7 @@ async function ipsKeep(next) {
   if (ipsSaving) return false;
   ipsSaving = true;
   try {
-    const got = await api("ips", { rev: ipsRev, ips: next.map(({ ip, name, opened, proxies }) => ({ ip, name, opened, proxies: proxies?.length ? proxies : undefined })) });
+    const got = await api("ips", { rev: ipsRev, ips: next.map(({ ip, name, opened, renew, proxies }) => ({ ip, name, opened, renew, proxies: proxies?.length ? proxies : undefined })) });
     ipsList = got.ips || [];
     ipsRev = got.rev || "";
     ipsAreas = got.areas || [];

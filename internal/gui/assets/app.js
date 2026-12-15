@@ -6875,7 +6875,7 @@ function accountPlan(a) {
   // its run (CoderMaurice on X: an upgraded account read its old plan in
   // the editor only). Another's reading names its plan in words of its
   // own; with none read, the sign-in's.
-  const agent = a.builtin || a.agent, q = /^(claude|codex)$/.test(agent) && !a.lapsed && loginUsage[agent]?.data?.[a.user], plan = (q && !q.error && q.plan) || a.plan;
+  const agent = a.builtin || a.agent, q = /^(claude|codex)$/.test(agent) && !a.lapsed && loginUsage[agent]?.data?.[a.user], plan = a.own || (q && !q.error && q.plan) || a.plan;
   const cap = (s) => s[0].toUpperCase() + s.slice(1);
   // "Xiaomi MiMo" and "MiMo 高阶" overlap in "MiMo": said once
   const named = (name, plan) => {
@@ -13828,6 +13828,34 @@ function putFirst(a, p, l) {
   return accountAction("login/switch", { agent: a.agent, user: l.user }, on && byQuota ? (sub?.own ? "" : t("{agent} is now signed in as {user}", { agent: a.agentName, user: l.user }) + " ") + firstNoteOf(p, l.user) : sub?.own ? t("The gateway now uses {user} first", { user: l.user }) : t("{agent} is now signed in as {user}", { agent: a.agentName, user: l.user }));
 }
 
+// The renewal the user recorded for an account (T-363): whether its paid
+// period is renewed, not renewed or expired, and when, with its plan type
+// and the renewal of the IP its requests leave from set beside it. A pill
+// on its row, and a form app.js imports when it is opened, so it weighs
+// nothing on the core (acctrenew.js).
+let acctRenewing = "";
+const ACCT_RENEW_SAID = { renewed: "Renewed", unrenewed: "Not renewed", expired: "Expired" };
+function acctRenewPill(p, l) {
+  const rec = p.accountRenewals?.[String(l.user).toLowerCase()];
+  const b = el("button", "acc-renew" + (rec?.state ? " " + rec.state : ""));
+  b.type = "button";
+  b.title = t("Its plan type, the renewal you recorded, and that of the IP its requests leave from");
+  const at = rec?.at ? new Date(rec.at).toLocaleDateString(intlLang(), { year: "numeric", month: "short", day: "numeric" }) : "";
+  b.append(el("span", "", [rec?.state ? t(ACCT_RENEW_SAID[rec.state]) : t("Plan & renewal"), at].filter(Boolean).join(" · ")));
+  const key = p.id + "/" + String(l.user).toLowerCase();
+  b.onclick = () => { acctRenewing = key; renderProviders(); };
+  return b;
+}
+// the form's place, filled once acctrenew.js is read
+function acctRenewBox(p, l) {
+  const box = el("div", "acct-renew");
+  const key = p.id + "/" + String(l.user).toLowerCase();
+  import("./acctrenew.js").then(() => {
+    if (acctRenewing === key && box.isConnected) acctRenewFill(box, p, l, () => { acctRenewing = ""; renderProviders(); });
+  }, statusErr);
+  return box;
+}
+
 function renderAccounts(a, p) {
   const sub = subOf(a.agent);
   const list = el("div", "accts");
@@ -13892,7 +13920,8 @@ function renderAccounts(a, p) {
     // one line, First or Make first at its right end (the owner, 10-29)
     const line = el("div", "acc-line");
     row.append(line);
-    line.append(dot, accountNameButton(p, l.user), planChip(accountPlan({ ...l, agent: a.agent, builtin: a.builtin })));
+    line.append(dot, accountNameButton(p, l.user), planChip(accountPlan({ ...l, agent: a.agent, builtin: a.builtin, own: p?.accountPlans?.[String(l.user).toLowerCase()] })));
+    if (p) line.append(acctRenewPill(p, l));
     if (p && on && several) line.append(keyWeight(p, { name: l.user }, wOf(l), weights, "provider/accountweight", { id: p.id, account: l.user }));
     // its own models (#474), when there is another account to send the rest to
     const [amPill, amBox] = ls.length > 1 || accountModelsOf(p, l.user).length ? accountModels(p, l.user, false, l.user) : [];
@@ -14037,6 +14066,7 @@ function renderAccounts(a, p) {
     }
     if (amBox) row.append(amBox);
     list.append(row);
+    if (p && acctRenewing === p.id + "/" + String(l.user).toLowerCase()) list.append(acctRenewBox(p, l));
   }
   // the owner, 11-11; off: the account kept (#524)
   if ((a.agent === "codex" || a.agent === "claude") && several && p) {

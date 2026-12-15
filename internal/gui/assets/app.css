@@ -3183,6 +3183,23 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .editor .accts .pool-ends .note { flex-basis: 100%; color: var(--fg-2); }
 .acc .n { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .acc .plan { color: var(--muted); font-size: 11px; padding: 1px 6px; border-radius: 5px; background: var(--pill); white-space: nowrap; }
+/* an account's plan and recorded renewal (T-363): a pill on its row and the
+   form under it (acctrenew.js) */
+.acc .acc-renew { flex: none; max-width: 13em; padding: 1px 7px; border: 0; border-radius: 9px; font: inherit; font-size: 11px; font-weight: 500; color: var(--muted); background: var(--pill); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.acc .acc-renew:hover { background: var(--line); }
+.acc .acc-renew.renewed { color: var(--green); background: var(--green-soft); }
+.acc .acc-renew.unrenewed { color: var(--amber); background: var(--amber-soft); }
+.acc .acc-renew.expired { color: var(--red); background: var(--red-soft); }
+.acct-renew { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 14px; padding: 8px 11px; border-top: 1px solid var(--line-2); background: var(--card-2); font-size: 12px; }
+.acct-renew-head { flex-basis: 100%; display: flex; align-items: baseline; gap: 8px; }
+.acct-renew-who { color: var(--muted); font-size: 11px; }
+.acct-renew-f { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.acct-renew-f > span { color: var(--muted); font-size: 11px; }
+.acct-renew-f input, .acct-renew-f select { font: inherit; font-size: 12px; max-width: 15em; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--fg); }
+.acct-renew-ip { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 14px; padding-top: 6px; border-top: 1px dashed var(--line-2); color: var(--muted); }
+.acct-renew-ip > b { flex-basis: 100%; color: var(--fg); font-weight: 500; }
+.acct-renew-acts { flex-basis: 100%; display: flex; align-items: center; gap: 8px; }
+.acct-renew-err { color: var(--red); font-size: 11px; }
 .acc .grow { flex: 1; }
 .acc .dot { width: 16px; height: 16px; flex: none; border-radius: 50%; display: grid; place-items: center; box-shadow: inset 0 0 0 1.5px var(--faint); color: var(--muted); }
 .acc.in-use .dot { background: var(--fg); box-shadow: none; color: var(--card); }
