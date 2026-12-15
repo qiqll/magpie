@@ -363,14 +363,31 @@ function growthWarmupRow(s) {
 // account's own, its summary and the last few turns, so the account never
 // receives someone else's history whole. The model is one of the API key
 // providers' models (compressChoices); turning it on with none picked
-// takes the cheapest, and the server says which. Off leaves every request
-// as it is.
+// takes the cheapest, and the server says which. The number beside it is
+// where the compression starts (T-359): any whole number of tokens, the
+// three sizes offered, empty for 100K, saved at once with the switch and
+// its model. Off leaves every request as it is.
 function growthCompressRow(s) {
   const row = el("div", "row pref growth-compress");
   const who = el("div", "who");
   who.append(el("div", "name", t("Compress conversations that began elsewhere")),
-    el("div", "sub", t("On, a conversation this account never answered that arrives with a long history (100K tokens or more) is first compressed by an API key model into a Claude Code session of the account's own, the summary and the last few turns, so the account never receives someone else's history whole. Off sends every request as before. The conversation's text goes to that model: pick a cheap one of your own.")));
+    el("div", "sub", t("On, a conversation this account never answered that arrives with a long history is first compressed by an API key model into a Claude Code session of the account's own, the summary and the last few turns, so the account never receives someone else's history whole. The number beside the switch is the size it starts at: 50K, 100K or 150K as the list offers, or any whole number of tokens, empty for 100K. It counts the conversation's own text, its system prompt and messages, never the tools' schemas. Off sends every request as before. The conversation's text goes to that model: pick a cheap one of your own.")));
   const val = el("div", "val");
+  // the tokens a conversation already carries when it is compressed: the
+  // user's own, empty for the default 100K (its placeholder)
+  const from = input(s.compressFrom == null ? "" : String(s.compressFrom), "100000", "number");
+  from.classList.add("growth-compress-from");
+  from.min = "1";
+  from.step = "1";
+  from.setAttribute("aria-label", t("Tokens a conversation is compressed from"));
+  from.setAttribute("list", "growth-compress-sizes");
+  const sizes = el("datalist");
+  sizes.id = "growth-compress-sizes";
+  for (const n of [50_000, 100_000, 150_000]) {
+    const o = el("option");
+    o.value = String(n);
+    sizes.append(o);
+  }
   const sel = el("select", "growth-compress-model");
   sel.setAttribute("aria-label", t("Model the compression goes through"));
   const auto = el("option", "", t("Automatic · the cheapest API key model"));
@@ -384,7 +401,7 @@ function growthCompressRow(s) {
   sel.value = s.compressModel || "";
   // on is the switch as saved, not as the row was drawn: a model picked
   // after it was turned on is saved with it on (the row's s is stale then)
-  let on = !!s.compressForeign, sent = s.compressModel || "";
+  let on = !!s.compressForeign, sent = s.compressModel || "", kept = s.compressFrom == null ? "" : String(s.compressFrom);
   const save = (want) => {
     on = want;
     const was = sent;
@@ -394,8 +411,24 @@ function growthCompressRow(s) {
         (e) => { if (sent !== was) { sent = was; sel.value = was; } statusErr(e); });
   };
   sel.onchange = () => save(on);
+  // the threshold, saved with the switch and its model as they are now;
+  // empty is the default, and anything but a whole number above 0 is said
+  // and put back
+  from.onchange = () => {
+    const v = from.value.trim();
+    if (v !== "" && (!/^\d+$/.test(v) || +v < 1)) {
+      status(t("The compression starts at a whole number of tokens above 0, or empty for 100K"), "err");
+      from.value = kept;
+      return;
+    }
+    const was = kept;
+    kept = v;
+    writingPrefs(api("settings/compress-foreign", { on, model: sent, from: v === "" ? null : +v }))
+      .then((ns) => { prefs = state.settings = ns; kept = ns.compressFrom == null ? "" : String(ns.compressFrom); from.value = kept; status(t("Saved"), "ok", 1500); },
+        (e) => { if (kept === v) { kept = was; from.value = was; } statusErr(e); });
+  };
   const seg = segs([["off", t("Off")], ["on", t("On")]], s.compressForeign ? "on" : "off", (v) => save(v === "on"));
-  val.append(seg, sel);
+  val.append(from, sizes, seg, sel);
   row.append(who, val);
   return row;
 }

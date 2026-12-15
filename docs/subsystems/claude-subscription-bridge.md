@@ -1627,10 +1627,13 @@ tokens that began elsewhere. One account receiving hundreds of messages it
 never answered is what an account passed between people looks like. With
 Settings › Growth policy's switch on (`settings.CompressForeign`, off by
 default), a turn reaching an account with no run, shelf or branch of the
-conversation (`from == nil`), `compressApplies`: Claude Code's interactive
-mode, no client cache marks, not a subagent, not a turn going the `-p` way
-(`claudePrintWhy`), and the conversation's system prompt and messages at
-`compressFrom` (100K) tokens or more. `-p` requests are included: they receive
+conversation (`from == nil`), `compressApplies`: Claude Code's interactive mode, no client cache marks, not
+a subagent, not a turn going the `-p` way (`claudePrintWhy`), and the
+conversation's system prompt and messages at the user's threshold
+(`settings.CompressFromTokens`: 100K by default, set in Settings › Growth
+policy → the compression row, `POST /api/settings/compress-foreign`,
+`compressFrom`, T-359) or more. What is counted is the conversation's own
+text, never the tools' schemas. `-p` requests are included: they receive
 the compressed history as one message through `toldAs`, without `--resume`.
 `s.compressForeign` (`claude_compress.go`) then, after `compactAway` found nothing:
 
@@ -1675,7 +1678,7 @@ is told as one message (`req.toldAs`), which `renderClaudePrompt` renders
 in place of the client's messages, kept as they are for the
 conversation's keys — the next turn still finds this run rather than
 starting another. The turns after it go on in that run or its shelved
-session as any other's do. Off, and under 100K, every request is as
+session as any other's do. Off, and under the threshold, every request is as
 before.
 `TestClaudeCompressesAConversationItNeverAnswered`,
 `TestClaudeCompressionFailureRefusesTheTurn`,

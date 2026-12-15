@@ -19,15 +19,6 @@ import (
 	"github.com/yetone/magpie/internal/settings"
 )
 
-// compressFrom is how many tokens a conversation already carries when an
-// account that has never answered it is given it (T-358): at least this,
-// and it is first compressed by an API key model into a session of the
-// new account's own, the summary and the last compressKeepTurns turns,
-// rather than being told whole. A first request carrying a conversation
-// hundreds of messages long is what one account passed between people
-// looks like, the thing the owner asked to avoid (2026-12-11).
-const compressFrom = 100_000
-
 // compressKeepTurns is how many of the conversation's latest turns are
 // kept as they were; everything before them is summarized.
 const compressKeepTurns = 3
@@ -47,9 +38,14 @@ const compressSaid = "This conversation began before this account saw it; what c
 // compressApplies says whether a turn is to be compressed: the switch is
 // on with a model to ask, the account is a subscription's, the client
 // places no cache marks of its own, the turn isn't a subagent's, and the
-// conversation already carries compressFrom tokens. A turn going the -p
-// way is compressed too, told the compressed conversation as one message
-// (compressForeign).
+// conversation already carries the user's threshold (T-359,
+// settings.CompressFromTokens: 100K by default, at least which an account
+// that has never answered the conversation is given it summarized by an
+// API key model into a session of its own rather than told whole — a
+// first request carrying a conversation hundreds of messages long is what
+// one account passed between people looks like, the thing the owner asked
+// to avoid, 2026-12-11). A turn going the -p way is compressed too, told
+// the compressed conversation as one message (compressForeign).
 func compressApplies(req *Request, p provider.Provider) bool {
 	s := settings.Shared()
 	if !s.CompressForeign || strings.TrimSpace(s.CompressModel) == "" || p.Account == nil {
@@ -58,7 +54,7 @@ func compressApplies(req *Request, p provider.Provider) bool {
 	if req == nil || req.clientCache != nil || req.subagent || req.told {
 		return false
 	}
-	return conversationTokens(req) >= compressFrom
+	return conversationTokens(req) >= s.CompressFromTokens()
 }
 
 // conversationTokens is a token count of the conversation alone (its

@@ -492,3 +492,47 @@ func TestCompressApplies(t *testing.T) {
 		t.Fatal("a subscription's long turn isn't compressed with the switch on")
 	}
 }
+
+// The tokens a foreign conversation is compressed from are the user's own
+// (T-359, settings/compress-foreign): with 50K set, a 60K conversation is
+// compressed; with 100K set, the same one is left as it is; unset is 100K,
+// as T-358 had it at the constant.
+func TestCompressAppliesFromTheUsersThreshold(t *testing.T) {
+	fresh(t)
+	claudeTUIRuns = true
+	t.Cleanup(func() { claudeTUIRuns = false })
+	p := provider.Provider{ID: "claude", Account: &provider.Account{Agent: "claude", User: "a"}}
+	// convo is a conversation of exactly tokens tokens: the system prompt
+	// and a message's text, at the same quarter-of-a-token rule as
+	// conversationTokens
+	convo := func(tokens int) *Request {
+		return &Request{Messages: []Message{{Role: "user", Parts: []Part{{Kind: Text, Text: strings.Repeat("x", tokens*4)}}}}}
+	}
+	compressOn(t, true, "probe/cheap")
+	for _, c := range []struct {
+		name string
+		from *int
+		toks int
+		want bool
+	}{
+		{"50K, a 60K conversation", new(50_000), 60_000, true},
+		{"100K, the same conversation", new(100_000), 60_000, false},
+		{"the threshold itself", new(60_000), 60_000, true},
+		{"one token under the threshold", new(60_001), 60_000, false},
+		{"unset, a 100K conversation", nil, 100_000, true},
+		{"unset, one token under", nil, 99_999, false},
+		{"150K, a 100K conversation", new(150_000), 100_000, false},
+		{"0 as a file edited by hand", new(0), 99_999, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := settings.Load()
+			s.CompressFrom = c.from
+			if err := settings.Save(s); err != nil {
+				t.Fatal(err)
+			}
+			if got := compressApplies(convo(c.toks), p); got != c.want {
+				t.Fatalf("compressApplies %v, want %v", got, c.want)
+			}
+		})
+	}
+}

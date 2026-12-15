@@ -648,6 +648,15 @@ type Settings struct {
 	// model; turning it on with none saved picks the cheapest API key
 	// model (provider.CheapestAPIModel).
 	CompressModel string `json:"compressModel,omitempty"`
+	// CompressFrom is how many tokens a conversation already carries when
+	// an account that never answered it is given it compressed (T-359):
+	// nil is DefaultCompressFrom (100K), and so is 0 or less (written by
+	// hand). Any whole number above 0 is taken as it is, and the next
+	// request is held to it. What is counted is the conversation's own
+	// text — its system prompt and messages, not the tools' schemas. Set
+	// on its own (settings/compress-foreign) from Settings › Growth
+	// policy.
+	CompressFrom *int `json:"compressFrom,omitempty"`
 	// ProviderShares is how many users an account of a provider may be
 	// bound to, by the user's tier (gateway --bind=user, T-243): provider
 	// id → tier name → share (1 its user's alone, 0 no
@@ -3671,6 +3680,22 @@ func (s Settings) NewAccountWarmup() time.Duration {
 		return 0
 	}
 	return time.Duration(min(*s.NewAccountWarmupHours, NewAccountWarmupMost)) * time.Hour
+}
+
+// DefaultCompressFrom is how many tokens a conversation that began
+// elsewhere already carries when it is compressed before an account that
+// never answered it (CompressFrom, T-359), as T-358 held it at a constant:
+// 100K. The owner's choice, 2026-12-11.
+const DefaultCompressFrom = 100_000
+
+// CompressFromTokens is CompressFrom, the threshold a foreign conversation
+// is compressed from: DefaultCompressFrom when it is unset, and so is 0 or
+// less, as a file edited by hand may hold.
+func (s Settings) CompressFromTokens() int {
+	if s.CompressFrom == nil || *s.CompressFrom < 1 {
+		return DefaultCompressFrom
+	}
+	return *s.CompressFrom
 }
 
 // ShareMost is the most users a provider's share for a tier

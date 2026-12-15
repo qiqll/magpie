@@ -45,7 +45,7 @@ function server(lang, seen) {
     if (url.pathname === "/api/settings/compress-foreign") {
       const b = req.postDataJSON();
       seen.posts.push(["settings", b]);
-      cur = { ...cur, compressForeign: !!b.on, compressModel: b.model || "" };
+      cur = { ...cur, compressForeign: !!b.on, compressModel: b.model || "", ...("from" in b ? { compressFrom: b.from } : {}) };
       return json(cur);
     }
     if (url.pathname === "/api/settings") return json(cur);
@@ -84,6 +84,20 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const past = await page.evaluate(() => Math.max(...[...document.querySelectorAll("#growthList .growth-compress, #growthList .growth-compress *")].map((e) => e.getBoundingClientRect().right)) - document.documentElement.clientWidth);
         assert.ok(past <= 0.5, `the row reaches ${past}px past the window`);
 
+        // the tokens it starts at (T-359): empty for 100K, any whole number
+        // taken and saved with the switch and its model as they are now
+        const from = row.locator("input.growth-compress-from");
+        assert.equal(await from.inputValue(), "");
+        assert.equal(await from.getAttribute("placeholder"), "100000");
+        assert.equal((await from.getAttribute("aria-label")).trim(), x("Tokens a conversation is compressed from"));
+
+        // 0 is said and put back, nothing sent
+        await from.fill("0");
+        await from.press("Tab");
+        await page.waitForFunction((said) => document.querySelector("#status.err")?.textContent === said, x("The compression starts at a whole number of tokens above 0, or empty for 100K"));
+        assert.equal(await from.inputValue(), "");
+        assert.equal(seen.posts.length, 0);
+
         // Off is the start: on picked, it is saved at once, no model yet
         const off = row.locator(".segs .opt[data-seg=off]");
         const on = row.locator(".segs .opt[data-seg=on]");
@@ -101,10 +115,18 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await until(() => seen.posts.length === 2);
         assert.deepEqual(seen.posts[1], ["settings", { on: true, model: "probe/cheap" }]);
 
+        // a whole number of tokens is saved with the switch and the model
+        // as they are now
+        await from.fill("60000");
+        await from.press("Tab");
+        await until(() => seen.posts.length === 3);
+        assert.deepEqual(seen.posts[2], ["settings", { on: true, model: "probe/cheap", from: 60000 }]);
+        await page.waitForFunction((said) => document.querySelector("#status.ok")?.textContent === said, x("Saved"));
+
         // off again: saved off, its model kept
         await off.click();
-        await until(() => seen.posts.length === 3);
-        assert.deepEqual(seen.posts[2], ["settings", { on: false, model: "probe/cheap" }]);
+        await until(() => seen.posts.length === 4);
+        assert.deepEqual(seen.posts[3], ["settings", { on: false, model: "probe/cheap" }]);
         assert.deepEqual(errors, []);
       });
     }

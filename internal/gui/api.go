@@ -2177,13 +2177,20 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	})
 	// the compression of a foreign conversation (T-358), as Settings ›
 	// Growth policy sets it: on, and the API key model it goes through (the
-	// cheapest one when none is named)
+	// cheapest one when none is named), and from how many tokens it starts
+	// (T-359)
 	mux.HandleFunc("POST /api/settings/compress-foreign", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
-			On    bool   `json:"on"`
-			Model string `json:"model"`
+			On    bool            `json:"on"`
+			Model string          `json:"model"`
+			From  json.RawMessage `json:"from"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		tokens, set, err := compressFrom(in.From)
+		if err != nil {
 			fail(rw, err)
 			return
 		}
@@ -2218,6 +2225,9 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			}
 		}
 		s.CompressForeign, s.CompressModel = in.On, model
+		if set {
+			s.CompressFrom = tokens // nil is the default again (100K)
+		}
 		if err := settings.Save(s); err != nil {
 			fail(rw, err)
 			return
@@ -4608,6 +4618,26 @@ func codexAppOut() *appOutJSON {
 		o.Until = &u
 	}
 	return o
+}
+
+// compressFrom reads the tokens a foreign conversation is compressed from,
+// which Settings › Growth policy's compression row sends with its switch
+// and model (T-359): a whole number above 0, null to go back to the
+// default (settings.DefaultCompressFrom), and nothing at all leaving the
+// saved one as it stands. A word, a fraction, 0 and a negative number are
+// refused with what it takes, never saved.
+func compressFrom(raw json.RawMessage) (tokens *int, set bool, err error) {
+	if len(raw) == 0 {
+		return nil, false, nil
+	}
+	if string(raw) == "null" {
+		return nil, true, nil
+	}
+	var n int
+	if err := json.Unmarshal(raw, &n); err == nil && n >= 1 {
+		return &n, true, nil
+	}
+	return nil, false, fmt.Errorf("compression starts at a whole number of tokens above 0, not %s: enter the conversation's size from which it is compressed, or clear it for %d", strings.TrimSpace(string(raw)), settings.DefaultCompressFrom)
 }
 
 // compressChoices are the API key providers' models a foreign conversation

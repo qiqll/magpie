@@ -256,6 +256,8 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.NewAccountWarmupHours = &warmDay                                  // and its settings/account-warmup (T-354)
 	was.CompressForeign = true                                            // and its settings/compress-foreign, the compression of a foreign conversation (T-358)
 	was.CompressModel = "probe/cheap"                                     // the model that compression asks, saved with it
+	fiftyK := 50_000
+	was.CompressFrom = &fiftyK // and the tokens it starts from (T-359)
 	was.ProviderShares = map[string]map[string]int{"codex": {"free": 10}} // and its settings/provider-shares (T-243)
 	// and its shares by account plan, its plan types and whether users of
 	// different tiers share one account (T-362)

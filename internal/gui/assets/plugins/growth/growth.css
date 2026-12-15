@@ -79,6 +79,7 @@
 .growth-idle .val { display: flex; align-items: center; gap: 6px; }
 .growth-compress .val { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .growth-compress-model { min-width: 0; max-width: min(260px, 100%); }
+.growth-compress-from { width: 7em; }
 .growth-idle .growth-idle-hours { width: 6em; }
 /* each provider's users per account by tier (T-243): a grid whose
    columns narrow with the window, never a box that scrolls on its own */

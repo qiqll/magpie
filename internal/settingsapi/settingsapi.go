@@ -409,6 +409,7 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.NewAccountWarmupHours = cur.NewAccountWarmupHours // and how long a new account warms up (account-warmup, T-354)
 	in.CompressForeign = cur.CompressForeign             // and the compression of a foreign conversation (compress-foreign, T-358)
 	in.CompressModel = cur.CompressModel
+	in.CompressFrom = cur.CompressFrom     // and the tokens it starts from (compress-foreign, T-359)
 	in.ProviderShares = cur.ProviderShares // and each provider's users per account (provider-shares, T-243)
 	in.ProviderPlanShares = cur.ProviderPlanShares
 	in.ProviderPlans = cur.ProviderPlans
