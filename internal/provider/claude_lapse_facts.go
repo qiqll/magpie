@@ -15,7 +15,11 @@ package provider
 // request's way. Claude Code is run there as the gateway runs it for the
 // account: through the account's proxy, never past the user's region
 // hold (egress.Hold), and with its nonessential traffic off, so an
-// account Anthropic has just refused is seen from no other address.
+// account Anthropic has just refused is seen from no other address. An
+// account whose runs are in a container of its own (claudectr) is asked
+// in that container, of the Claude Code its runs go to
+// (claudeCtrStatusAsk); with the container not up it is unknown, and
+// this machine's Claude Code is never asked instead.
 
 import (
 	"context"
@@ -28,6 +32,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yetone/magpie/internal/claudectr"
 	"github.com/yetone/magpie/internal/egress"
 	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/proc"
@@ -107,6 +112,15 @@ func claudeAuthStatusAsk(user, dir string) (ask func() string, said string) {
 	case leftAlone("claude"):
 		return nil, ": unknown (Claude Code is left alone)"
 	}
+	if dir != "" {
+		switch inCtr, err := claudeDirRunsInCtr(dir); {
+		case err != nil:
+			// where its runs go is unknown: never this machine's then
+			return nil, ": unknown (not asked: where its runs go is unknown: " + logReason(err.Error()) + ")"
+		case inCtr:
+			return claudeCtrStatusAsk(user, dir)
+		}
+	}
 	path := claudeExecutable()
 	if path == "" {
 		return nil, ": unknown (no Claude Code found)"
@@ -133,17 +147,83 @@ func claudeAuthStatusAsk(user, dir string) (ask func() string, said string) {
 			cmd.Dir = dir
 		}
 		out, err := cmd.CombinedOutput()
-		code := 0
+		if ctx.Err() != nil {
+			return fmt.Sprintf(": unknown (no answer in %s)", claudeLapseStatusWait)
+		}
+		return claudeStatusSaid(out, err)
+	}, ""
+}
+
+// claudeStatusSaid is the lapse's line for what `claude auth status`
+// printed, out, and how its run ended, err.
+func claudeStatusSaid(out []byte, err error) string {
+	code := 0
+	var exit *exec.ExitError
+	switch {
+	case errors.As(err, &exit):
+		code = exit.ExitCode()
+	case err != nil:
+		return ": unknown (" + logReason(err.Error()) + ")"
+	}
+	return fmt.Sprintf(" (exit %d): %s", code, logText(claudeStatusSafe(out)))
+}
+
+// claudeCtrAuthStatus runs `claude auth status --json` in the container
+// of the saved account whose config directory is configDir, through the
+// proxy ctx names, given wait once the container is up, and gives what it
+// printed: the Claude Code that account's runs go to. A non-zero exit is
+// an *exec.ExitError; any other error says why it wasn't asked (its
+// container can't be made or doesn't answer, the region hold, no answer
+// in wait), never a run on this machine instead. The gateway, which runs
+// the containers, sets it (ClaudeAuthStatusInCtrVia).
+var claudeCtrAuthStatus func(ctx context.Context, configDir string, wait time.Duration) ([]byte, error)
+
+// claudeLapseCtrWait bounds a lapse's ask in a container, the container
+// made or started first included.
+var claudeLapseCtrWait = 2 * time.Minute
+
+// ClaudeAuthStatusInCtrVia sets how a lapse's `claude auth status` runs
+// for an account in a container of its own (claudectr).
+func ClaudeAuthStatusInCtrVia(f func(ctx context.Context, configDir string, wait time.Duration) ([]byte, error)) {
+	claudeCtrAuthStatus = f
+}
+
+// claudeDirRunsInCtr is whether the saved account whose config directory
+// is dir runs in a container of its own here (claudectr); err is a
+// claude-containers.json that can't be read, where its runs go unknown.
+func claudeDirRunsInCtr(dir string) (bool, error) {
+	if !claudectr.HostOK {
+		return false, nil
+	}
+	c, err := claudectr.Load()
+	if err != nil {
+		return false, err
+	}
+	_, _, on := c.For(dir)
+	return on, nil
+}
+
+// claudeCtrStatusAsk is claudeAuthStatusAsk for an account in a container
+// of its own: asked of the Claude Code in it, as its runs are, through
+// the account's proxy. A container not up is said as unknown, and this
+// machine's Claude Code is never asked instead (T-371).
+func claudeCtrStatusAsk(user, dir string) (ask func() string, said string) {
+	run := claudeCtrAuthStatus
+	if run == nil {
+		return nil, ": unknown (not asked: it runs in its container, and nothing here runs the containers)"
+	}
+	return func() string {
+		ctx, cancel := context.WithTimeout(ViaLogin(context.Background(), "claude", user), claudeLapseCtrWait)
+		defer cancel()
+		out, err := run(ctx, dir, claudeLapseStatusWait)
 		var exit *exec.ExitError
 		switch {
 		case ctx.Err() != nil:
-			return fmt.Sprintf(": unknown (no answer in %s)", claudeLapseStatusWait)
-		case errors.As(err, &exit):
-			code = exit.ExitCode()
-		case err != nil:
-			return ": unknown (" + logReason(err.Error()) + ")"
+			return fmt.Sprintf(": unknown (no answer in its container in %s)", claudeLapseCtrWait)
+		case err != nil && !errors.As(err, &exit):
+			return ": unknown (not asked in its container: " + logReason(err.Error()) + ")"
 		}
-		return fmt.Sprintf(" (exit %d): %s", code, logText(claudeStatusSafe(out)))
+		return claudeStatusSaid(out, err)
 	}, ""
 }
 

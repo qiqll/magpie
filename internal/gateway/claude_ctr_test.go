@@ -633,3 +633,48 @@ func TestCopySessionNeverThroughALink(t *testing.T) {
 		t.Fatalf("copy: %s %v", b, err)
 	}
 }
+
+// A lapse's `claude auth status` of an account in a container is asked of
+// the container's Claude Code, through the shim, in the account's run
+// folder, as its runs are (T-371).
+func TestCtrAuthStatusAtLapseRunsInTheContainer(t *testing.T) {
+	tg, dir := ctrBox(t)
+	out, err := ctrAuthStatus(context.Background(), tg.ConfigDir, 5*time.Second)
+	if err != nil || !strings.Contains(string(out), "boxed") {
+		t.Fatalf("%q %v", out, err)
+	}
+	if args := readFile(t, filepath.Join(dir, "args")); args != claudectr.ExecCommand+"\n--\n"+tg.Claude+"\nauth\nstatus\n--json\n" {
+		t.Fatalf("auth status didn't run in the container: %q", args)
+	}
+	if env := readFile(t, filepath.Join(dir, "env")); !strings.Contains(env, claudectr.ShimEnv+"=") || !strings.Contains(env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1") {
+		t.Fatalf("the shim isn't told its container, or traffic isn't off:\n%s", env)
+	}
+	pwd := strings.TrimSpace(readFile(t, filepath.Join(dir, "pwd")))
+	if root := evalSymlinks(tg.RunRoot); !strings.HasPrefix(pwd, root+string(filepath.Separator)) {
+		t.Fatalf("auth status worked in %s, not under %s", pwd, root)
+	}
+}
+
+// A container that can't be made, or an account with none, is the ask's
+// error: this machine's Claude Code is never asked instead.
+func TestCtrAuthStatusAtLapseNeverOnThisMachine(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a shell script stands in for Claude Code")
+	}
+	dir := t.TempDir()
+	testenv.Program(t, filepath.Join(dir, "claude"), "#!/bin/sh\ntouch "+dir+"/ran\necho '{\"loggedIn\": true}'\n")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	was := ctrFor
+	t.Cleanup(func() { ctrFor = was })
+	ctrFor = func(string) (*ctrTarget, error) { return nil, errors.New("the container is down") }
+	if _, err := ctrAuthStatus(context.Background(), "/acct", 5*time.Second); err == nil || err.Error() != "its container isn't up: the container is down" {
+		t.Fatalf("down: %v", err)
+	}
+	ctrFor = func(string) (*ctrTarget, error) { return nil, nil }
+	if _, err := ctrAuthStatus(context.Background(), "/acct", 5*time.Second); err == nil || err.Error() != "it has no container here" {
+		t.Fatalf("none: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ran")); err == nil {
+		t.Fatal("this machine's Claude Code ran")
+	}
+}
