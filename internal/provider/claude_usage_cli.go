@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -124,7 +123,7 @@ func claudeUsageBased(configDir string) bool {
 	if configDir != "" {
 		path = filepath.Join(configDir, ".claude.json")
 	}
-	b, err := os.ReadFile(path)
+	b, err := readClaudeState(path)
 	if err != nil {
 		return false
 	}

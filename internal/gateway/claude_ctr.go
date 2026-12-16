@@ -408,3 +408,31 @@ func removeSessionIn(dir, sid string) bool {
 	}
 	return true
 }
+
+// sessionRead is os.ReadFile of a session's file; in a saved account's
+// folder, read inside it and never through a link (T-386): a link its
+// container put in place of a session would have this machine copy what
+// it names into a session the container reads.
+func sessionRead(path string) ([]byte, error) { return provider.ReadClaudeAccountFile(path) }
+
+// sessionStat is os.Stat of a session's file, a saved account's read
+// inside its folder, a link refused.
+func sessionStat(path string) (os.FileInfo, error) { return provider.StatClaudeAccountFile(path) }
+
+// sessionWrite writes a new session's file, its folder made: in a saved
+// account's folder, inside it (provider.WriteClaudeAccountFile), never
+// where a link there leads; elsewhere as a file of 0600, removed when the
+// write fails.
+func sessionWrite(path string, b []byte) error {
+	if _, _, ok := provider.ClaudeAccountFolder(path); ok {
+		return provider.WriteClaudeAccountFile(path, b)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		_ = os.Remove(path)
+		return err
+	}
+	return nil
+}

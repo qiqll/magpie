@@ -499,7 +499,7 @@ func claudeSignedIn(cli claudeCLI, dir, proxy string) (savedLogin, error) {
 	}
 	_ = json.Unmarshal(b, &status)
 	acct := map[string]any{}
-	if pb, err := os.ReadFile(filepath.Join(dir, ".claude.json")); err == nil {
+	if pb, err := readClaudeState(filepath.Join(dir, ".claude.json")); err == nil {
 		var profile struct {
 			OAuthAccount map[string]any `json:"oauthAccount"`
 		}

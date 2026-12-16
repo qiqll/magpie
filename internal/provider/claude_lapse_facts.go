@@ -67,7 +67,7 @@ func claudeCredentialsFacts(dir string) string {
 	if claudeKeychain {
 		keychain = " (on this Mac Claude Code reads the keychain before it)"
 	}
-	fi, err := os.Stat(path)
+	fi, err := StatClaudeAccountFile(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return path + ": unknown (not there)" + keychain
@@ -75,7 +75,7 @@ func claudeCredentialsFacts(dir string) string {
 		return path + ": unknown (" + logReason(err.Error()) + ")" + keychain
 	}
 	facts := fmt.Sprintf("%s modified %s size %d bytes", path, fi.ModTime().Format(time.RFC3339), fi.Size())
-	b, err := os.ReadFile(path)
+	b, err := readClaudeState(path)
 	if err != nil {
 		return facts + ", what it holds unknown (" + logReason(err.Error()) + ")" + keychain
 	}

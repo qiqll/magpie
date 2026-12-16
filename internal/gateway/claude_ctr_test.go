@@ -426,7 +426,11 @@ func TestCtrHooksPresent(t *testing.T) {
 			"claudeSessions(configDir, binary.inCtr(work)) " + mark, "replaySession(sessions, binary.inCtr(work), model, req)",
 			// T-386: a session in a saved account's folder removed inside it
 			"if removeSessionIn(dir, sid) { " + mark,
+			"b, err := sessionRead(filepath.Join(dir, sid+\".jsonl\")) " + mark,
+			"if err := sessionWrite(filepath.Join(dir, id+\".jsonl\"), lines); err != nil { " + mark,
+			"sessionStat(filepath.Join(dir, s.session+\".jsonl\")); err == nil { " + mark,
 		},
+		"claude_replay.go": {"if err := sessionWrite(filepath.Join(dir, t.sid+\".jsonl\"), t.b); err != nil { " + mark},
 		"claude_warmup.go": {
 			"claudeBinaryIn(configDir) " + mark, "os.MkdirTemp(binary.tempRoot(), claudeTempPrefix()) " + mark,
 			"if binary.wsl != nil || binary.ctr != nil { " + mark, "claudeSessions(configDir, binary.inCtr(work)), sid) " + mark,
@@ -435,7 +439,8 @@ func TestCtrHooksPresent(t *testing.T) {
 			"ctrMarkFor(binary) " + mark, "if ctrMarkFor(binary, claudeTrustKeys(binary, work)...) { " + mark,
 			"if ctrDropFor(binary, claudeSessions(configDir, binary.inCtr(work)), sid) { " + mark,
 		},
-		"claude_compact.go":  {"claudeBinaryIn(configDir) " + mark, "claudeSessions(configDir, binary.inCtr(work)) " + mark},
+		"claude_compact.go": {"claudeBinaryIn(configDir) " + mark, "claudeSessions(configDir, binary.inCtr(work)) " + mark,
+			"b, err := sessionRead(filepath.Join(d, sid+\".jsonl\")) " + mark, "if err := sessionWrite(filepath.Join(dir, id+\".jsonl\"), lines); err != nil { " + mark},
 		"../cli/main.go":     {"claudectr.Main(os.Args[1:]); ok { " + mark, `case "claude-ctr": ` + mark},
 		"../cli/help_cli.go": {`case "claude-ctr": ` + mark},
 		// Phase 2: the containers' rooms, memory, pids and reconciling
@@ -447,7 +452,7 @@ func TestCtrHooksPresent(t *testing.T) {
 		"../cli/claude_code_cli.go":    {"tail = append(tail, ctrRunSaid(r)...) " + mark},
 		"../provider/install.go":       {"if ok && c.ctr != nil { " + mark},
 	}
-	count := map[string]int{"claude_subscription.go": 19, "claude_warmup.go": 11, "claude_compact.go": 2, "../cli/main.go": 5, "../cli/help_cli.go": 2,
+	count := map[string]int{"claude_subscription.go": 23, "claude_warmup.go": 11, "claude_compact.go": 4, "claude_replay.go": 1, "../cli/main.go": 5, "../cli/help_cli.go": 2,
 		"claude_room.go": 10, "claude_rss.go": 2, "claude_runs.go": 6, "gateway.go": 1, "../provider/claude_signin.go": 6, "../cli/claude_code_cli.go": 1, "../provider/install.go": 1}
 	for file, lines := range want {
 		b, err := os.ReadFile(file)
@@ -586,5 +591,45 @@ func TestRemoveSessionStaysInTheAccountsFolder(t *testing.T) {
 		if _, err := os.Lstat(p); !os.IsNotExist(err) {
 			t.Fatalf("%s left", p)
 		}
+	}
+}
+
+// A session in a saved account's folder that is a link is not copied: its
+// container would read what the link names in the copy (T-386).
+func TestCopySessionNeverThroughALink(t *testing.T) {
+	dir := savedClaudeDir(t)
+	proj := filepath.Join(dir, "projects", "-w")
+	if err := os.MkdirAll(proj, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	host := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(host, []byte(`{"sessionId":"x","secret":"host"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sid := "5f0c3a52-0000-4000-8000-000000000003"
+	if err := os.Symlink(host, filepath.Join(proj, sid+".jsonl")); err != nil {
+		t.Skipf("no links here: %v", err)
+	}
+	if id, err := copySession([]string{proj}, sid, proj); err == nil {
+		t.Fatalf("copied through a link to %s", id)
+	}
+	if _, err := cutSessionWhere([]string{proj}, sid, "x", func([]byte, bool) int { return 1 }); err == nil {
+		t.Fatal("cut through a link")
+	}
+	ents, _ := os.ReadDir(proj)
+	if len(ents) != 1 {
+		t.Fatalf("a copy was made: %v", ents)
+	}
+	// its own session is copied
+	own := "5f0c3a52-0000-4000-8000-000000000004"
+	if err := os.WriteFile(filepath.Join(proj, own+".jsonl"), []byte(`{"sessionId":"`+own+`"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id, err := copySession([]string{proj}, own, proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(proj, id+".jsonl")); err != nil || !strings.Contains(string(b), id) {
+		t.Fatalf("copy: %s %v", b, err)
 	}
 }

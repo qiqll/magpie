@@ -183,8 +183,13 @@ write whatever it names (T-386). So:
   that runs here is marked on the host as before.
 - Every other removal of a session in a saved account's folder
   (`removeSession`: ended runs, a cut, the sweep) is made inside that
-  folder (`removeSessionIn`, `os.Root`): a link in place of `projects` or
-  of a project leads nowhere outside it.
+  folder (`removeSessionIn`, `os.Root`), and so are the bridge's session
+  copies, cuts and transcripts (`sessionRead`, `sessionStat`,
+  `sessionWrite`) and the sign-in `claudeSavedDir` puts there, with the
+  host's marks for an account that runs here
+  (`provider.WriteClaudeAccountFile`: a file of its own renamed over the
+  name): a link in place of `projects`, a project or a file leads nowhere
+  outside it, and a session that is a link is not copied.
 - What magpie reads there (the sign-in, the profile's plan, the models
   and catalog, the marks before writing them) is read inside the
   account's folder and never through a link of the file's own name
@@ -195,11 +200,12 @@ write whatever it names (T-386). So:
 
 `TestClaudeDirSignInThroughALinkNotRead`,
 `TestClaudeDirProfileThroughALinkNotRead`,
-`TestClaudeMarksNeverThroughALink`, `TestClaudeMarksLeaveAContainerAccount`
-(provider); `TestWrapperMarksTheConfig`, `TestWrapperMarkLeavesALink`,
+`TestClaudeMarksNeverThroughALink`, `TestClaudeMarksLeaveAContainerAccount`,
+`TestClaudeAccountFileWrittenNeverThroughALink` (provider); `TestWrapperMarksTheConfig`, `TestWrapperMarkLeavesALink`,
 `TestWrapperDropsASession`, `TestTargetMarksInTheContainer` (claudectr);
 `TestCtrMarksAskedOfTheContainer`,
-`TestRemoveSessionStaysInTheAccountsFolder` (gateway).
+`TestRemoveSessionStaysInTheAccountsFolder`,
+`TestCopySessionNeverThroughALink` (gateway).
 
 ### The guard in front of docker
 
@@ -668,12 +674,14 @@ SUPPORTED in `testdata/debian-SUPPORTED`),
 - The shared network of Phases 1 and 2 (`<network>` itself) is left
   behind: the guard removes only the accounts' own. `docker network rm`
   it by hand.
-- The bridge still reads and rewrites a container account's sessions on
-  the host as written in its folder (`cutReply`, `cutSessionBefore`,
-  `replaySession`), and `claudeSavedDir` puts a sign-in there from
-  logins.json (it removes what is at `.credentials.json` first, a link
-  too, and writes a new file). Those are not moved into the container
-  (see The account's folder).
+- The bridge still copies, cuts and writes a container account's
+  sessions on the host (`copySession`, `cutSessionWhere`,
+  `replaySession`), inside its folder (see The account's folder), and
+  `claudeSavedDir` still puts a sign-in there from logins.json: not in the
+  container, so racing a Claude Code that writes the same file. A folder
+  made from logins.json for a container account gets no `oauthAccount`
+  in its `.claude.json` until Claude Code writes one (its plan's name is
+  the saved profile's meanwhile).
 - A state folder dockerd-rootless.sh didn't make (RootlessKit started by
   hand with another `--state-dir`) isn't found: such a daemon's runs are
   refused, and `callback` alone doesn't stand in for it.
@@ -691,8 +699,8 @@ SUPPORTED in `testdata/debian-SUPPORTED`),
 ## Verification
 
 ```
-go test ./internal/claudectr ./internal/gateway -run 'Ctr|Shim|Wrapper|Ensure|Config|Create|Rewrite|Health|Rootless|Fence|TargetMarks|RemoveSession'
-go test ./internal/provider ./internal/netproxy -run 'Ctr|ClaudeDir|ClaudeMarks'
+go test ./internal/claudectr ./internal/gateway -run 'Ctr|Shim|Wrapper|Ensure|Config|Create|Rewrite|Health|Rootless|Fence|TargetMarks|RemoveSession|CopySession'
+go test ./internal/provider ./internal/netproxy -run 'Ctr|ClaudeDir|ClaudeMarks|ClaudeAccountFile'
 go test ./internal/gui -run 'ClaudeCtr|EveryRouteIsNamed'
 BROWSER=chromium node --test internal/gui/tests/claude-containers.test.cjs
 GOCACHE=$(go env GOCACHE) DOCKER_HOST=$(docker context inspect -f '{{.Endpoints.docker.Host}}') \

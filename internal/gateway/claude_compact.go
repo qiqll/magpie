@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -290,7 +289,7 @@ func copySession(dirs []string, sid, dir string) (string, error) {
 		return "", errors.New("no session to copy")
 	}
 	for _, d := range dirs {
-		b, err := os.ReadFile(filepath.Join(d, sid+".jsonl"))
+		b, err := sessionRead(filepath.Join(d, sid+".jsonl")) // flyingfish: claudectr
 		if err != nil {
 			continue
 		}
@@ -300,12 +299,7 @@ func copySession(dirs []string, sid, dir string) (string, error) {
 		// whole lines only: Claude Code may be writing the next
 		b = b[:bytes.LastIndexByte(b, '\n')+1]
 		lines := bytes.ReplaceAll(b, []byte(`"sessionId":`+string(old)), []byte(`"sessionId":`+string(now)))
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return "", err
-		}
-		path := filepath.Join(dir, id+".jsonl")
-		if err := os.WriteFile(path, lines, 0o600); err != nil {
-			_ = os.Remove(path)
+		if err := sessionWrite(filepath.Join(dir, id+".jsonl"), lines); err != nil { // flyingfish: claudectr
 			return "", err
 		}
 		return id, nil

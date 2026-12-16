@@ -54,13 +54,7 @@ func replaySession(dirs []string, work, model string, req *Request) *savedSessio
 	// where Claude Code looks: its working folder is the work folder with
 	// every link followed (/var is /private/var on a Mac)
 	dir := dirs[len(dirs)-1]
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		log.Printf("claude: a conversation's transcript couldn't be written (%v); a new Claude Code is told it whole", err)
-		return nil
-	}
-	path := filepath.Join(dir, t.sid+".jsonl")
-	if err := os.WriteFile(path, t.b, 0o600); err != nil {
-		_ = os.Remove(path)
+	if err := sessionWrite(filepath.Join(dir, t.sid+".jsonl"), t.b); err != nil { // flyingfish: claudectr
 		log.Printf("claude: a conversation's transcript couldn't be written (%v); a new Claude Code is told it whole", err)
 		return nil
 	}

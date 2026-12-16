@@ -212,3 +212,38 @@ func TestClaudeMarksLeaveAnUnknownAccount(t *testing.T) {
 		t.Fatalf("written (%v)", err)
 	}
 }
+
+// A file magpie writes in a saved account's folder is made inside it and
+// renamed over the name: a link there, of the file's own name or of a
+// folder on the way, never has the bytes written where it leads.
+func TestClaudeAccountFileWrittenNeverThroughALink(t *testing.T) {
+	home := claudeHome(t)
+	dir := claudeAccountDir("write@example.com")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	was := []byte("the host's own\n")
+	host := outsideFile(t, home, "host-rc", was)
+	linkTo(t, host, filepath.Join(dir, ".credentials.json"))
+	if err := WriteClaudeAccountFile(filepath.Join(dir, ".credentials.json"), []byte(t386Creds)); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(host); string(b) != string(was) {
+		t.Fatalf("written through the link: %s", b)
+	}
+	if fi, err := os.Lstat(filepath.Join(dir, ".credentials.json")); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("not a file of its own: %v %v", fi, err)
+	}
+
+	outside := filepath.Join(home, "outside-projects")
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkTo(t, outside, filepath.Join(dir, "projects"))
+	if err := WriteClaudeAccountFile(filepath.Join(dir, "projects", "-w", "s.jsonl"), []byte("{}\n")); err == nil {
+		t.Error("written through a folder linked out of the account's")
+	}
+	if ents, _ := os.ReadDir(outside); len(ents) != 0 {
+		t.Fatalf("written outside: %v", ents)
+	}
+}

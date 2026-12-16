@@ -3546,7 +3546,7 @@ func cutSessionWhere(dirs []string, sid, what string, at func(b []byte, last boo
 	for deadline := time.Now().Add(cutWait); ; time.Sleep(20 * time.Millisecond) {
 		last := time.Now().After(deadline)
 		for _, dir := range dirs {
-			b, err := os.ReadFile(filepath.Join(dir, sid+".jsonl"))
+			b, err := sessionRead(filepath.Join(dir, sid+".jsonl")) // flyingfish: claudectr
 			if err != nil {
 				continue
 			}
@@ -3557,9 +3557,7 @@ func cutSessionWhere(dirs []string, sid, what string, at func(b []byte, last boo
 			id := bridgesid.New() // the copy is the bridge's too
 			lines := bytes.ReplaceAll(b[:end], []byte(`"sessionId":"`+sid+`"`), []byte(`"sessionId":"`+id+`"`))
 			// a name no one has: nothing reads it before the run starts
-			path := filepath.Join(dir, id+".jsonl")
-			if err := os.WriteFile(path, lines, 0o600); err != nil {
-				_ = os.Remove(path)
+			if err := sessionWrite(filepath.Join(dir, id+".jsonl"), lines); err != nil { // flyingfish: claudectr
 				return "", err
 			}
 			return id, nil
@@ -3607,7 +3605,7 @@ func cutBefore(b, mark []byte, uuid string) int {
 // saved says its session's file is still there.
 func (s *savedSession) saved() bool {
 	for _, dir := range s.sessions {
-		if _, err := os.Stat(filepath.Join(dir, s.session+".jsonl")); err == nil {
+		if _, err := sessionStat(filepath.Join(dir, s.session+".jsonl")); err == nil { // flyingfish: claudectr
 			return true
 		}
 	}
@@ -3617,7 +3615,7 @@ func (s *savedSession) saved() bool {
 // size is how long its session's file is, 0 when it isn't there.
 func (s *savedSession) size() int64 {
 	for _, dir := range s.sessions {
-		if fi, err := os.Stat(filepath.Join(dir, s.session+".jsonl")); err == nil {
+		if fi, err := sessionStat(filepath.Join(dir, s.session+".jsonl")); err == nil { // flyingfish: claudectr
 			return fi.Size()
 		}
 	}

@@ -343,7 +343,7 @@ func claudeSavedDir(user string) (string, error) {
 	// be read back over it the next look. Nothing there, this removes
 	// nothing.
 	clearClaudeDir(dir)
-	if err := writePrivate(filepath.Join(dir, ".credentials.json"), append(b, '\n')); err != nil {
+	if err := WriteClaudeAccountFile(filepath.Join(dir, ".credentials.json"), append(b, '\n')); err != nil {
 		return "", err
 	}
 	// who it is, as Claude Code keeps it beside a sign-in it made
@@ -379,7 +379,7 @@ func claudeOnboarded(dir string, acct map[string]any) {
 			m["oauthAccount"] = acct
 		}
 		pb, _ := json.MarshalIndent(m, "", "  ")
-		_ = writePrivate(profile, append(pb, '\n'))
+		_ = WriteClaudeAccountFile(profile, append(pb, '\n'))
 		return
 	}
 	if err != nil {
@@ -399,7 +399,7 @@ func claudeOnboarded(dir string, acct map[string]any) {
 	if err != nil {
 		return
 	}
-	_ = writePrivate(profile, append(pb, '\n'))
+	_ = WriteClaudeAccountFile(profile, append(pb, '\n'))
 }
 
 // claudeTrustMu keeps two runs' ClaudeTrustFolder from writing one
@@ -475,7 +475,7 @@ func ClaudeTrustFolder(dir string, keys ...string) error {
 	if err != nil {
 		return err
 	}
-	return writePrivate(profile, append(pb, '\n'))
+	return WriteClaudeAccountFile(profile, append(pb, '\n'))
 }
 
 // syncClaudeDir brings the saved Claude login l up to what Claude Code
