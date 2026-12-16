@@ -139,12 +139,20 @@ func TestGrowthSessionsCapRefusesWhenEveryAccountIsAtIt(t *testing.T) {
 	provider.All()
 	growthUsage(t, map[string]float64{"me@example.com": 10, "spare@example.com": 10}, nil)
 	growthSessionsDefault(t, new(1))
-	usedAgo(t, "codex", "spare@example.com", 24*time.Hour) // ramping up, held by the policy
+	// spare is signed in with no day added (provider.All writes none), which
+	// the policy reads as an account from before and holds to no cap; used
+	// 24 hours ago it is ramping up and held, as me is by its sign-in
+	usedAgo(t, "codex", "spare@example.com", 24*time.Hour)
+	for _, u := range []string{"me@example.com", "spare@example.com"} {
+		if n := (provider.Provider{ID: "codex", Account: &provider.Account{User: u}}).SessionsCap(u, time.Now()); n != 1 {
+			t.Fatalf("%s's cap: %d, want 1", u, n)
+		}
+	}
 	if got := sessionsTried(t, b, sessionsBody("one", false)); got != "acct-1" {
-		t.Fatalf("the first conversation: %s", got)
+		t.Fatalf("the first conversation: %s, want acct-1", got)
 	}
 	if got := sessionsTried(t, b, sessionsBody("two", false)); got != "acct-2" {
-		t.Fatalf("the second conversation: %s", got)
+		t.Fatalf("the second conversation: %s, want acct-2", got)
 	}
 	b.mu.Lock()
 	b.tried = nil
