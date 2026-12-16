@@ -44,26 +44,26 @@ func (c Config) SignInInContainer() bool {
 }
 
 // NewSignIn is the container a new Claude account signs in in, nil when
-// sign-ins run on this machine: the feature is off, or signIn is unset on a
-// host that runs no container. With the feature on, unset is "container":
-// an account's every operation runs in its own container (T-385), the
-// sign-in among them. A value that is neither is an error, never a sign-in
-// on this machine. The container is made only as a sign-in runs (Prepare,
-// then the login shim).
+// sign-ins run on this machine: the feature is off, or this host runs no
+// container and signIn doesn't ask for one. With the feature on here, unset
+// is "container": an account's every operation runs in its own container
+// (T-385), the sign-in among them. A value that is neither is an error,
+// never a sign-in on this machine. The container is made only as a sign-in
+// runs (Prepare, then the login shim).
 func NewSignIn(c Config) (*LoginSpec, error) {
 	if !c.Enabled {
 		return nil, nil
 	}
-	if c.SignIn != "" && c.SignIn != "container" {
-		return nil, fmt.Errorf("%s: signIn is \"container\" (or unset, which is the same), not %q", Path(), c.SignIn)
-	}
 	if !HostOK {
-		if c.SignIn == "" {
+		if c.SignIn != "container" {
 			// no container can run here: the sign-in is this machine's, as
 			// it was before the default (macOS and Windows run none)
 			return nil, nil
 		}
 		return nil, errors.New("Claude accounts sign in in containers on a Linux host only")
+	}
+	if c.SignIn != "" && c.SignIn != "container" {
+		return nil, fmt.Errorf("%s: signIn is \"container\" (or unset, which is the same), not %q", Path(), c.SignIn)
 	}
 	spec := builtin().over(c.Defaults)
 	spec.uidSet, spec.gidSet = c.Defaults.UID != nil, c.Defaults.GID != nil

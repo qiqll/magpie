@@ -526,9 +526,9 @@ func loginSpec(t *testing.T, c Config) *LoginSpec {
 // A file that turns the containers on signs a new account in in one,
 // whether signIn says "container" or leaves it unset: an account's every
 // operation runs in its own docker (T-385). With the feature off the
-// sign-in is this machine's, as before, and so it is with signIn unset on a
-// machine that runs no container; a value that is neither is an error,
-// never a sign-in on this machine.
+// sign-in is this machine's, as before, and so it is on a machine that runs
+// no container unless signIn asks for one; there a value that is neither is
+// an error, never a sign-in on this machine.
 func TestCtrNewSignInWithTheFeatureOnOrDefaultsToAContainer(t *testing.T) {
 	ctrDocker(t)
 	ctrToolsHere(t, "1.2.3")
@@ -540,6 +540,9 @@ func TestCtrNewSignInWithTheFeatureOnOrDefaultsToAContainer(t *testing.T) {
 		if !strings.HasSuffix(l.Network, "-signin") {
 			t.Fatalf("signIn %q: network %q", c.SignIn, l.Network)
 		}
+		if !c.SignInInContainer() {
+			t.Fatalf("signIn %q: status doesn't say the sign-in is in a container", c.SignIn)
+		}
 	}
 	if l, err := NewSignIn(Config{SignIn: "container"}); l != nil || err != nil {
 		t.Fatalf("the feature off: %v %v", l, err)
@@ -547,11 +550,21 @@ func TestCtrNewSignInWithTheFeatureOnOrDefaultsToAContainer(t *testing.T) {
 	if l, err := NewSignIn(Config{Enabled: true, SignIn: "host"}); l != nil || err == nil {
 		t.Fatalf("an unknown signIn: %v %v", l, err)
 	}
+	for _, c := range []Config{{SignIn: "container"}, {Enabled: true, SignIn: "host"}} {
+		if c.SignInInContainer() {
+			t.Fatalf("%+v: status says the sign-in is in a container", c)
+		}
+	}
 	was := HostOK
 	HostOK = false
 	t.Cleanup(func() { HostOK = was })
-	if l, err := NewSignIn(Config{Enabled: true}); l != nil || err != nil {
-		t.Fatalf("unset where no container runs: %v %v", l, err)
+	for _, s := range []string{"", "host"} {
+		if l, err := NewSignIn(Config{Enabled: true, SignIn: s}); l != nil || err != nil {
+			t.Fatalf("signIn %q where no container runs: %v %v", s, l, err)
+		}
+		if (Config{Enabled: true, SignIn: s}).SignInInContainer() {
+			t.Fatalf("signIn %q where no container runs: status says one", s)
+		}
 	}
 	if l, err := NewSignIn(Config{Enabled: true, SignIn: "container"}); l != nil || err == nil {
 		t.Fatalf("a container asked for where none runs: %v %v", l, err)

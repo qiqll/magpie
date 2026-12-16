@@ -5,13 +5,13 @@ instead of on this machine: one long-running container per account, on a
 Linux host with rootless docker. Its turns (`-p` and the interactive mode),
 its warm-ups and model tests, its `/usage` reads and its sign-in all run in
 a container: the account's own for its runs, a one-off one for its sign-in
-(see Sign-in in a container, below), so nothing of it runs on the host. The
-account's config folder is mounted into the container, and Claude Code
-inside keeps the sign-in fresh as it does on the host. The user's own
-account (Claude Code's own `~/.claude`) never runs in a container. So while
-the containers are on, a Claude sign-in here is never made Claude Code's
-own: the account is saved as magpie's own, and its entry in the file is
-turned on with it (see Signing in an account, below).
+(see Sign-in in a container, below). The account's config folder is
+mounted into the container, and Claude Code inside keeps the sign-in fresh
+as it does on the host. The user's own account (Claude Code's own
+`~/.claude`) never runs in a container. So while the containers are on, a
+Claude sign-in here is never made Claude Code's own: the account is saved
+as magpie's own, and its entry in the file is turned on with it (see
+Signing in an account, below).
 
 Phases 1 to 3 of the design are what this page describes: the runs in
 containers, and the containers kept in step with the accounts
@@ -36,7 +36,7 @@ the containers' state in the window.
   docker).
   `image`, `network`, `docker` (`cli`, `context`, `host`), `callback`
   (`auto` or `host:port`) and `signIn` (`container`; unset is the same while
-  `enabled` is on a host that runs the containers, and any other value is
+  `enabled` is on a host that runs the containers, where any other value is
   refused) apply to all.
 - A file that can't be read or parsed is an error for every saved
   account's run, never "off" (`claudectr.Load`).
@@ -447,10 +447,10 @@ input. A sign-in canceled sends the shim SIGTERM, which removes the
 container. `signIn` says so, and so does leaving it unset while the feature
 is on: a sign-in on this machine with the containers on is what the
 standard leaves out (T-385). Only a host that runs no container (not Linux)
-takes an unset `signIn` as this machine's Claude Code, where none can run
-one; a value that is neither `container` nor unset is refused. A container
-that can't be had, or a file that can't be read, is the sign-in's error,
-never a sign-in on this machine.
+takes a `signIn` other than `container` as this machine's Claude Code,
+where none can run one; on a Linux host a value that is neither `container`
+nor unset is refused. A container that can't be had, or a file that can't
+be read, is the sign-in's error, never a sign-in on this machine.
 
 ### Signing in an account
 

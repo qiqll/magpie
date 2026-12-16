@@ -47,8 +47,9 @@ type Config struct {
 	// SignIn is where a new Claude account signs in: "container" for a
 	// one-off container of Defaults (the code its page shows pasted), and
 	// unset is the same while Enabled is on a host that runs the
-	// containers (NewSignIn). On a host that runs none, unset is this
-	// machine's Claude Code; any other value is refused.
+	// containers (NewSignIn). On a host that runs none, anything but
+	// "container" is this machine's Claude Code; elsewhere another value
+	// is refused.
 	SignIn   string `json:"signIn,omitempty"`
 	Defaults Spec   `json:"defaults"`
 	// Accounts are by the account's email, each over Defaults
