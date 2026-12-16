@@ -7,10 +7,16 @@ package provider
 // (AgentsOwn), so the first account signed in in container mode was the
 // one account the containers never covered. Its entry in
 // claude-containers.json is turned on with it, as `magpie claude-ctr
-// enable` would, so its first run is in its container.
+// enable` would, so its first run is in its container. Claude Code itself
+// is never signed in to an account whose runs are in its container here,
+// by any of the ways it can be (a switch, "keep signed in to", "make
+// first"): the two are one place at a time.
+//
+// The hooks in other files are marked "flyingfish: claudectr"
+// (internal/gateway's TestCtrHooksPresent).
 
 import (
-	"log"
+	"fmt"
 	"strings"
 
 	"github.com/yetone/magpie/internal/claudectr"
@@ -29,31 +35,52 @@ func claudeCtrRuns() bool {
 	return err != nil || c.Enabled
 }
 
-// claudeCtrTake turns the signed-in account's container on, as `magpie
-// claude-ctr enable <email>` does. An account the file already names
-// keeps its entry, on or off: that is the user's own setting. A file that
-// can't be read, or that leaves the containers off, has its account saved
-// and run on this machine, as before.
-func claudeCtrTake(user string) {
+// claudeCtrRunsFor is whether user's runs go in its own container here.
+func claudeCtrRunsFor(user string) bool {
 	if !claudectr.HostOK || strings.TrimSpace(user) == "" {
-		return
+		return false
 	}
 	c, err := claudectr.Load()
 	if err != nil || !c.Enabled {
-		return
+		return false
 	}
-	key := claudectr.AccountKey(user)
-	for k := range c.Accounts {
-		if strings.EqualFold(k, user) || claudectr.AccountKey(k) == key {
-			return
+	_, _, on := c.For(claudeAccountDir(user))
+	return on
+}
+
+// claudeCtrTake turns the signed-in account's container on, as `magpie
+// claude-ctr enable <email>` does, and is the sign-in's error when it
+// can't: the account isn't saved then, rather than saved and run on this
+// machine with nothing said. An account the file already names keeps its
+// entry, on or off: that is the user's own setting. With the containers
+// off, nothing is written.
+func claudeCtrTake(user string) error {
+	if !claudectr.HostOK || strings.TrimSpace(user) == "" {
+		return nil
+	}
+	err := claudectr.Update(func(c *claudectr.Config) error {
+		if !c.Enabled {
+			return nil
 		}
+		if _, ok := c.Entry(user); ok {
+			return nil
+		}
+		on := true
+		if c.Accounts == nil {
+			c.Accounts = map[string]claudectr.Spec{}
+		}
+		c.Accounts[user] = claudectr.Spec{Enabled: &on}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("%s's container couldn't be turned on in %s: %w — nothing was saved; fix the file and sign in again", user, claudectr.Path(), err)
 	}
-	on := true
-	if c.Accounts == nil {
-		c.Accounts = map[string]claudectr.Spec{}
-	}
-	c.Accounts[user] = claudectr.Spec{Enabled: &on}
-	if err := claudectr.Save(c); err != nil {
-		log.Printf("claude-ctr: %s's container not turned on: %v (its runs stay on this machine)", user, err)
-	}
+	return nil
+}
+
+// errClaudeCtrSwitch refuses to put an account Claude Code runs in its
+// own container into Claude Code's own sign-in on this machine, where its
+// runs would go instead.
+func errClaudeCtrSwitch(user string) error {
+	return fmt.Errorf("%s runs in its own container here, so Claude Code can't be signed in to it on this machine: turn its container off first (magpie claude-ctr disable %s)", user, user)
 }

@@ -39,7 +39,14 @@ the containers' state in the window.
   account's run, never "off" (`claudectr.Load`).
 - `magpie claude-ctr status|enable <email>|disable [<email>]|recreate
   <email>|image build|tools update [--magpie <file>]` edits and reads it
-  (`internal/cli/claude_ctr_cli.go`). The window shows it and sets
+  (`internal/cli/claude_ctr_cli.go`). An account is named by its whole
+  name, a Team or Enterprise seat's `me@x.com · Acme` included; its email
+  alone names that seat while only one entry has it (`Config.Entry`), and
+  is the name a new account's entry is made under. Every change of the
+  file is `claudectr.Update`: a read, a change and a write under a lock
+  beside it, so a sign-in turning an account's container on and a
+  `magpie claude-ctr` in another window don't lose each other's change.
+  The window shows it and sets
   nothing (see The window).
 
 ## Runtime path
@@ -443,16 +450,39 @@ Were it Claude Code's own, it would run on this machine and in no
 container (`AgentsOwn`), so the first account signed in in container mode
 was the one account the containers never covered. An account the file
 already names keeps its entry, on or off: that is the user's own setting.
-A file that can't be read is unknown, and the sign-in still keeps out of
-`~/.claude`, since every saved account's run is refused on such a file
-rather than started on this machine. With the containers off, or on
-another system (`HostOK`), the first account signed in is Claude Code's
-own as before; an account signed in before the containers were on is
-Claude Code's own too, and is left in `~/.claude` as it is.
+
+The entry is written before the account is saved, and failing to write it
+makes the sign-in fail with nothing saved: a file that can't be read is an
+error then (it counts as on, since every saved account's run is refused on
+such a file rather than started on this machine), and so is one that can't
+be written. The alternative, an account saved and run on this machine with
+the file's error only in the log, is what the sign-in refuses. It checks
+this host and the file, not the daemon: on a host whose docker isn't
+answering, the account's runs fail until it is back (`magpie claude-ctr
+enable` asks `HostReady` before turning an account on; a sign-in can't
+wait on it under the sign-in's lock).
+
+With the containers off, or on another system (`HostOK`), the first
+account signed in is Claude Code's own as before, and the file is not
+touched. An account signed in before the containers were on stays where it
+was: the first one is Claude Code's own, left in `~/.claude` as it is, and
+the others are magpie's own, run on this machine until the file turns
+their containers on.
+
+Claude Code itself is not signed in to an account whose runs are in its
+container here — the switch, `magpie accounts use`, "keep signed in to
+this account", "make first" and magpie's own switch to a spare all refuse
+it and say to turn the container off first (`errClaudeCtrSwitch`,
+`claudeCtrRunsFor`; the guards in `switchSavedLogin`, `NextLogin`,
+`SetKeepLoginAs`, `arrangeLoginsAs` and `signInToFirst`). Signed in to it,
+its runs would go on this machine instead, in no container.
+
 `TestClaudeFirstSignInWithContainersOnIsMagpiesOwn`,
-`TestClaudeFirstSignInWithContainersOffIsClaudeCodesOwn` and
-`TestClaudeSignInKeepsTheContainersOwnSetting`
-(`internal/provider/claude_ctr_own_test.go`) exercise each.
+`TestClaudeFirstSignInWithContainersOffIsClaudeCodesOwn`,
+`TestClaudeSignInKeepsTheContainersOwnSetting`,
+`TestClaudeSwitchToAContainerAccountIsRefused` and
+`TestClaudeCtrTakeWritesNothingOnAFileThatCantBeRead`
+(`internal/provider/claude_ctr_own_test.go`) exercise these.
 
 ## The window
 

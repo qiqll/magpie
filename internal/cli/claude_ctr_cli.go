@@ -77,33 +77,36 @@ func claudeCtrCmd(args []string) error {
 // claudeCtrSet turns an account's container on or off (email "" with off:
 // all of them), keeping the file's other settings.
 func claudeCtrSet(email string, on bool) error {
-	c, err := claudectr.Load()
-	if err != nil {
-		return err
+	if on && email != "" {
+		c, err := claudectr.Load()
+		if err != nil {
+			return err
+		}
+		// magpie in a container whose folders docker's host sees
+		// elsewhere: no account turned on to fail every run
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err = claudectr.HostReady(ctx, c)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("%s isn't turned on: %w", email, err)
+		}
 	}
-	if email == "" {
-		c.Enabled = false
-	} else {
+	// the entry the account has, a Team or Enterprise seat named by its
+	// email alone included; a new account is kept under the name given
+	name := strings.TrimSpace(email)
+	if err := claudectr.Update(func(c *claudectr.Config) error {
+		if email == "" {
+			c.Enabled = false
+			return nil
+		}
 		if on {
-			// magpie in a container whose folders docker's host sees
-			// elsewhere: no account turned on to fail every run
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			err := claudectr.HostReady(ctx, c)
-			cancel()
-			if err != nil {
-				return fmt.Errorf("%s isn't turned on: %w", email, err)
-			}
 			c.Enabled = true
 		}
-		key := ""
-		for k := range c.Accounts {
-			if strings.EqualFold(k, email) {
-				key = k
-			}
+		key, ok := c.Entry(email)
+		if !ok {
+			key = name
 		}
-		if key == "" {
-			key = strings.TrimSpace(email)
-		}
+		name = key
 		if c.Accounts == nil {
 			c.Accounts = map[string]claudectr.Spec{}
 		}
@@ -111,17 +114,17 @@ func claudeCtrSet(email string, on bool) error {
 		v := on
 		s.Enabled = &v
 		c.Accounts[key] = s
-	}
-	if err := claudectr.Save(c); err != nil {
+		return nil
+	}); err != nil {
 		return err
 	}
 	switch {
 	case email == "":
 		fmt.Println(green.Render("✓"), "every Claude account runs on this machine again", muted.Render("("+claudectr.Path()+")"))
 	case on:
-		fmt.Println(green.Render("✓"), email, "runs in its own container from its next run", muted.Render("("+claudectr.Path()+")"))
+		fmt.Println(green.Render("✓"), name, "runs in its own container from its next run", muted.Render("("+claudectr.Path()+")"))
 	default:
-		fmt.Println(green.Render("✓"), email, "runs on this machine again", muted.Render("("+claudectr.Path()+")"))
+		fmt.Println(green.Render("✓"), name, "runs on this machine again", muted.Render("("+claudectr.Path()+")"))
 	}
 	return nil
 }
@@ -133,6 +136,9 @@ func claudeCtrRecreate(email string) error {
 	}
 	// by its name alone: a container is removed whatever the tools or
 	// the settings are now
+	if key, ok := c.Entry(email); ok {
+		email = key
+	}
 	t := claudectr.ContainerOf(c, email)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

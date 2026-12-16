@@ -9,7 +9,9 @@ package provider
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/yetone/magpie/internal/claudectr"
 )
@@ -81,11 +83,13 @@ func TestClaudeFirstSignInWithContainersOnIsMagpiesOwn(t *testing.T) {
 }
 
 // With the containers off, a first sign-in is Claude Code's own as before:
-// no file means container mode is off.
+// the state `magpie claude-ctr disable` leaves, an entry still on in the
+// file included.
 func TestClaudeFirstSignInWithContainersOffIsClaudeCodesOwn(t *testing.T) {
 	claudeHome(t)
 	noAnthropic(t)
 	forgetAccountCaches()
+	ctrContainers(t, `{"enabled": false, "accounts": {"own@example.com": {"enabled": true}}}`)
 	fakeClaudeLogin(t, fakeClaudeAccount{email: "own@example.com", plan: "pro", refresh: "sk-ant-ort01-own"}, "", false)
 
 	st, err := StartSignIn("claude")
@@ -100,6 +104,9 @@ func TestClaudeFirstSignInWithContainersOffIsClaudeCodesOwn(t *testing.T) {
 	}
 	if !claudeCodeOwnCredential() {
 		t.Fatal("the first sign-in is not Claude Code's own")
+	}
+	if c := mustConfig(t); c.Accounts["own@example.com"].Enabled == nil || !*c.Accounts["own@example.com"].Enabled {
+		t.Fatalf("the user's own entry was changed: %+v", c.Accounts)
 	}
 }
 
@@ -139,4 +146,59 @@ func mustConfig(t *testing.T) claudectr.Config {
 		t.Fatal(err)
 	}
 	return c
+}
+
+// With the containers on, Claude Code itself is not signed in to an
+// account whose runs are in its own container: that would run them on this
+// machine. With its entry off, it is signed in as any other saved account.
+func TestClaudeSwitchToAContainerAccountIsRefused(t *testing.T) {
+	home := claudeHome(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	noAnthropic(t)
+	claudeSignIn(t, home, time.Now().Add(time.Hour))
+	writeFile(t, filepath.Join(home, ".claude.json"), map[string]any{"oauthAccount": map[string]any{"emailAddress": "own@example.com"}})
+	ctrContainers(t, `{"enabled": true, "accounts": {"boxed@example.com": {"enabled": true}}}`)
+	far := time.Now().Add(24 * time.Hour).UnixMilli()
+	writeFile(t, loginsPath(), []map[string]any{
+		{"agent": "claude", "user": "boxed@example.com", "plan": "max", "on": true, "seen": time.Now().Add(-time.Hour).UTC(),
+			"profile": map[string]any{"emailAddress": "boxed@example.com"},
+			"auth":    map[string]any{"claudeAiOauth": map[string]any{"accessToken": "tok-boxed", "refreshToken": "r-boxed", "expiresAt": far}}},
+	})
+	ForgetAccounts()
+	err := SwitchLogin("claude", "boxed@example.com")
+	if err == nil || !strings.Contains(err.Error(), "runs in its own container") {
+		t.Fatalf("a switch to a container account: %v", err)
+	}
+	if u := InUseLogin("claude"); u != "own@example.com" {
+		t.Fatalf("Claude Code moved to %q", u)
+	}
+	// its entry off, the switch is a switch again
+	off := false
+	if err := claudectr.Update(func(c *claudectr.Config) error {
+		c.Accounts["boxed@example.com"] = claudectr.Spec{Enabled: &off}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ForgetAccounts()
+	if err := SwitchLogin("claude", "boxed@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if u := InUseLogin("claude"); u != "boxed@example.com" {
+		t.Fatalf("Claude Code on %q", u)
+	}
+}
+
+// A file that can't be read writes nothing and saves no account: the
+// sign-in that would have turned its container on fails instead.
+func TestClaudeCtrTakeWritesNothingOnAFileThatCantBeRead(t *testing.T) {
+	claudeHome(t)
+	const bad = `{"enabled": tru`
+	ctrContainers(t, bad)
+	if err := claudeCtrTake("x@example.com"); err == nil || !strings.Contains(err.Error(), "claude-containers.json") {
+		t.Fatalf("an unreadable file: %v", err)
+	}
+	if b, err := os.ReadFile(claudectr.Path()); err != nil || string(b) != bad {
+		t.Fatalf("the file was written: %q, %v", b, err)
+	}
 }

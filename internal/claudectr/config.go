@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/yetone/magpie/internal/filelock"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/settings"
 )
@@ -180,17 +181,35 @@ func Load() (Config, error) {
 	return c, nil
 }
 
-// Save writes c, through a temp file renamed over the old.
+// Save writes c, through a temp file of its own, synced, renamed over the
+// old: two magpies saving at once (a sign-in and `magpie claude-ctr` in
+// another window) never publish each other's half-written file.
 func Save(c Config) error {
 	b, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(Path()), 0o700); err != nil {
+	dir := filepath.Dir(Path())
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp := Path() + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+	f, err := os.CreateTemp(dir, ".claude-containers-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.Write(append(b, '\n')); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	if err := os.Rename(tmp, Path()); err != nil {
@@ -198,6 +217,23 @@ func Save(c Config) error {
 		return err
 	}
 	return nil
+}
+
+// Update reads the file, lets f change it and saves it, all under the lock
+// of a file beside it: a sign-in turning an account's container on and a
+// `magpie claude-ctr` run in another window don't lose each other's
+// change, and a file that can't be read is an error with nothing written.
+func Update(f func(*Config) error) error {
+	unlock, _ := filelock.Lock(Path()+".lock", filelock.Wait)
+	defer unlock()
+	c, err := Load()
+	if err != nil {
+		return err
+	}
+	if err := f(&c); err != nil {
+		return err
+	}
+	return Save(c)
 }
 
 // AccountKey is the name of a saved account's config directory
@@ -210,6 +246,31 @@ func AccountKey(email string) string {
 func sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
+}
+
+// Entry is the accounts key that names user in c: the account's name whole
+// (AccountKey), or a Team or Enterprise seat named by its email alone
+// ("me@x.com · Acme"), which is one account while only one seat has that
+// email. "" and false when c names no such account.
+func (c Config) Entry(user string) (string, bool) {
+	user = strings.TrimSpace(user)
+	if user == "" {
+		return "", false
+	}
+	key := AccountKey(user)
+	var seats []string
+	for k := range c.Accounts {
+		if AccountKey(k) == key {
+			return k, true
+		}
+		if email, _, seat := strings.Cut(k, " · "); seat && strings.EqualFold(strings.TrimSpace(email), user) {
+			seats = append(seats, k)
+		}
+	}
+	if len(seats) == 1 {
+		return seats[0], true
+	}
+	return "", false
 }
 
 // For is the spec of the account whose config directory is configDir,

@@ -133,8 +133,10 @@ func arrangeLoginsAs(agent, stored string, order []string) error {
 	err := writeLogins(ls)
 	loginsMu.Unlock()
 	// kept signed in to an account of the user's choosing, the order is
-	// the gateway's alone: the sign-in stays (#524)
-	if err != nil || first.Active || keptAs(agent) != "" {
+	// the gateway's alone: the sign-in stays (#524). So does it for an
+	// account whose runs are in its own container (switchSavedLogin):
+	// Claude Code on this machine would run them here
+	if err != nil || first.Active || keptAs(agent) != "" || agent == "claude" && claudeCtrRunsFor(order[0]) {
 		return err
 	}
 	if err = SwitchLogin(agent, order[0]); err == nil {

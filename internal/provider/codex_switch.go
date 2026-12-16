@@ -296,16 +296,22 @@ func NextLogin(ctx context.Context, agent string) (from, to string, back, ok boo
 	var first *Login
 	ls := Logins(agent)
 	for i, l := range ls {
-		switch {
-		case l.Active:
+		if l.Active {
 			from = l.User
-		case l.Returns && switchable(l):
+			continue
+		}
+		// never one whose runs are in its own container here: Claude Code
+		// signed in to it would run them on this machine (switchSavedLogin)
+		if agent == "claude" && claudeCtrRunsFor(l.User) { // flyingfish: claudectr
+			continue
+		}
+		if l.Returns && switchable(l) {
 			first = &ls[i]
 		}
 		// never one Codex keeps signed in in another folder (switchSavedLogin)
 		// nor one added by a setup-token, which Claude Code can't be
 		// signed in to, nor one kept access token only (switchable)
-		if !l.Active && l.On && l.Lapsed == "" && switchable(l) {
+		if l.On && l.Lapsed == "" && switchable(l) {
 			spares = append(spares, l)
 		}
 	}
@@ -314,6 +320,11 @@ func NextLogin(ctx context.Context, agent string) (from, to string, back, ok boo
 	if as := keptAs(agent); as != "" {
 		i := slices.IndexFunc(ls, func(l Login) bool { return strings.EqualFold(l.User, as) })
 		if from == "" || strings.EqualFold(from, as) || i < 0 || ls[i].Lapsed != "" {
+			return "", "", false, false
+		}
+		if agent == "claude" && claudeCtrRunsFor(ls[i].User) { // flyingfish: claudectr
+			// kept on an account whose runs are in its container: it
+			// stays where it is
 			return "", "", false, false
 		}
 		return from, ls[i].User, true, true

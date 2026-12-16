@@ -49,3 +49,28 @@ func TestClaudeCtrEnableDisable(t *testing.T) {
 		}
 	}
 }
+
+// A Team seat's entry is named by its whole name ("me@x · Acme"): disable
+// by its email alone turns that entry off, rather than adding a second one
+// and saying it did while the seat's runs stay in its container (T-372).
+func TestClaudeCtrSeatByItsEmail(t *testing.T) {
+	t.Cleanup(func() { _ = os.Remove(claudectr.Path()) })
+	const seat = "Me@x.io · Acme"
+	on := true
+	if err := claudectr.Save(claudectr.Config{Enabled: true, Accounts: map[string]claudectr.Spec{seat: {Enabled: &on}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := claudeCtrCmd([]string{"disable", "me@x.io"}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := claudectr.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, on := c.For(filepath.Join("claude-accounts", claudectr.AccountKey(seat))); on {
+		t.Fatalf("the seat's container is still on: %+v", c.Accounts)
+	}
+	if len(c.Accounts) != 1 {
+		t.Fatalf("entries %+v", c.Accounts)
+	}
+}

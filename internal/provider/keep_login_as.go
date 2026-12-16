@@ -116,6 +116,11 @@ func SetKeepLoginAs(id, user string) error {
 	if to.AccessOnly {
 		return fmt.Errorf(errCodexAccessOnlySwitch, to.User)
 	}
+	if p.ID == "claude" && claudeCtrRunsFor(to.User) { // flyingfish: claudectr
+		// its runs are in its container: kept signed in to it, Claude
+		// Code would run them on this machine
+		return errClaudeCtrSwitch(to.User)
+	}
 	if !p.KeepLogin || p.KeepLoginAs == "" {
 		// the order the gateway goes by now — the one signed in to
 		// first — is kept as the accounts' own, before the sign-in moves
@@ -185,6 +190,11 @@ func signInToFirst(agent string) error {
 		if (l.Active || l.On) && !l.Paused && l.Lapsed == "" && !l.Token && !l.AccessOnly {
 			if l.Active {
 				return nil
+			}
+			if agent == "claude" && claudeCtrRunsFor(l.User) { // flyingfish: claudectr
+				// its runs are in its container: Claude Code can't be
+				// signed in to it here (switchSavedLogin)
+				continue
 			}
 			return SwitchLogin(agent, l.User)
 		}
