@@ -99,6 +99,30 @@ func TestClaudeCtrSeatByItsEmail(t *testing.T) {
 	}
 }
 
+// The account Claude Code itself is signed in to, named by its email alone
+// while the file's only entry is a seat of that email, is still refused:
+// the seat and the personal account are two accounts, and it is the one
+// asked for (T-383, T-384).
+func TestClaudeCtrEnableByEmailOfASeatIsStillClaudeCodesOwn(t *testing.T) {
+	claudeCtrTestHome(t, "me@x.io")
+	claudeCtrSaved(t, "me@x.io", "me@x.io · Acme")
+	const seat = "Me@x.io · Acme"
+	off := false
+	if err := claudectr.Save(claudectr.Config{Enabled: true, Accounts: map[string]claudectr.Spec{seat: {Enabled: &off}}}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(claudectr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := claudeCtrCmd([]string{"enable", "me@x.io"}); err == nil || !strings.Contains(err.Error(), "sign Claude Code out of it first") {
+		t.Fatalf("enable of the personal account, named through a seat's email: %v", err)
+	}
+	if after, err := os.ReadFile(claudectr.Path()); err != nil || !bytes.Equal(before, after) {
+		t.Errorf("claude-containers.json changed: %q, %v", after, err)
+	}
+}
+
 // A setup-token account is saved under a name no email could be ("Claude
 // setup-token 1a2b…"): `magpie claude-ctr enable`, `disable` and `recreate`
 // find it by that name as they find an email, and a word that is no

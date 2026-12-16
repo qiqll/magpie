@@ -83,39 +83,39 @@ func ClaudeAccountHere(user string) (own, saved, known bool) {
 }
 
 // ClaudeAccountsNamed are the names of the Claude accounts word names, as
-// magpie has them saved: an account's whole name ("me@x.com · Acme"), the
-// email a Team or Enterprise seat alone is named by, and a setup-token
-// account's name ("Claude setup-token 1a2b…"), which is no email at all
-// (T-384). The whole name first: an account of its own beside a seat of its
-// email is the one its own name names, as claudectr.Config.Entry takes it;
-// only then the seats of the email, several of which leave the account
-// unknown to the caller. known says whether the saved accounts could be
-// read: false means a word missing from the list may be one that couldn't
-// be read, not no account.
+// magpie has them saved: an account's whole name ("me@x.com · Acme", a
+// setup-token account's "Claude setup-token 1a2b…", which is no email at
+// all, T-384), else — word an email alone — the Team or Enterprise seats
+// of that email, several of which leave the account unknown to the caller.
+// A seat's whole name never names the personal account of its email: the
+// two are two accounts. Read from logins.json as saved, nothing synced or
+// written. known says whether the saved accounts could be read: false means
+// a word missing from the list may be one that couldn't be read, not no
+// account.
 func ClaudeAccountsNamed(word string) (names []string, known bool) {
 	word = strings.TrimSpace(word)
-	if word == "" {
-		return nil, LoginsKnown()
-	}
 	if !LoginsKnown() {
 		return nil, false
 	}
-	ls := Logins("claude")
+	if word == "" {
+		return nil, true
+	}
+	ls := readLogins()
 	matching := func(by func(user string) bool) bool {
 		names = names[:0]
-		seen := map[string]bool{}
 		for _, l := range ls {
-			if l.Agent != "claude" || seen[l.User] || !by(l.User) {
-				continue
+			if l.Agent == "claude" && by(strings.TrimSpace(l.User)) && !slices.Contains(names, l.User) {
+				names = append(names, l.User)
 			}
-			seen[l.User] = true
-			names = append(names, l.User)
 		}
 		slices.Sort(names)
 		return len(names) > 0
 	}
-	if !matching(func(user string) bool { return strings.EqualFold(strings.TrimSpace(user), word) }) {
-		matching(func(user string) bool { return sameClaudeUser(user, word) })
+	if !matching(func(user string) bool { return strings.EqualFold(user, word) }) && !strings.Contains(word, " · ") {
+		matching(func(user string) bool {
+			email, _, seat := strings.Cut(user, " · ")
+			return seat && strings.EqualFold(strings.TrimSpace(email), word)
+		})
 	}
 	return names, true
 }

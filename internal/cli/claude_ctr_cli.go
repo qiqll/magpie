@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/yetone/magpie/internal/claudectr"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 const claudeCtrUsage = "usage: magpie claude-ctr [status]                   the Claude accounts that run in containers of their own, and their containers\n" +
@@ -40,14 +42,19 @@ func claudeCtrCmd(args []string) error {
 		if len(args) != 2 || !claudeCtrWord(args[1]) {
 			return fmt.Errorf("magpie claude-ctr enable takes the account's name\n%s", claudeCtrUsage)
 		}
+		// Claude Code's own sign-in on this machine (T-383), by the name
+		// given: an entry of a seat of its email is not what was asked for
+		if word := strings.TrimSpace(args[1]); provider.ClaudeCodeOwn(word) {
+			return errClaudeCtrOwn(word)
+		}
 		name, err := claudeCtrAccount(args[1])
-		if err != nil {
+		if errors.Is(err, errClaudeCtrNoAccount) && provider.ClaudeCodeSignedInUnknown() {
 			// Claude Code's own sign-in unread: the account may be that one,
 			// whose runs are here, in no container; never "no such account"
 			// on a guess (T-383)
-			if provider.ClaudeCodeSignedInUnknown() {
-				return errClaudeCtrOwnUnknown(strings.TrimSpace(args[1]))
-			}
+			return errClaudeCtrOwnUnknown(strings.TrimSpace(args[1]))
+		}
+		if err != nil {
 			return err
 		}
 		return claudeCtrSet(name, true)
@@ -129,10 +136,19 @@ func claudeCtrAccount(word string) (string, error) {
 		return "", fmt.Errorf("%s names %d accounts (%s): give the account's whole name", word, len(seats), strings.Join(seats, ", "))
 	}
 	if !known {
+		if settings.AccountDiscoveryOff() {
+			return "", fmt.Errorf("%s can't be looked up: magpie's account discovery is off (Settings), so the accounts saved are not read", word)
+		}
 		return "", fmt.Errorf("%s can't be looked up: magpie's saved Claude accounts (logins.json) can't be read", word)
 	}
-	return "", fmt.Errorf("no Claude account is named %q: magpie has none saved (`magpie accounts` lists the saved ones), and %s has no entry for it", word, claudectr.Path())
+	return "", fmt.Errorf("%w: magpie has none saved (`magpie accounts` lists the saved ones), and %s has no entry for it", errClaudeCtrNoAccount, word)
 }
+
+// errClaudeCtrNoAccount: the word names no account magpie has, neither an
+// entry of claude-containers.json nor a saved Claude sign-in. Only that
+// one: a file or logins.json that can't be read is another error, and
+// enable says so rather than that the account is missing.
+var errClaudeCtrNoAccount = errors.New("no Claude account is named")
 
 // claudeCtrSet turns an account's container on or off (an account of "" with
 // off: all of them), keeping the file's other settings. The account is

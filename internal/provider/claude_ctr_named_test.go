@@ -36,7 +36,11 @@ func TestClaudeAccountsNamed(t *testing.T) {
 		{tok, []string{tok}}, // no email, and found all the same
 		{"ME@X.IO", []string{"me@x.io"}},
 		{"me@x.io · acme", []string{"me@x.io · Acme"}},
+		// a seat's whole name never names the personal account of its email,
+		// nor a seat that isn't saved
+		{"me@x.io · Nope", nil},
 		{"team@x.io", []string{"team@x.io · Beta", "team@x.io · Gamma"}},
+		{"team@x.io · beta", []string{"team@x.io · Beta"}},
 		{"other@x.io", nil}, // another agent's account is no Claude account
 		{"nobody@x.io", nil},
 		{"", nil},
