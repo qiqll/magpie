@@ -202,13 +202,26 @@ func (p GrowthPolicy) SessionsCap() int {
 // the policy holds at once: its SessionsByPlan for that plan, else its
 // Sessions (T-366), 0 for no cap. A plan type is compared as PlanKey has
 // it, so "Pro" is named by "pro" too. An account whose plan is unknown
-// ("") follows Sessions, as every account did before.
+// ("") follows Sessions, as every account did before. A plan's number
+// outside 1 to GrowthSessionsMost (a settings.json written by hand, which
+// is read and never refused) is no number of its own: the account follows
+// Sessions, never no cap. The gateway asks it on every start, so a map
+// kept as EditGrowth keeps it (by PlanKey) is read with one lookup.
 func (p GrowthPolicy) SessionsFor(plan string) int {
-	if k := PlanKey(plan); k != "" {
-		for named, n := range p.SessionsByPlan {
-			if PlanKey(named) == k {
-				return n
+	if k := PlanKey(plan); k != "" && len(p.SessionsByPlan) > 0 {
+		n, ok := p.SessionsByPlan[k]
+		if !ok {
+			// a key not kept by PlanKey: the least of its spellings' keys,
+			// so two of them read the same on every request
+			least := ""
+			for named, v := range p.SessionsByPlan {
+				if named != k && PlanKey(named) == k && (least == "" || named < least) {
+					least, n, ok = named, v, true
+				}
 			}
+		}
+		if ok && n >= 1 && n <= GrowthSessionsMost {
+			return n
 		}
 	}
 	return p.SessionsCap()
@@ -590,7 +603,7 @@ func checkSessionsByPlan(m map[string]int) error {
 			return growthRefused("sessions_plan_name", nil, "a plan type with its own limit needs a name")
 		}
 		if utf8.RuneCountInString(name) > ProviderPlanMost {
-			return growthRefused("sessions_plan_name", vals{"plan": name}, "a plan type is up to %d characters, not %q", ProviderPlanMost, name)
+			return growthRefused("sessions_plan_long", vals{"plan": name}, "a plan type is up to %d characters, not %q", ProviderPlanMost, name)
 		}
 		if k := PlanKey(name); seen[k] != "" {
 			return growthRefused("sessions_plan_twice", vals{"plan": name, "first": seen[k]}, "the plan type %q has two limits, as %q and %q", name, seen[k], name)
@@ -605,11 +618,24 @@ func checkSessionsByPlan(m map[string]int) error {
 }
 
 // normalSessionsByPlan is m as it is kept (SessionsByPlan, T-366): a copy,
-// the plans as they were named, nil for none. What is wrong with one is
-// CheckGrowthShape's to refuse: a value dropped here would be a save that
-// meant a cap and kept none.
+// each plan under its PlanKey, nil for none. What is wrong with one is
+// CheckGrowthShape's to refuse, so nothing is dropped here (a value dropped
+// would be a save that meant a cap and kept none): a map with a plan it
+// can't key, or two spellings of one plan, is copied as it came, for the
+// check to name.
 func normalSessionsByPlan(m map[string]int) map[string]int {
-	return cloneSessionsByPlan(m)
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]int, len(m))
+	for plan, n := range m {
+		k := PlanKey(plan)
+		if _, twice := out[k]; k == "" || twice {
+			return cloneSessionsByPlan(m)
+		}
+		out[k] = n
+	}
+	return out
 }
 
 // NormalGrowthPolicies is own as it is kept: names trimmed, and each

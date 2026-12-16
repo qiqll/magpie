@@ -119,6 +119,7 @@ function growthWhy(e) {
     sessions: () => t("Conversations at once are 1 to 100, or none"),
     sessions_plan: () => t("{plan}: conversations at once are 1 to 100, or empty to follow the policy's", v),
     sessions_plan_name: () => t("A plan type with its own limit needs a name"),
+    sessions_plan_long: () => t("A plan type is up to 64 characters"),
     sessions_plan_twice: () => t("The plan type {plan} has two limits: leave one of {first} and {plan}", v),
     unreadable: () => t("magpie can't read {path}, so what it holds is unknown: {why}", { path: v.path, why: v.cause }),
     picked: () => t("{subs} picked the policy {policy}: pick another in its editor, or on its account's row, before deleting this one", v),

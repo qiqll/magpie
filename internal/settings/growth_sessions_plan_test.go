@@ -32,6 +32,21 @@ func TestGrowthSessionsFor(t *testing.T) {
 			t.Errorf("%q at once: %d, want %d", c.plan, got, c.want)
 		}
 	}
+	// a number a hand-written settings.json holds outside 1 to 100 is no
+	// number of its own: the account follows Sessions, never no cap
+	for _, bad := range []int{0, -1, GrowthSessionsMost + 1} {
+		if got := (GrowthPolicy{Sessions: &three, SessionsByPlan: map[string]int{"pro": bad}}).SessionsFor("pro"); got != 3 {
+			t.Errorf("pro at %d read as %d, want the policy's 3", bad, got)
+		}
+	}
+	// two spellings of one plan, written by hand, read the same each time:
+	// the least key's
+	twice := GrowthPolicy{SessionsByPlan: map[string]int{"Pro": 1, "PRO": 5}}
+	for range 20 {
+		if got := twice.SessionsFor("pro"); got != 5 {
+			t.Fatalf("Pro and PRO read %d, want PRO's 5", got)
+		}
+	}
 	// a plan named alone holds while Sessions is none
 	byPlan := GrowthPolicy{SessionsByPlan: map[string]int{"pro": 2}}
 	if got := byPlan.SessionsFor("pro"); got != 2 {
@@ -68,6 +83,7 @@ func TestGrowthSessionsByPlanChecked(t *testing.T) {
 		{"-1 at once", map[string]int{"pro": -1}, "sessions_plan"},
 		{"past the most", map[string]int{"pro": GrowthSessionsMost + 1}, "sessions_plan"},
 		{"no plan", map[string]int{" ": 1}, "sessions_plan_name"},
+		{"a plan too long", map[string]int{strings.Repeat("p", ProviderPlanMost+1): 1}, "sessions_plan_long"},
 		{"a plan twice", map[string]int{"Pro": 1, "pro": 2}, "sessions_plan_twice"},
 	}
 	for _, c := range bad {
@@ -100,14 +116,14 @@ func TestGrowthSessionsByPlanSaved(t *testing.T) {
 		t.Fatalf("saved and read back %+v", g)
 	}
 	b, err := os.ReadFile(Path())
-	if err != nil || !strings.Contains(string(b), `"sessionsByPlan"`) || !strings.Contains(string(b), `"Pro": 1`) {
+	if err != nil || !strings.Contains(string(b), `"sessionsByPlan"`) || !strings.Contains(string(b), `"pro": 1`) {
 		t.Fatalf("settings.json: %s %v", b, err)
 	}
 	// the page reads a copy: changing it changes nothing saved
 	all := Load().GrowthPoliciesAll()
 	for _, p := range all {
 		if p.ID == "few" {
-			p.SessionsByPlan["Pro"] = 9
+			p.SessionsByPlan["pro"] = 9
 		}
 	}
 	if g := Load().GrowthInEffect(); g.SessionsFor("pro") != 1 {

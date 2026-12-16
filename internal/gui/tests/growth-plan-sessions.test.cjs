@@ -3,13 +3,13 @@
 // the plan types the providers list each has an input under the policy's
 // own number, empty follows it; the policy is saved whole with them and
 // read back, and one out of 1 to 100 is said in the page's language with
-// the plan named, nothing saved. Chromium only here; no backend, the API
-// is faked.
+// the plan named, nothing saved. Every language, at a narrow and a wide
+// window, in each engine asked for; no backend, the API is faked here.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 const { strings } = require("./strings.cjs");
 const { watchSettingsReads, settingsDrawn } = require("./reader.cjs");
 
@@ -60,53 +60,55 @@ function server(lang, saves) {
   };
 }
 
-for (const lang of LANGS) {
-  const x = (s, a) => tr(lang, s, a);
-  for (const width of [420, 1000]) {
-    test(`chromium ${lang} ${width}: conversations at once by plan type are set, saved and refused`, async (t) => {
-      const saves = [];
-      const browser = await chromium.launch({ channel: "chromium" });
-      t.after(() => browser.close());
-      const page = await (await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: "reduce" })).newPage();
-      page.setDefaultTimeout(5000);
-      page.setDefaultNavigationTimeout(60000);
-      const errors = [];
-      page.on("pageerror", (e) => errors.push(e.message));
-      await page.route("**/*", server(lang, saves));
-      await watchSettingsReads(page);
+for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  for (const lang of LANGS) {
+    const x = (s, a) => tr(lang, s, a);
+    for (const width of [420, 1000]) {
+      test(`${engine} ${lang} ${width}: conversations at once by plan type are set, saved and refused`, async (t) => {
+        const saves = [];
+        const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+        t.after(() => browser.close());
+        const page = await (await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: "reduce" })).newPage();
+        page.setDefaultTimeout(5000);
+        page.setDefaultNavigationTimeout(60000);
+        const errors = [];
+        page.on("pageerror", (e) => errors.push(e.message));
+        await page.route("**/*", server(lang, saves));
+        await watchSettingsReads(page);
 
-      await page.goto("http://magpie.test/?view=settings&tab=growth");
-      await settingsDrawn(page);
-      const box = page.locator("#growthList .gp-plan-caps");
-      await box.waitFor();
-      assert.equal((await box.locator(".gp-lab").first().textContent()).trim(), x("By plan type"));
-      const pro = page.locator('#growthList .growth-sessions-plan[data-plan="pro"]');
-      const free = page.locator('#growthList .growth-sessions-plan[data-plan="free"]');
-      await pro.waitFor();
-      await free.waitFor();
-      // the row doesn't reach past the window
-      const past = await page.evaluate(() => Math.max(...[...document.querySelectorAll("#growthList .gp-plan-caps, #growthList .gp-plan-caps *")].map((e) => e.getBoundingClientRect().right)) - document.documentElement.clientWidth);
-      assert.ok(past <= 0.5, `the row reaches ${past}px past the window`);
-      // a limit a plan type typed is saved with the policy, whole
-      await pro.fill("2");
-      await free.fill("1");
-      await page.locator("#growthList .growth-save").click();
-      await until(() => saves.length === 1);
-      assert.deepEqual(saves[0].policies[0].sessionsByPlan, { pro: 2, free: 1 });
-      assert.equal(saves[0].policies[0].sessions, undefined);
-      // read back from the save's answer: the draft is gone (Save is shut
-      // again) and the policy the page shows is the one saved
-      await page.waitForFunction(() => document.querySelector("#growthList .growth-save")?.disabled === true);
-      assert.equal(await pro.inputValue(), "2");
-      assert.equal(await free.inputValue(), "1");
-      // one out of range is said with its plan, in the page's language, and
-      // nothing is sent
-      await pro.fill("0");
-      await page.locator("#growthList .growth-save").click();
-      await page.locator("#growthList .growth-head .sub.err").waitFor();
-      assert.equal((await page.locator("#growthList .growth-head .sub.err").textContent()).trim(), `Mine: ${x("{plan}: conversations at once are 1 to 100, or empty to follow the policy's", { plan: "pro" })}`);
-      assert.equal(saves.length, 1);
-      assert.deepEqual(errors, []);
-    });
+        await page.goto("http://magpie.test/?view=settings&tab=growth");
+        await settingsDrawn(page);
+        const box = page.locator("#growthList .gp-plan-caps");
+        await box.waitFor();
+        assert.equal((await box.locator(".gp-lab").first().textContent()).trim(), x("By plan type"));
+        const pro = page.locator('#growthList .growth-sessions-plan[data-plan="pro"]');
+        const free = page.locator('#growthList .growth-sessions-plan[data-plan="free"]');
+        await pro.waitFor();
+        await free.waitFor();
+        // the row doesn't reach past the window
+        const past = await page.evaluate(() => Math.max(...[...document.querySelectorAll("#growthList .gp-plan-caps, #growthList .gp-plan-caps *")].map((e) => e.getBoundingClientRect().right)) - document.documentElement.clientWidth);
+        assert.ok(past <= 0.5, `the row reaches ${past}px past the window`);
+        // a limit a plan type typed is saved with the policy, whole
+        await pro.fill("2");
+        await free.fill("1");
+        await page.locator("#growthList .growth-save").click();
+        await until(() => saves.length === 1);
+        assert.deepEqual(saves[0].policies[0].sessionsByPlan, { pro: 2, free: 1 });
+        assert.equal(saves[0].policies[0].sessions, undefined);
+        // read back from the save's answer: the draft is gone (Save is shut
+        // again) and the policy the page shows is the one saved
+        await page.waitForFunction(() => document.querySelector("#growthList .growth-save")?.disabled === true);
+        assert.equal(await pro.inputValue(), "2");
+        assert.equal(await free.inputValue(), "1");
+        // one out of range is said with its plan, in the page's language, and
+        // nothing is sent
+        await pro.fill("0");
+        await page.locator("#growthList .growth-save").click();
+        await page.locator("#growthList .growth-head .sub.err").waitFor();
+        assert.equal((await page.locator("#growthList .growth-head .sub.err").textContent()).trim(), `Mine: ${x("{plan}: conversations at once are 1 to 100, or empty to follow the policy's", { plan: "pro" })}`);
+        assert.equal(saves.length, 1);
+        assert.deepEqual(errors, []);
+      });
+    }
   }
 }
