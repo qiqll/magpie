@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -52,24 +54,24 @@ func TestClaudeTUIReplayGoesOnFromToolResults(t *testing.T) {
 			call("", "c2a", "c2b"), results(result("c2b", "R2b result"), result("c2a", "R2a result"))},
 			[]wantLine{
 				{"user", []string{"U0 first ask", `"data":"` + img + `"`}},
-				{"assistant", []string{`"text":"C1 words"`, `"id":"c1"`, `"name":"` + bridgeName("read") + `"`, `"input":{"path":"c1.txt"}`}},
-				{"user", []string{`"tool_use_id":"c1"`, `"text":"R1 result"`, `"data":"` + img + `"`}},
-				{"assistant", []string{`"id":"c2a"`, `"id":"c2b"`}},
-				{"user", []string{`"tool_use_id":"c2b"`, `"content":"R2b result"`, `"tool_use_id":"c2a"`}},
+				{"assistant", []string{`"text":"C1 words"`, `"id":"` + replayCallID("c1") + `"`, `"name":"` + bridgeName("read") + `"`, `"input":{"path":"c1.txt"}`}},
+				{"user", []string{`"tool_use_id":"` + replayCallID("c1") + `"`, `"text":"R1 result"`, `"data":"` + img + `"`}},
+				{"assistant", []string{`"id":"` + replayCallID("c2a") + `"`, `"id":"` + replayCallID("c2b") + `"`}},
+				{"user", []string{`"tool_use_id":"` + replayCallID("c2b") + `"`, `"content":"R2b result"`, `"tool_use_id":"` + replayCallID("c2a") + `"`}},
 			}, 0},
 		{"calls after a reply", []Message{
 			user("U0 first ask"), reply("A0 answer"), user("U1 second ask"), call("", "c1"), results(result("c1", "R1 result"))},
 			[]wantLine{
 				{"user", []string{"U0 first ask", "A0 answer", "U1 second ask", "conversation_history", "current_turn"}},
-				{"assistant", []string{`"id":"c1"`}},
-				{"user", []string{`"tool_use_id":"c1"`, "R1 result"}},
+				{"assistant", []string{`"id":"` + replayCallID("c1") + `"`}},
+				{"user", []string{`"tool_use_id":"` + replayCallID("c1") + `"`, "R1 result"}},
 			}, 0},
 		{"the user's words after the results", []Message{
 			user("U0 first ask"), call("", "c1"), results(result("c1", "R1 result"), Part{Kind: Text, Text: "W words with them"}), user("U2 newest ask")},
 			[]wantLine{
 				{"user", []string{"U0 first ask"}},
-				{"assistant", []string{`"id":"c1"`}},
-				{"user", []string{`"tool_use_id":"c1"`, "W words with them"}},
+				{"assistant", []string{`"id":"` + replayCallID("c1") + `"`}},
+				{"user", []string{`"tool_use_id":"` + replayCallID("c1") + `"`, "W words with them"}},
 			}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -156,7 +158,7 @@ func TestClaudeTUIReplayGoesOnFromToolResults(t *testing.T) {
 
 // A conversation whose calls aren't a turn Anthropic would take as one —
 // a call with no result after it, a result of another call, a call of a
-// tool the caller doesn't offer, an id the API refuses — is told as
+// tool the caller doesn't offer, a call with no id — is told as
 // before: in a two-line transcript after the last reply that calls no
 // tool, or whole when there is none.
 func TestClaudeTUIReplayCallsOnlyWhenAnswered(t *testing.T) {
@@ -177,7 +179,7 @@ func TestClaudeTUIReplayCallsOnlyWhenAnswered(t *testing.T) {
 			{Kind: ToolCall, ID: "c1", Name: "read"}, {Kind: ToolCall, ID: "c2", Name: "read"}}}, result("c1")}},
 		{"a result after words", []Message{user("U0"), call("c1", "read"), user("U1"), result("c1")}},
 		{"a tool not offered", []Message{user("U0"), call("c1", "write"), result("c1")}},
-		{"an id the API refuses", []Message{user("U0"), call("call.1:x", "read"), result("call.1:x")}},
+		{"a call with no id", []Message{user("U0"), call("", "read"), result("")}},
 		{"one id twice in the turn", []Message{user("U0"), call("c1", "read"), result("c1"), call("c1", "read"), result("c1")}},
 		{"arguments that aren't an object", []Message{user("U0"), {Role: "assistant", Parts: []Part{
 			{Kind: ToolCall, ID: "c1", Name: "read", Args: json.RawMessage(`[1]`)}}}, result("c1")}},
@@ -209,5 +211,96 @@ func TestClaudeTUIReplayCallsOnlyWhenAnswered(t *testing.T) {
 	s.discard()
 	if n := strings.Count(strings.TrimSpace(string(b)), "\n") + 1; n != 2 || len(s.since) != 3 {
 		t.Fatalf("%d lines, typed %d:\n%s", n, len(s.since), b)
+	}
+}
+
+// A turn of another client's calls ("call_…" of an OpenAI client,
+// "functions.read:0" of Kimi's, "fc_…|…") goes on from a transcript too,
+// each id written as one of Anthropic's own (toolu_01 and 22 letters and
+// digits), a call and its result alike, the same for each request of the
+// conversation; an id of Anthropic's is kept. The client's messages keep
+// their ids. Before, an id outside [A-Za-z0-9_-] was told whole, and an
+// OpenAI one went into Claude Code's turn as no id it sends (T-374).
+func TestClaudeTUIReplayForeignCallIDs(t *testing.T) {
+	ids := []string{"call_abc123", "functions.read:0", "fc_68a|item 1", "toolu_01AbcDEF"}
+	msgs := []Message{{Role: "user", Parts: []Part{{Kind: Text, Text: "U0"}}}}
+	for _, id := range ids {
+		msgs = append(msgs,
+			Message{Role: "assistant", Parts: []Part{{Kind: ToolCall, ID: id, Name: "read", Args: json.RawMessage(`{}`)}}},
+			Message{Role: "user", Parts: []Part{{Kind: ToolResult, CallID: id, Text: "R " + id}}})
+	}
+	shaped := regexp.MustCompile(`^toolu_01[0-9A-Za-z]{22}$`)
+	write := func() []string {
+		dir := t.TempDir()
+		req := &Request{Tools: []Tool{{Name: "read"}}, Messages: msgs}
+		s := replaySession([]string{dir}, dir, "claude-sonnet-5", req)
+		if s == nil {
+			t.Fatal("no transcript: the conversation is told whole")
+		}
+		b, err := os.ReadFile(filepath.Join(dir, s.session+".jsonl"))
+		s.discard()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := strings.Split(strings.TrimSpace(string(b)), "\n")
+		if len(raw) != 1+2*len(ids) {
+			t.Fatalf("%d lines:\n%s", len(raw), b)
+		}
+		var got []string
+		for i, id := range ids {
+			var call, result struct {
+				Message struct {
+					Content []struct {
+						ID        string `json:"id"`
+						ToolUseID string `json:"tool_use_id"`
+						Content   string `json:"content"`
+					} `json:"content"`
+				} `json:"message"`
+			}
+			json.Unmarshal([]byte(raw[1+2*i]), &call)
+			json.Unmarshal([]byte(raw[2+2*i]), &result)
+			c, r := call.Message.Content[0], result.Message.Content[0]
+			switch {
+			case id == "toolu_01AbcDEF" && c.ID != id:
+				t.Fatalf("Anthropic's id %s written as %s", id, c.ID)
+			case id != "toolu_01AbcDEF" && !shaped.MatchString(c.ID):
+				t.Fatalf("%s written as %s, not one of Anthropic's", id, c.ID)
+			case r.ToolUseID != c.ID || r.Content != "R "+id:
+				t.Fatalf("%s's result answers %s (%q), its call is %s", id, r.ToolUseID, r.Content, c.ID)
+			}
+			got = append(got, c.ID)
+		}
+		for _, id := range ids[:3] {
+			if strings.Contains(string(b), `"`+id+`"`) {
+				t.Fatalf("the transcript has the client's id %s:\n%s", id, b)
+			}
+		}
+		for i, m := range req.Messages[1:] {
+			if p := m.Parts[0]; p.ID+p.CallID != ids[i/2] {
+				t.Fatalf("the client's message %d now has %q", i+1, p.ID+p.CallID)
+			}
+		}
+		return got
+	}
+	first, again := write(), write()
+	if !slices.Equal(first, again) {
+		t.Fatalf("written %v, then %v", first, again)
+	}
+	slices.Sort(first)
+	if len(slices.Compact(first)) != len(ids) {
+		t.Fatalf("ids written alike: %v", again)
+	}
+
+	// a client's id whose toolu_ is another call's of the turn is one id
+	// twice: the turn goes the old way
+	dir := t.TempDir()
+	twin := replayCallID("call_x")
+	req := &Request{Tools: []Tool{{Name: "read"}}, Messages: []Message{
+		{Role: "user", Parts: []Part{{Kind: Text, Text: "U0"}}},
+		{Role: "assistant", Parts: []Part{{Kind: ToolCall, ID: "call_x", Name: "read", Args: json.RawMessage(`{}`)}, {Kind: ToolCall, ID: twin, Name: "read", Args: json.RawMessage(`{}`)}}},
+		{Role: "user", Parts: []Part{{Kind: ToolResult, CallID: "call_x", Text: "R"}, {Kind: ToolResult, CallID: twin, Text: "R"}}}}}
+	if s := replaySession([]string{dir}, dir, "claude-sonnet-5", req); s != nil {
+		s.discard()
+		t.Fatal("a transcript of one id twice was written")
 	}
 }

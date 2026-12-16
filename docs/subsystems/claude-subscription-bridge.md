@@ -1475,12 +1475,20 @@ history to the 1h cache at 2×.
    2.1.291 in its interactive mode resumed a five-line transcript of two
    answered calls, showed both done, and answered from their results
    without calling either again, thinking on (effort medium) though the
-   calls' replies carry none. A turn Anthropic wouldn't take as one (a
-   call with no result in the message after it, a result of no call
-   before it, a call id outside `[A-Za-z0-9_-]` or used twice in the
-   turn, arguments that aren't an object, a tool the caller doesn't
-   offer, a message of nothing among them) goes the two-line way, or is
-   told whole
+   calls' replies carry none. A call's id is written as Anthropic makes
+   one (`replayCallID`): a `toolu_` id as it is, any other (an OpenAI
+   client's `call_…`, Kimi's `functions.read:0`) as `toolu_01` and 22
+   letters and digits from its SHA-256, the call and its result alike,
+   the same on every request of the conversation. The client never gets
+   these back: the replayed turn is history, and the run's own calls
+   carry Anthropic's ids. Before T-374 an id outside `[A-Za-z0-9_-]` was
+   told whole, and an OpenAI one went into Claude Code's turn as is
+   (`TestClaudeTUIReplayForeignCallIDs`). A turn Anthropic wouldn't take
+   as one (a call with no result in the message after it, a result of no
+   call before it, a call with no id or one id twice in the turn,
+   arguments that aren't an object, a tool the caller doesn't offer, a
+   message of nothing among them) goes the two-line way, or is told
+   whole
    (`TestClaudeTUIReplayGoesOnFromToolResults`,
    `TestClaudeTUIReplayCallsOnlyWhenAnswered`). If the run fails to start
    from it, `start` tries once more told whole (`req.told`). With the

@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"log"
 	"os"
@@ -101,15 +102,16 @@ func replayReply(t *transcript, req *Request) (int, bool) {
 // turn, history before it), then every reply of the turn, its words and
 // its calls (tool_use, under the name the run calls the tool by,
 // bridgeName), each followed by the user's line of their results
-// (tool_result, by the call's id, a tool's images as image blocks). What
-// comes after the last results is the turn typed. Claude Code resumes it
+// (tool_result, by the call's id as Anthropic makes one, replayCallID, a
+// tool's images as image blocks). What comes after the last results is
+// the turn typed. Claude Code resumes it
 // as a turn whose tools have run: a real 2.1.291's interactive mode,
 // resumed on five such lines and typed "[continue]", showed both calls
 // done and answered from their results, calling nothing again. false,
 // and nothing written, when the turn isn't one Anthropic would take as
 // such: a call with no result in the message after it, a result of no
-// call before it, a call's id or a tool's name the API refuses, or a
-// call of a tool the caller doesn't offer.
+// call before it, a call with no id or an id twice, or a call of a tool
+// the caller doesn't offer.
 func replayCalls(t *transcript, req *Request) (int, bool) {
 	msgs := req.Messages
 	reply := -1 // the last reply
@@ -157,15 +159,16 @@ func replayCalls(t *transcript, req *Request) (int, bool) {
 		var calls, results []string
 		for _, p := range m.Parts {
 			if p.Kind == ToolCall {
-				if !callIDOK(p.ID) || !offered[p.Name] || !argsObject(p) || slices.Contains(seen, p.ID) {
+				id := replayCallID(p.ID)
+				if id == "" || !offered[p.Name] || !argsObject(p) || slices.Contains(seen, id) {
 					return 0, false
 				}
-				calls, seen = append(calls, p.ID), append(seen, p.ID)
+				calls, seen = append(calls, id), append(seen, id)
 			}
 		}
 		for _, p := range msgs[i+1].Parts {
 			if p.Kind == ToolResult {
-				results = append(results, p.CallID)
+				results = append(results, replayCallID(p.CallID))
 			}
 		}
 		slices.Sort(calls)
@@ -228,7 +231,7 @@ func callBlocks(m Message) []map[string]any {
 		case p.Kind == Text && strings.TrimSpace(p.Text) != "":
 			blocks = append(blocks, map[string]any{"type": "text", "text": p.Text})
 		case p.Kind == ToolCall:
-			blocks = append(blocks, map[string]any{"type": "tool_use", "id": p.ID, "name": bridgeName(p.Name), "input": argsOf(p)})
+			blocks = append(blocks, map[string]any{"type": "tool_use", "id": replayCallID(p.ID), "name": bridgeName(p.Name), "input": argsOf(p)})
 		}
 	}
 	return blocks
@@ -255,7 +258,7 @@ func resultBlocks(m Message) []map[string]any {
 					content = inner
 				}
 			}
-			b := map[string]any{"type": "tool_result", "tool_use_id": p.CallID, "content": content}
+			b := map[string]any{"type": "tool_result", "tool_use_id": replayCallID(p.CallID), "content": content}
 			if p.IsError {
 				b["is_error"] = true
 			}
@@ -285,18 +288,31 @@ func argsObject(p Part) bool {
 	return json.Unmarshal(argsOf(p), &v) == nil && v != nil
 }
 
-// callIDOK says Anthropic takes id as a tool_use's: letters, digits, _
-// and -.
-func callIDOK(id string) bool {
-	if id == "" || len(id) > 256 {
-		return false
+// replayCallID is a call's id as a transcript has it: one of Anthropic's
+// own (toolu_, of [A-Za-z0-9_-]) as it is, any other ("call_…" of an
+// OpenAI client, "functions.read:0" of Kimi's, one with no prefix) a
+// toolu_01 and 22 letters and digits made from it, the shape Anthropic
+// gives a call. A conversation of another client's calls went the
+// two-line way, or was told whole, and one of OpenAI's ids in Claude
+// Code's resumed turn is no id Claude Code ever sends (T-374). It is
+// made from the id alone, so each request of a conversation writes it
+// the same, a call and its result alike. The client never gets it back:
+// the replayed turn is history, and the run's own calls have Anthropic's
+// ids, which the client is shown as they are. "" for no id.
+func replayCallID(id string) string {
+	if id == "" {
+		return ""
 	}
-	for _, r := range id {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-') {
-			return false
-		}
+	if strings.HasPrefix(id, "toolu_") && safeIDChars.MatchString(id) && len(id) <= 256 {
+		return id
 	}
-	return true
+	const digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+	sum := sha256.Sum256([]byte(id))
+	b := []byte("toolu_01")
+	for _, c := range sum[:22] {
+		b = append(b, digits[int(c)%len(digits)])
+	}
+	return string(b)
 }
 
 // transcript is a Claude Code session's lines as they are written, each
