@@ -785,17 +785,12 @@ func (a *Account) AgentsOwn() bool { return a != nil && a.token == nil }
 // account ~/.claude holds, its runs in the agent's own home and never in a
 // container. Named from its profile, the account is told by its whole name:
 // a Team seat and a personal plan of one email ("me@x.com · Acme",
-// "me@x.com") are two accounts. false when Claude Code is signed out or
-// that can't be told.
+// "me@x.com") are two accounts. false when Claude Code is signed out, or
+// when that can't be told (ClaudeCodeSignedInUnknown) — never "another
+// account" then.
 func ClaudeCodeOwn(user string) bool {
-	on, named := claudeCodeOn()
-	if on == "" {
-		return false
-	}
-	if named {
-		return strings.EqualFold(strings.TrimSpace(on), strings.TrimSpace(user))
-	}
-	return sameClaudeUser(on, user)
+	on, named, known := claudeCodeNow()
+	return known && on != "" && claudeCodeNames(named, on, user)
 }
 
 // ClaudeCodeMovedOff says Claude Code itself is signed in to another
@@ -805,8 +800,61 @@ func ClaudeCodeOwn(user string) bool {
 // seat and a personal plan of one email ("me@x.com · Acme", "me@x.com")
 // are two accounts, and one's usage isn't the other's (netfishx on X).
 func ClaudeCodeMovedOff(user string) bool {
-	on, _ := claudeCodeOn()
-	return on != "" && !ClaudeCodeOwn(user)
+	on, named, known := claudeCodeNow()
+	return known && on != "" && !claudeCodeNames(named, on, user)
+}
+
+// ClaudeCodeSignedInUnknown says Claude Code's own sign-in here can't be
+// read: a keychain item the read was refused, a credential no account can
+// be named from (no profile, `claude auth status` gave no answer). It is
+// unknown then, never signed out: `magpie claude-ctr` opens no entry on
+// such a machine. false where the user turned account discovery off: that
+// is their choice, not an account that can't be read.
+func ClaudeCodeSignedInUnknown() bool {
+	if settings.AccountDiscoveryOff() {
+		return false
+	}
+	_, _, known := claudeCodeNow()
+	return !known
+}
+
+// claudeCodeNames: on (claudeCodeOn's) names user, whole from its profile
+// or by the email `claude auth status` gives.
+func claudeCodeNames(named bool, on, user string) bool {
+	if named {
+		return strings.EqualFold(strings.TrimSpace(on), strings.TrimSpace(user))
+	}
+	return sameClaudeUser(on, user)
+}
+
+// claudeCodeNow is the account Claude Code itself is signed in to now, as
+// magpie names it, "" when signed out or unknown. named: the name is from
+// its profile (~/.claude.json), whole, not the email alone `claude auth
+// status` gives. known is whether that could be told: a sign-in Claude Code
+// is signed out of, or that isn't there, is known — signed out — while one
+// no account can be named from is not.
+func claudeCodeNow() (user string, named, known bool) {
+	l, ok := liveLogin("claude")
+	if ok {
+		return l.User, len(l.Profile) > 0, true
+	}
+	if settings.AccountDiscoveryOff() {
+		return "", false, false
+	}
+	if _, _, ok := claudeCredential(); !ok {
+		// no credential read: none there, unless the keychain turned the
+		// read down (a dialog answered no; 44 is an item that isn't there)
+		claudeAskMu.Lock()
+		ask := claudeAskAt
+		claudeAskMu.Unlock()
+		return "", false, !claudeKeychain || time.Since(ask) >= keychainDeniedTTL
+	}
+	// a sign-in is there and names no account: Claude Code says it is
+	// signed out, else nothing could tell whose it is
+	if _, _, out := claudeIdentity(); out {
+		return "", false, true
+	}
+	return "", false, false
 }
 
 // claudeCodeOn is the account Claude Code itself is signed in to now, as
@@ -814,11 +862,8 @@ func ClaudeCodeMovedOff(user string) bool {
 // its profile (~/.claude.json), whole, not the email alone `claude auth
 // status` gives.
 func claudeCodeOn() (user string, named bool) {
-	l, ok := liveLogin("claude")
-	if !ok {
-		return "", false
-	}
-	return l.User, len(l.Profile) > 0
+	user, named, _ = claudeCodeNow()
+	return user, named
 }
 
 // sameClaudeUser: a and b name one account, the one as magpie names a Team

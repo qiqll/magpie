@@ -12,12 +12,14 @@ import (
 
 	"github.com/yetone/magpie/internal/claudectr"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/testenv"
 )
 
 // enable turns the feature and the account on, keeping what else the file
 // says; disable with an email turns that account off, without one the
 // feature; a value that is a flag is refused.
 func TestClaudeCtrEnableDisable(t *testing.T) {
+	noKeychain(t)
 	t.Cleanup(func() { _ = os.Remove(claudectr.Path()) })
 	if err := claudectr.Save(claudectr.Config{Image: "img:1", Defaults: claudectr.Spec{Hostname: "box"}}); err != nil {
 		t.Fatal(err)
@@ -56,8 +58,10 @@ func TestClaudeCtrEnableDisable(t *testing.T) {
 }
 
 // A Team seat's entry is named by its whole name ("me@x · Acme"): disable
-// by its email alone turns that entry off, rather than adding a second one
-// and saying it did while the seat's runs stay in its container (T-372).
+// by its email alone takes that entry rather than adding a second one and
+// saying it did while the seat's runs stay in its container (T-372). The
+// seat is no saved account here, so the entry has nothing to run: disable
+// takes it away (T-383).
 func TestClaudeCtrSeatByItsEmail(t *testing.T) {
 	t.Cleanup(func() { _ = os.Remove(claudectr.Path()) })
 	const seat = "Me@x.io · Acme"
@@ -75,7 +79,8 @@ func TestClaudeCtrSeatByItsEmail(t *testing.T) {
 	if _, _, on := c.For(filepath.Join("claude-accounts", claudectr.AccountKey(seat))); on {
 		t.Fatalf("the seat's container is still on: %+v", c.Accounts)
 	}
-	if len(c.Accounts) != 1 {
+	if len(c.Accounts) != 0 {
+		// not a second entry of "me@x.io" beside the seat's
 		t.Fatalf("entries %+v", c.Accounts)
 	}
 	// two seats of one email: which is meant is unknown, and nothing is
@@ -91,11 +96,23 @@ func TestClaudeCtrSeatByItsEmail(t *testing.T) {
 	}
 }
 
+// noKeychain makes `security` answer as macOS does for an item that isn't
+// there (44), so a read that finds no sign-in is known to have found none,
+// not that it couldn't be read (a stand-in's exit 1 is "denied").
+func noKeychain(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	testenv.Program(t, filepath.Join(bin, "security"), "#!/bin/sh\nexit 44\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	provider.ForgetAccounts()
+}
+
 // claudeCtrTestHome is a home of this test's own, Claude Code signed in to
 // own there ("" for none), and the accounts read afresh after it.
 func claudeCtrTestHome(t *testing.T, own string) string {
 	t.Helper()
 	home := t.TempDir()
+	noKeychain(t)
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
@@ -139,11 +156,11 @@ func claudeCtrOut(t *testing.T) string {
 	}
 	old := os.Stdout
 	os.Stdout = w
+	defer func() { os.Stdout = old; w.Close(); r.Close() }()
 	done := make(chan string)
 	go func() { b, _ := io.ReadAll(r); done <- string(b) }()
 	err = claudeCtrStatus()
 	w.Close()
-	os.Stdout = old
 	out := <-done
 	r.Close()
 	if err != nil {
@@ -219,10 +236,55 @@ func TestClaudeCtrStatusSaysAnEntrysAccountIsGone(t *testing.T) {
 	}
 	out := claudeCtrOut(t)
 	if !strings.Contains(out, "gone@example.com  no such account any more") ||
-		!strings.Contains(out, `magpie claude-ctr disable "gone@example.com"`) {
+		!strings.Contains(out, "magpie claude-ctr disable 'gone@example.com'") {
 		t.Errorf("status: %q", out)
 	}
 	if strings.Contains(out, "not made yet") || strings.Contains(out, claudectr.ContainerOf(c, "gone@example.com").Name) {
 		t.Errorf("status still named a container: %q", out)
+	}
+	// the command it gives takes the entry away, and the line with it
+	if err := claudeCtrCmd([]string{"disable", "gone@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := claudectr.Load(); err != nil || len(c.Accounts) != 0 {
+		t.Errorf("the entry is still there: %+v, %v", c.Accounts, err)
+	}
+	if out := claudeCtrOut(t); strings.Contains(out, "no such account any more") {
+		t.Errorf("status still names it: %q", out)
+	}
+}
+
+// Claude Code's own sign-in that can't be read — no profile, no `claude`
+// to ask — is unknown, never "not it": enable refuses rather than making an
+// entry on a guess, and status does not call the account gone (T-383).
+func TestClaudeCtrEnableRefusesAClaudeSignInItCantRead(t *testing.T) {
+	home := claudeCtrTestHome(t, "")
+	cred := filepath.Join(home, ".claude", ".credentials.json")
+	if err := os.MkdirAll(filepath.Dir(cred), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(map[string]any{"claudeAiOauth": map[string]any{
+		"accessToken": "sk-ant-oat01-nobody", "refreshToken": "sk-ant-ort01-nobody",
+		"expiresAt": time.Now().Add(time.Hour).UnixMilli(), "subscriptionType": "max",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cred, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	provider.ForgetAccounts()
+	if err := claudeCtrCmd([]string{"enable", "new@example.com"}); err == nil || !strings.Contains(err.Error(), "can't be read") {
+		t.Fatalf("enable while Claude Code's sign-in can't be read: %v", err)
+	}
+	if _, err := os.Stat(claudectr.Path()); !os.IsNotExist(err) {
+		t.Errorf("an entry was made on a guess: %v", err)
+	}
+	on := true
+	if err := claudectr.Save(claudectr.Config{Enabled: true, Accounts: map[string]claudectr.Spec{"maybe@example.com": {Enabled: &on}}}); err != nil {
+		t.Fatal(err)
+	}
+	if out := claudeCtrOut(t); strings.Contains(out, "no such account any more") {
+		t.Errorf("status called an account gone while Claude Code's sign-in can't be read: %q", out)
 	}
 }

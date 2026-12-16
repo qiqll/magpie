@@ -15,7 +15,7 @@ import (
 
 const claudeCtrUsage = "usage: magpie claude-ctr [status]                   the Claude accounts that run in containers of their own, and their containers\n" +
 	"       magpie claude-ctr enable <email>             run a saved Claude account's Claude Code in its own container (turns the containers on)\n" +
-	"       magpie claude-ctr disable [<email>]          an account's runs back on this machine; with no email, every account's\n" +
+	"       magpie claude-ctr disable [<email>]          an account's runs back on this machine, an entry whose account is gone taken away; with no email, every account's\n" +
 	"       magpie claude-ctr recreate <email>           remove the account's container; its next run makes it again from claude-containers.json\n" +
 	"       magpie claude-ctr image build                build the image the containers are made from\n" +
 	"       magpie claude-ctr tools update [--magpie <file>]   download the newest Claude Code for Linux, and put a Linux magpie of this version beside it\n" +
@@ -76,31 +76,54 @@ func claudeCtrCmd(args []string) error {
 }
 
 // claudeCtrSet turns an account's container on or off (email "" with off:
-// all of them), keeping the file's other settings.
+// all of them), keeping the file's other settings. Turning off an entry
+// whose account is gone takes it away, rather than leaving it to say no
+// such account any more for ever (T-383).
 func claudeCtrSet(email string, on bool) error {
-	if on && email != "" {
-		// Claude Code's own sign-in on this machine (T-383): the account
-		// in ~/.claude, whose runs are here, in no container, until Claude
-		// Code lets go of it
-		if provider.ClaudeCodeOwn(email) {
-			return errClaudeCtrOwn(email)
-		}
+	// the entry the account has, a Team or Enterprise seat named by its
+	// email alone included; a new account is kept under the name given
+	name := strings.TrimSpace(email)
+	gone := false
+	if email != "" {
 		c, err := claudectr.Load()
 		if err != nil {
 			return err
 		}
-		// magpie in a container whose folders docker's host sees
-		// elsewhere: no account turned on to fail every run
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		err = claudectr.HostReady(ctx, c)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("%s isn't turned on: %w", email, err)
+		key, ok := c.Entry(email)
+		if !ok {
+			if seats := c.SeatEntries(email); len(seats) > 1 {
+				return fmt.Errorf("%s names %d accounts (%s): give the account's whole name", email, len(seats), strings.Join(seats, ", "))
+			}
+			key = name
+		}
+		name = key
+		own, saved, known := provider.ClaudeAccountHere(key)
+		if on {
+			// Claude Code's own sign-in on this machine (T-383): the
+			// account in ~/.claude, whose runs are here, in no container,
+			// until Claude Code lets go of it. By the name given too: a
+			// seat's entry named by its email alone is that account.
+			if own || provider.ClaudeCodeOwn(email) {
+				return errClaudeCtrOwn(name)
+			}
+			// its sign-in unread: whether this is the account Claude Code
+			// holds is unknown, never "no", and no entry is made on a guess
+			if provider.ClaudeCodeSignedInUnknown() {
+				return errClaudeCtrOwnUnknown(name)
+			}
+			// magpie in a container whose folders docker's host sees
+			// elsewhere: no account turned on to fail every run
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			err = claudectr.HostReady(ctx, c)
+			cancel()
+			if err != nil {
+				return fmt.Errorf("%s isn't turned on: %w", email, err)
+			}
+		} else {
+			// no such account any more: nothing is left to run its entry
+			gone = known && !saved && !own
 		}
 	}
-	// the entry the account has, a Team or Enterprise seat named by its
-	// email alone included; a new account is kept under the name given
-	name := strings.TrimSpace(email)
 	if err := claudectr.Update(func(c *claudectr.Config) error {
 		if email == "" {
 			c.Enabled = false
@@ -117,6 +140,10 @@ func claudeCtrSet(email string, on bool) error {
 			key = name
 		}
 		name = key
+		if gone {
+			delete(c.Accounts, key)
+			return nil
+		}
 		if c.Accounts == nil {
 			c.Accounts = map[string]claudectr.Spec{}
 		}
@@ -131,6 +158,8 @@ func claudeCtrSet(email string, on bool) error {
 	switch {
 	case email == "":
 		fmt.Println(green.Render("✓"), "every Claude account runs on this machine again", muted.Render("("+claudectr.Path()+")"))
+	case gone:
+		fmt.Println(green.Render("✓"), name, "is no account any more: its entry is taken away", muted.Render("("+claudectr.Path()+")"))
 	case on:
 		fmt.Println(green.Render("✓"), name, "runs in its own container from its next run", muted.Render("("+claudectr.Path()+")"))
 	default:
@@ -144,6 +173,14 @@ func claudeCtrSet(email string, on bool) error {
 // this machine, in no container, until Claude Code lets go of it (T-383).
 func errClaudeCtrOwn(user string) error {
 	return fmt.Errorf("%s is Claude Code's own sign-in on this machine, so its runs can't be moved into a container: sign Claude Code out of it first (/logout there), then sign in again with the containers on and signIn: container in %s — magpie saves that sign-in as its own, and turns its container on with it", user, claudectr.Path())
+}
+
+// errClaudeCtrOwnUnknown refuses to turn an entry on while Claude Code's own
+// sign-in can't be read: whether the account is the one it holds is unknown,
+// and an entry made on a guess would keep Claude Code off an account that
+// runs on this machine (T-383).
+func errClaudeCtrOwnUnknown(user string) error {
+	return fmt.Errorf("%s isn't turned on: Claude Code's own sign-in on this machine can't be read (the keychain item, or `claude auth status`), so whether the account is the one it holds is unknown — no entry is made on a guess", user)
 }
 
 func claudeCtrRecreate(email string) error {
@@ -218,22 +255,21 @@ func claudeCtrStatus() error {
 	for _, e := range emails {
 		t := claudectr.ContainerOf(c, e)
 		dir := filepath.Join("claude-accounts", claudectr.AccountKey(e))
-		_, _, on := c.For(dir)
+		_, _, enabled := c.For(dir)
 		// an account Claude Code itself is signed in to runs on this
 		// machine, in no container, whatever the file says of one: a
 		// sign-in made before the containers were on left its entry on
-		// (T-383). An entry whose account has been signed out or removed
-		// runs nothing anywhere, and `magpie claude-ctr disable` takes it
-		// away.
+		// (T-383). An entry whose account has been removed runs nothing
+		// anywhere, and `magpie claude-ctr disable` takes it away.
 		own, saved, known := provider.ClaudeAccountHere(e)
 		switch {
 		case own:
 			fmt.Printf("  %s  %s %s\n", e, "Claude Code itself is signed in to it:", muted.Render("runs on this machine"))
 			continue
 		case known && !saved:
-			fmt.Printf("  %s  %s  %s\n", e, muted.Render("no such account any more"), muted.Render(fmt.Sprintf("(magpie claude-ctr disable %q)", e)))
+			fmt.Printf("  %s  %s  %s\n", e, muted.Render("no such account any more"), muted.Render("(magpie claude-ctr disable "+cmdArg(e)+")"))
 			continue
-		case !on:
+		case !enabled:
 			fmt.Printf("  %s  %s  %s\n", e, muted.Render("on this machine"), claudeCtrState(t))
 			continue
 		}
@@ -257,6 +293,12 @@ func claudeCtrState(t *claudectr.Target) string {
 		return muted.Render("not made yet")
 	}
 	return st
+}
+
+// cmdArg is name as a shell takes it whole: a seat's "me@x.io · Acme"
+// stays one word, and nothing in it is run.
+func cmdArg(name string) string {
+	return "'" + strings.ReplaceAll(name, "'", `'\''`) + "'"
 }
 
 // ctrRunSaid is what `magpie claude-code runs` says of a run in an

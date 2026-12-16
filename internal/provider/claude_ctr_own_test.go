@@ -363,3 +363,32 @@ func TestClaudeCodeOwnNamesASeatWhole(t *testing.T) {
 		t.Errorf("own: own %v, known %v", own, known)
 	}
 }
+
+// A sign-in that names no account — no profile, and no `claude` to ask
+// (isolate leaves none) — leaves Claude Code's own sign-in unknown, never
+// signed out: no entry is called gone on it (T-383).
+func TestClaudeAccountHereUnreadIsUnknown(t *testing.T) {
+	home := claudeHome(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	ForgetAccounts()
+	// no sign-in at all: known, and none of Claude's accounts
+	if own, saved, known := ClaudeAccountHere("gone@example.com"); own || saved || !known {
+		t.Errorf("signed out: own %v, saved %v, known %v", own, saved, known)
+	}
+	if ClaudeCodeSignedInUnknown() {
+		t.Error("no sign-in at all read as one that couldn't be read")
+	}
+	writeFile(t, filepath.Join(home, ".claude", ".credentials.json"), map[string]any{
+		"claudeAiOauth": map[string]any{
+			"accessToken": "sk-ant-oat01-nobody", "refreshToken": "sk-ant-ort01-nobody",
+			"expiresAt": time.Now().Add(time.Hour).UnixMilli(), "subscriptionType": "max",
+		},
+	})
+	ForgetAccounts()
+	if !ClaudeCodeSignedInUnknown() {
+		t.Error("a sign-in nobody can be named from read as signed out")
+	}
+	if own, saved, known := ClaudeAccountHere("gone@example.com"); own || saved || known {
+		t.Errorf("unread: own %v, saved %v, known %v", own, saved, known)
+	}
+}

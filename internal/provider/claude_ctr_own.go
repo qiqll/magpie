@@ -58,12 +58,17 @@ func claudeCtrFor(user string) (bool, error) {
 // against an account that may have moved or gone since it was written
 // (T-383): own, Claude Code itself is signed in to it on this machine
 // (ClaudeCodeOwn), whose runs are in no container; saved, magpie holds it;
-// known, whether that could be told at all — logins.json unread, an account
-// missing from the list may only be one that couldn't be read
-// (LoginsKnown), and is nothing to report then.
+// known, whether that could be told at all — Claude Code's own sign-in
+// unread (ClaudeCodeSignedInUnknown), or logins.json unread (LoginsKnown),
+// leaves a missing account possibly only one that couldn't be read, and is
+// nothing to report then.
 func ClaudeAccountHere(user string) (own, saved, known bool) {
-	if ClaudeCodeOwn(user) {
-		return true, true, true
+	on, named, read := claudeCodeNow()
+	if !read {
+		return false, false, false
+	}
+	if on != "" && claudeCodeNames(named, on, user) {
+		return true, false, true
 	}
 	if !LoginsKnown() {
 		return false, false, false

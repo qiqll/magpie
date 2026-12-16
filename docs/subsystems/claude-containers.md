@@ -489,24 +489,31 @@ this machine", rather than naming a container that is never made, and
 `magpie claude-ctr enable` refuses it, naming the two steps: sign Claude
 Code out of it, then sign the account in again with `signIn` container,
 which is magpie's own (`ClaudeCodeOwn`, `ClaudeAccountHere`,
-`errClaudeCtrOwn`; T-383). An entry whose account has been signed out or
-removed since is said to be no such account any more, with `magpie
-claude-ctr disable` to take it away; removing the entry together with the
-account is T-387. When logins.json can't be read, an account missing from
-it may only be one that couldn't be read, and neither is said
-(`LoginsKnown`).
+`errClaudeCtrOwn`; T-383). A `logout` keeps magpie's record of the
+account (lapsed), so its entry is not called gone; an account magpie has
+removed (`magpie accounts remove`, or handed to Claude Code and gone) is
+said to be no such account any more, and `magpie claude-ctr disable` on
+it takes the entry away; removing the entry together with the account is
+T-387. What can't be read is unknown, never none: logins.json unread
+leaves a missing account possibly only one that couldn't be read
+(`LoginsKnown`), Claude Code's own sign-in unread — a keychain item turned
+down, a sign-in that names no account — leaves whether the account is the
+one in `~/.claude` unknown (`ClaudeCodeSignedInUnknown`), and then status
+says neither, and `enable` refuses rather than making an entry on a guess
+(`errClaudeCtrOwnUnknown`).
 
 `TestClaudeFirstSignInWithContainersOnIsMagpiesOwn`,
 `TestClaudeFirstSignInWithContainersOffIsClaudeCodesOwn`,
 `TestClaudeSignInKeepsTheContainersOwnSetting`,
 `TestClaudeSwitchToAContainerAccountIsRefused`,
 `TestClaudeCtrTakeWritesNothingOnAFileThatCantBeRead`,
-`TestClaudeAccountHereSaysOwnSavedOrGone` and
-`TestClaudeCodeOwnNamesASeatWhole`
+`TestClaudeAccountHereSaysOwnSavedOrGone`,
+`TestClaudeAccountHereUnreadIsUnknown` and `TestClaudeCodeOwnNamesASeatWhole`
 (`internal/provider/claude_ctr_own_test.go`) exercise these, and
 `TestClaudeCtrStatusSaysClaudeCodeOwnRunsHere`,
-`TestClaudeCtrEnableRefusesClaudeCodesOwn` and
-`TestClaudeCtrStatusSaysAnEntrysAccountIsGone`
+`TestClaudeCtrEnableRefusesClaudeCodesOwn`,
+`TestClaudeCtrStatusSaysAnEntrysAccountIsGone` and
+`TestClaudeCtrEnableRefusesAClaudeSignInItCantRead`
 (`internal/cli/claude_ctr_cli_test.go`) the CLI's.
 
 ## The window
