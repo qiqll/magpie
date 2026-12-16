@@ -725,6 +725,50 @@ SUPPORTED in `testdata/debian-SUPPORTED`),
 - That Claude Code passes a proxy's `user:key` from its address is
   checked on a real host in H-012.
 
+### What a container does not separate
+
+A container separates an account's disk identity from this computer's and
+from every other account's: its config folder, `.claude.json` and userID,
+history, token, home and hostname are its own. It does not separate the
+machine's or the network's identity, which the host and every account's
+container share:
+
+- **Egress IP.** Every account leaves through this computer's network (or
+  the account's own proxy), so the address Anthropic sees still says
+  Alibaba Cloud on ECS. The one lever is an account's own proxy: a
+  container run's only way out is magpie's proxy, which carries it
+  through the proxy of the account it runs for (`ctrProxied`,
+  `claudectr.Proxied`).
+- **Kernel, CPU and clock.** A container shares the host kernel: `uname`,
+  `/proc/version`, the `/proc/cpuinfo` hypervisor bit, the clock and
+  `/sys/hypervisor/uuid` are the host's.
+- **DMI.** `/sys/class/dmi/id` is the host's firmware: on ECS
+  `/sys/class/dmi/id/sys_vendor` and `product_name` read `Alibaba Cloud`
+  in every account's container, as they do on the host. magpie does not
+  mask them (see below), so anything else in a container — or a `cat`
+  there — reads the host's values.
+- **Claude Code version and TLS.** Every container runs the newest build
+  in the one tools folder, so the version and TLS fingerprint are the
+  same for every account, over the same egress.
+
+Claude Code does not read DMI. Traced on 2026-12-17 with Claude Code
+2.1.337 (the Linux arm64 build the tools folder holds) in a Debian
+trixie-slim container on Docker Desktop's Linux VM, using
+`strace -f -e trace=openat,open,openat2,statx,newfstatat,access,readlink,readlinkat`:
+`claude -p "say hi"` (2,195 file syscalls), `claude doctor` (711) and
+`claude --version` (21) made no open, stat or access call on
+`/sys/class/dmi/*`, `/sys/firmware/dmi/*` or `/proc/cpuinfo`. They read
+`/sys/hypervisor/uuid` (the deployment-environment check: a prefix `ec2`
+means AWS), `/proc/version`, `/etc/os-release`, `/.dockerenv` and
+`/etc/machine-id`; `/sys/hypervisor/uuid` was attempted and found missing
+in that container, so failed opens were traced too. The binary has no `sys_vendor` or
+`product_name` path at all; its only DMI paths are
+`/sys/class/dmi/id/bios_date` and `bios_vendor`, in the bundled
+`gcp-metadata` Google Cloud residency check, which neither a run nor
+`doctor` reaches. So magpie adds no mount or tmpfs over
+`/sys/class/dmi/id`: the files stay the host's, and nothing Claude Code
+sends carries them.
+
 ## Verification
 
 ```
