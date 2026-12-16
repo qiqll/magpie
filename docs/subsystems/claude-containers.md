@@ -475,9 +475,11 @@ named `<brand>-claude-<key>`:
 - its account can serve no run — its sign-in lapsed (it has to be made
   again), or the user marked it banned or disabled, or it rests after
   Anthropic answered `authentication_failed` (`provider.ClaudeCtrAccountDead`
-  reads `logins.json`; an unread file is unknown, never dead): stopped,
-  not removed; its folder and the user's entry stay, and once the account
-  can serve again its next run starts it;
+  reads `logins.json` as kept: an account not saved, or a file never read
+  yet, is not dead, and a read that fails after a good one keeps the
+  accounts read before): stopped, not removed, ahead of a remake for other
+  settings; its folder and the user's entry (`idleStopMinutes` included)
+  stay, and once the account can serve again its next run starts it;
 - idle otherwise: what runs left in its `/tmp` (a tmpfs, the container's
   memory) unchanged for an hour is removed (`claude-ctr-run --sweep`).
 

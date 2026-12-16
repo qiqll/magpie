@@ -88,20 +88,29 @@ func ClaudeAccountHere(user string) (own, saved, known bool) {
 // to be made again), the user marked it banned or disabled, or it rests
 // after Anthropic answered authentication_failed (Login.Lapsed, Unusable).
 // The reconcile loop stops such an account's container, not removes it,
-// until the account can serve again (claudectr.Reconcile). An account not
-// saved and a logins.json that can't be read are not dead: no container is
-// stopped on a guess.
+// until the account can serve again (claudectr.Reconcile). It reads
+// logins.json as kept: a file never read yet (nothing known), or an
+// account not saved, is not dead — no container is stopped on a guess;
+// read before, a failed read keeps the accounts read before. Unlike the
+// run path (claudeSavedDir) it doesn't sync an account's folder first: a
+// credential newer than logins.json may stop the container once, and the
+// next run syncs it and starts it again.
 func ClaudeCtrAccountDead(user string) bool {
 	user = strings.TrimSpace(user)
-	if user == "" || !LoginsKnown() {
+	if user == "" {
 		return false
 	}
-	for _, l := range readLogins() {
-		if l.Agent == "claude" && strings.EqualFold(strings.TrimSpace(l.User), user) {
-			return l.unusable() || claudeSignedOut(l) != ""
+	ls := sharedLogins()
+	i := -1
+	for j := range ls {
+		if ls[j].Agent == "claude" && strings.EqualFold(strings.TrimSpace(ls[j].User), user) {
+			i = j
 		}
 	}
-	return false
+	if i < 0 {
+		return false
+	}
+	return ls[i].unusable() || claudeSignedOut(ls[i]) != ""
 }
 
 // ClaudeAccountsSaved names the saved Claude accounts word names: name, the

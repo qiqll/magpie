@@ -37,8 +37,9 @@ var ctrTmp = "/tmp"
 // removed, handed over to Claude Code itself, or no longer turned on is
 // removed; one made from other settings is made again; one idle past its
 // idleStopMinutes is stopped; an idle one's /tmp is swept. The container
-// of an account that can serve no run (dead: its sign-in lapsed, or
-// marked banned or disabled) is stopped, not removed — its folder and the
+// of an account that can serve no run (dead: its sign-in lapsed, marked
+// banned or disabled, or resting after authentication_failed) is stopped,
+// not removed, ahead of a remake for other settings — its folder and the
 // user's entry stay, and the next run starts it once the account can
 // serve again. A container with a run in it (busy, or a lease touched
 // lately: a run of another process) is left as it is until its next look.
@@ -252,18 +253,19 @@ func (c Config) reconcileLocked(ctx context.Context, version, name, key, spec, s
 		return "", nil
 	}
 	if dead != nil && dead(email) {
-		// its sign-in lapsed, or the user marked it banned or disabled:
-		// magpie sends it nothing, so its container is stopped, not
-		// removed — its folder and the user's entry stay, and once the
+		// its sign-in lapsed, the user marked it banned or disabled, or it
+		// rests after authentication_failed: magpie sends it nothing, so
+		// its container is stopped, not removed (nor made again for other
+		// settings) — its folder and the user's entry stay, and once the
 		// account can serve again its next run starts it (Ensure)
 		if !running {
 			return "", nil
 		}
 		Forget(name)
 		if _, err := c.Docker.out(ctx, "stop", name); err != nil {
-			return "not stopped: its account is lapsed, banned or disabled: " + err.Error(), nil
+			return "not stopped: its account can serve no run (lapsed, banned, disabled or resting): " + err.Error(), nil
 		}
-		return "stopped: its account is lapsed, banned or disabled", nil
+		return "stopped: its account can serve no run (lapsed, banned, disabled or resting)", nil
 	}
 	if spec != nt.Hash() && !nt.imageThere(ctx) {
 		// the image it would be made again from isn't built yet: kept as

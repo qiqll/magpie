@@ -43,6 +43,7 @@ ps)
   cat "$dir/ps" 2>/dev/null; exit 0 ;;
 rm) touch "$dir/removed"; rm -f "$dir/state"; exit 0 ;;
 stop) exit 0 ;;
+start) [ -f "$dir/state" ] && sed -i.bak 's/^false /true /' "$dir/state"; exit 0 ;;
 image) [ "$1" = inspect ] && [ -f "$dir/noimage" ] && { echo "Error: No such image: x" >&2; exit 1; }; exit 0 ;;
 info) echo "Debian GNU/Linux 13 (trixie) 6.12.43+deb13-amd64" ;;
 network) [ "$1" = inspect ] && printf 'true 172.30.0.1 \n%s <no value>\n' 0123456789abcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd; exit 0 ;;
@@ -323,20 +324,25 @@ func TestCtrReconcileRemakesStopsAndSweeps(t *testing.T) {
 }
 
 // A container of an account that can serve no run (its sign-in lapsed, or
-// marked banned or disabled: dead) is stopped at the next look, not
-// removed: its folder and the user's entry stay, and the next run starts
-// it once the account can serve again. One with a run in it is left for
-// the next look, and one already stopped is left as it is.
+// marked banned or disabled, or resting after authentication_failed: dead)
+// is stopped at the next look, not removed: its folder and the user's
+// entry stay, idleStopMinutes as the user set it included, and the next
+// run starts it once the account can serve again. One with a run in it is
+// left for the next look, and one already stopped is left as it is.
 func TestCtrReconcileStopsContainersOfDeadAccounts(t *testing.T) {
 	dir := ctrDocker(t)
 	ctrToolsHere(t, "1.2.3")
 	forgetUse(t)
-	c := Config{Enabled: true, Accounts: map[string]Spec{
-		"lapsed@x.io": {Enabled: on()}, "banned@x.io": {Enabled: on()}, "disabled@x.io": {Enabled: on()},
+	c := Config{Enabled: true, Defaults: Spec{IdleStopMinutes: 30}, Accounts: map[string]Spec{
+		"lapsed@x.io": {Enabled: on(), IdleStopMinutes: -1}, "banned@x.io": {Enabled: on()}, "disabled@x.io": {Enabled: on()},
 		"leased@x.io": {Enabled: on()}, "ok@x.io": {Enabled: on()}, "busy@x.io": {Enabled: on()},
 		"exited@x.io": {Enabled: on()},
 	}}
 	saveConfig(t, c)
+	before := read(t, Path())
+	for e := range c.Accounts {
+		t.Cleanup(func() { Forget(Prefix() + AccountKey(e)) })
+	}
 	for e := range c.Accounts {
 		saved(t, e)
 	}
@@ -396,8 +402,11 @@ func TestCtrReconcileStopsContainersOfDeadAccounts(t *testing.T) {
 	if len(did) != 3 {
 		t.Errorf("said %q", did)
 	}
-	// serving again: stopped already, the look starts and removes nothing;
-	// the account's next run starts it (Ensure)
+	if after := read(t, Path()); after != before {
+		t.Errorf("claude-containers.json changed:\n%s\nwas:\n%s", after, before)
+	}
+	// serving again: a look leaves the stopped containers as they are (no
+	// start, no removal), and the account's next run starts its own
 	exited := strings.Join([]string{
 		psLine("lapsed@x.io", hashOf(t, c, "lapsed@x.io"), "exited"),
 		psLine("banned@x.io", hashOf(t, c, "banned@x.io"), "exited"),
@@ -406,19 +415,38 @@ func TestCtrReconcileStopsContainersOfDeadAccounts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "ps"), []byte(exited+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.RemoveAll(leased)
+	if err := os.WriteFile(filepath.Join(dir, "log"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	did, err = Reconcile(context.Background(), "1.2.3", func(string) bool { return false }, func(string) bool { return false })
 	if err != nil {
 		t.Fatal(err)
 	}
 	log = read(t, filepath.Join(dir, "log"))
 	for _, e := range []string{"lapsed@x.io", "banned@x.io", "disabled@x.io"} {
-		if strings.Contains(log, "ARGV start "+Prefix()+AccountKey(e)) || removed(log, Prefix()+AccountKey(e)) {
-			t.Errorf("%s's stopped container was started or removed at a look:\n%s", e, log)
+		if strings.Contains(log, "ARGV start "+Prefix()+AccountKey(e)) || removed(log, Prefix()+AccountKey(e)) ||
+			strings.Contains(log, "ARGV stop "+Prefix()+AccountKey(e)) {
+			t.Errorf("%s's stopped container was touched at a look:\n%s", e, log)
 		}
 	}
 	if len(did) != 0 {
 		t.Errorf("an account serving again was said %q", did)
+	}
+	lapsed, err := NewTarget(c, filepath.Join(AccountsDir(), AccountKey("lapsed@x.io")), "", "1.2.3")
+	if err != nil || lapsed == nil {
+		t.Fatalf("%v %v", lapsed, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "state"), []byte("false "+hashOf(t, c, "lapsed@x.io")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := lapsed.Ensure(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if log = read(t, filepath.Join(dir, "log")); !strings.Contains(log, "ARGV start "+lapsed.Name+"\n") || removed(log, lapsed.Name) {
+		t.Errorf("the next run didn't start the stopped container as it was:\n%s", log)
+	}
+	if after := read(t, Path()); after != before {
+		t.Errorf("claude-containers.json changed:\n%s\nwas:\n%s", after, before)
 	}
 }
 

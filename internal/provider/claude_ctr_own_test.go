@@ -475,6 +475,11 @@ func TestClaudeCtrAccountDead(t *testing.T) {
 		acct("disabled@example.com", map[string]any{"disabled": true}),
 		acct("resting@example.com", map[string]any{"authFailedAt": time.Now().Add(-time.Hour).UTC()}),
 		acct("seat@example.com · Acme", map[string]any{"disabled": true}),
+		// a setup-token account has no OAuth sign-in, and serves
+		{"agent": "claude", "user": "Claude setup-token 1a2b", "seen": time.Now().Add(-time.Hour).UTC(),
+			"auth": map[string]any{"setupToken": "sk-ant-oat01-x"}},
+		// refused on a credential it has since been signed in past
+		acct("renewed@example.com", map[string]any{"lapsed": "Claude Code could not authenticate this account; sign in again in magpie", "refused": "an-older-credential"}),
 	})
 	ForgetAccounts()
 	for _, c := range []struct {
@@ -483,14 +488,16 @@ func TestClaudeCtrAccountDead(t *testing.T) {
 	}{
 		{"ok@example.com", false}, {"OK@EXAMPLE.COM", false},
 		{"lapsed@example.com", true}, {"banned@example.com", true}, {"disabled@example.com", true},
-		{"resting@example.com", true}, {"seat@example.com · Acme", true},
+		{"resting@example.com", true}, {"seat@example.com · Acme", true}, {"seat@example.com", false},
+		{"Claude setup-token 1a2b", false}, {"renewed@example.com", false},
 		{"unknown@example.com", false}, {"", false},
 	} {
 		if got := ClaudeCtrAccountDead(c.user); got != c.dead {
 			t.Errorf("%q: dead %v, want %v", c.user, got, c.dead)
 		}
 	}
-	// a file that can't be read says nothing: none is dead
+	// a file that can't be read, with nothing read before it (no last good
+	// list to keep), says nothing: none is dead
 	if err := os.WriteFile(loginsPath(), []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}

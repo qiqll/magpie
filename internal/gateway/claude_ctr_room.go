@@ -230,10 +230,10 @@ func ctrRunOf(r *subscriptionRun) (string, int) {
 // claude-containers.json and the saved accounts (claudectr.Reconcile) as
 // the gateway starts and every claudectr.ReconcileEvery, until ctx ends.
 // A container with a run of this gateway's in it is left for the next
-// look. An account that can serve no run (its sign-in lapsed, or marked
-// banned or disabled: provider.ClaudeCtrAccountDead) has its container
-// stopped, not removed. A machine that never had the file asks docker
-// nothing.
+// look. An account that can serve no run (its sign-in lapsed, marked
+// banned or disabled, or resting after authentication_failed:
+// provider.ClaudeCtrAccountDead) has its container stopped, not removed.
+// A machine that never had the file asks docker nothing.
 func keepCtrsReconciled(ctx context.Context) {
 	last := ""
 	for {

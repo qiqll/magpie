@@ -454,6 +454,8 @@ func TestCtrHooksPresent(t *testing.T) {
 		"../provider/claude_signin.go": {"if c, ok := ctrSignInCLI(); ok { " + mark},
 		"../cli/claude_code_cli.go":    {"tail = append(tail, ctrRunSaid(r)...) " + mark},
 		"../provider/install.go":       {"if ok && c.ctr != nil { " + mark},
+		// T-373: the loop stops a lapsed, banned or disabled account's container
+		"claude_ctr_room.go": {"claudectr.Reconcile(ctx, Version, ctrBusy, provider.ClaudeCtrAccountDead)"},
 	}
 	count := map[string]int{"claude_subscription.go": 23, "claude_warmup.go": 11, "claude_compact.go": 4, "claude_replay.go": 1, "../cli/main.go": 5, "../cli/help_cli.go": 2,
 		"claude_room.go": 10, "claude_rss.go": 2, "claude_runs.go": 6, "gateway.go": 1, "../provider/claude_signin.go": 6, "../cli/claude_code_cli.go": 1, "../provider/install.go": 1}
