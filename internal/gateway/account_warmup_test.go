@@ -92,6 +92,36 @@ func TestNewAccountWarmupKeepsALongConversationOff(t *testing.T) {
 	}
 }
 
+// The warm-up ends with its hours: the first account, first served an hour
+// before its 24 hours are up, is passed over for a long conversation, and
+// an hour after them it takes one, as any warmed account would.
+func TestNewAccountWarmupEndsWithItsHours(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		used time.Duration // how long ago the first account was first used
+		want string
+	}{
+		{"an hour before it ends", 23 * time.Hour, "acct-2"},
+		{"an hour after it ended", 25 * time.Hour, "acct-1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			codexSignedIn(t, "spare@example.com")
+			b := newResetBackend(t)
+			if err := provider.SetRouting("codex", provider.Ordered); err != nil {
+				t.Fatal(err)
+			}
+			provider.All()
+			growthUsage(t, map[string]float64{"me@example.com": 10, "spare@example.com": 10}, nil)
+			usedAgo(t, "codex", "me@example.com", c.used)
+			usedAgo(t, "codex", "spare@example.com", 10*24*time.Hour)
+			accountWarmup(t, new(24))
+			if got := sessionsTried(t, b, warmupLongBody("ends")); got != c.want {
+				t.Fatalf("tried %s, want %s", got, c.want)
+			}
+		})
+	}
+}
+
 // warmupGrowBody is the conversation said began with first, its reply,
 // then a long turn: the same conversation as sessionsBody(first), grown
 // past warmupLong.
