@@ -139,6 +139,13 @@ func TestGrowthSessionsByPlanSaved(t *testing.T) {
 	if g := Load().GrowthInEffect(); g.SessionsFor("pro") != 1 {
 		t.Fatalf("a refused save changed what is kept: %+v", g.SessionsByPlan)
 	}
+	// two spellings of one plan are refused too, not merged into one
+	err = EditGrowth(func([]GrowthPolicy, string) ([]GrowthPolicy, string, error) {
+		return []GrowthPolicy{{ID: "few", Name: "Few at once", Kind: GrowthRamp, Start: 50, Days: 14, SessionsByPlan: map[string]int{"Pro": 1, "pro": 2}}}, "few", nil
+	})
+	if ge, _ := err.(*GrowthError); ge == nil || ge.Code != "sessions_plan_twice" {
+		t.Fatalf("two spellings of one plan saved as %v", err)
+	}
 	// removed, it is left out of settings.json and reads as none
 	if err := EditGrowth(func([]GrowthPolicy, string) ([]GrowthPolicy, string, error) {
 		return []GrowthPolicy{{ID: "few", Name: "Few at once", Kind: GrowthRamp, Start: 50, Days: 14}}, "few", nil
