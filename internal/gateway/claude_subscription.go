@@ -7564,6 +7564,19 @@ func (s *Server) serveClaudeSubscription(w http.ResponseWriter, r *http.Request,
 			}
 		}
 	}
+	// stopped is why a turn's run isn't started now that it was waited on
+	// (T-369): its caller held since (auth_hold.go), told the hold
+	// (callerHeldErr), or the account resting, marked or to be signed in
+	// again (claudeAccountUnusable). A failed read of the holds is the
+	// turn's error, never read as no hold
+	stopped := func() error {
+		if h, held, err := authHeldOf(r, authHoldClock()); err != nil {
+			return fmt.Errorf("magpie can't read who is held after authentication_failed: %w", err)
+		} else if held {
+			return &callerHeldErr{h}
+		}
+		return claudeAccountUnusable(p)
+	}
 	start := func(ctx context.Context, req *Request) (*subscriptionRun, <-chan Event, error) {
 		ctx = p.Via(ctx) // the account's own proxy, its CLI run's too
 		if run, events := s.subscription.resume(req, owner); run != nil {
@@ -7620,6 +7633,13 @@ func (s *Server) serveClaudeSubscription(w http.ResponseWriter, r *http.Request,
 				// session waits on the shelf for the client's retry
 				return nil, nil, err
 			}
+			if from == nil && compressApplies(req, p) {
+				// the caller and the account read again before the
+				// summary is waited on (T-369)
+				if err := stopped(); err != nil {
+					return nil, nil, err
+				}
+			}
 			if from == nil {
 				// a conversation this account has never answered, long
 				// enough that one account receiving it looks like an
@@ -7637,12 +7657,10 @@ func (s *Server) serveClaudeSubscription(w http.ResponseWriter, r *http.Request,
 				}
 			}
 		}
-		// the account read again before Claude Code starts on it (T-369): a
-		// /compact or a summary can take a minute, and a sign-in that
-		// lapsed or an authentication_failed rest begun meanwhile is
-		// refused as Token refuses it, not met by Claude Code's "Login
-		// expired" after its start
-		if err := claudeAccountUnusable(p); err != nil {
+		// read again before Claude Code starts (T-369): a /compact or a
+		// summary can take a minute, and what changed meanwhile is not
+		// met by Claude Code's "Login expired" after its start
+		if err := stopped(); err != nil {
 			if from != nil {
 				from.discard()
 			}
@@ -7683,6 +7701,12 @@ func claudeAccountUnusable(p provider.Provider) error {
 	}
 	return nil
 }
+
+// callerHeldErr is a turn whose caller was held while it waited
+// (stopped): told the hold's 429, and no other account is asked it.
+type callerHeldErr struct{ h AuthHold }
+
+func (e *callerHeldErr) Error() string { return authHeldSaid(e.h) }
 
 // limitHeaders says on a reply what is kept of the allowance of the account
 // a run's owner names, as Anthropic says it to Claude Code: its
@@ -8059,6 +8083,15 @@ func (s *Server) serveSubscriptionAs(w http.ResponseWriter, r *http.Request, fro
 		var full *claudeFull
 		var refused *cliSchemaRefused
 		var tui *tuiRefusal
+		var held *callerHeldErr
+		if errors.As(err, &held) {
+			// the hold's 429, the row's ErrType saying so: routing asks no
+			// other account or provider, as authHeld would have answered
+			// it had the hold begun before it came
+			authHeldHeaders(w.Header(), held.h, authHoldClock())
+			usage.add(Usage{ErrType: heldErrType})
+			return writeErrorSaid(w, from, http.StatusTooManyRequests, held.Error(), "rate_limit_exceeded", nil), err.Error()
+		}
 		if errors.As(err, &full) {
 			code = 503
 		} else if errors.As(err, &refused) || errors.As(err, &tui) {

@@ -5955,6 +5955,23 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			continue
 		}
 		watched.attempt(call, try, c.p.ID, sent, hw, capture)
+		// its caller held while the turn waited on its compression or
+		// /compact (T-369: another request of theirs met
+		// authentication_failed meanwhile): told the hold's 429, as walled
+		// below is, no other account or provider asked
+		if hw.failed() && call.Usage.ErrType == heldErrType {
+			if h, held, err := authHeldOf(r, authHoldClock()); err == nil && held {
+				try.Fail = failAuth
+				s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
+				call.Told = "429 held until " + h.Until.UTC().Format(time.RFC3339)
+				now := authHoldClock()
+				if kept == nil || !kept.sent {
+					authHeldHeaders(w.Header(), h, now)
+				}
+				failTo(w, kept, from, http.StatusTooManyRequests, authHeldSaid(h))
+				break
+			}
+		}
 		if last && len(briefLeft) > 0 && hw.failed() && !hw.refused && !hw.turnedAway && hw.mayAskAgain() &&
 			!routedThere(hw.header) {
 			// the last one asked failed for something of its own, not

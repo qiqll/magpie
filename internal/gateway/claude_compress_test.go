@@ -9,7 +9,7 @@ package gateway
 // of ~300K tokens that began elsewhere (2026-12-11).
 
 import (
-	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -95,18 +95,7 @@ func compressedPrint(t *testing.T) (*resumeHarness, *summarizer) {
 
 func compressedWith(t *testing.T, h *resumeHarness) (*resumeHarness, *summarizer) {
 	t.Helper()
-	u := &summarizer{}
-	up := httptest.NewServer(u)
-	t.Cleanup(up.Close)
-	if err := provider.Save(provider.Provider{ID: "probe", Name: "Probe", Chat: up.URL + "/v1", Key: "key", Models: []string{"cheap"}, Contexts: map[string]int{"cheap": 64_000}}); err != nil {
-		t.Fatal(err)
-	}
-	compressOn(t, true, "probe/cheap")
-	// a summary kept from another test isn't this test's
-	summaryCache.Lock()
-	summaryCache.m = nil
-	summaryCache.Unlock()
-	return h, u
+	return h, summarizerOn(t)
 }
 
 // realRuns is each run's log, a --version check left out.
@@ -455,6 +444,7 @@ func savedClaudeFor(t *testing.T, user string) provider.Provider {
 		t.Fatal(err)
 	}
 	provider.ForgetAccounts()
+	t.Cleanup(provider.ForgetAccounts) // this HOME's accounts aren't the next test's
 	for _, p := range provider.Accounts() {
 		if p.Account != nil && p.Account.Agent == "claude" && p.Account.User == user {
 			return p
@@ -462,6 +452,55 @@ func savedClaudeFor(t *testing.T, user string) provider.Provider {
 	}
 	t.Fatalf("no provider for the saved Claude account %s", user)
 	return provider.Provider{}
+}
+
+// lapsedNow marks the saved account user as one to be signed in again, as
+// lapseSaved does, from a goroutine that isn't the test's: its error is
+// returned, not failed on.
+func lapsedNow(user string) (string, error) {
+	path := filepath.Join(filepath.Dir(provider.Path()), "logins.json")
+	var ls []map[string]any
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	if err := json.Unmarshal(raw, &ls); err != nil {
+		return "", err
+	}
+	why := user + "'s sign-in has expired — add the account again to use it"
+	for _, l := range ls {
+		if l["user"] == user {
+			l["lapsed"] = why
+		}
+	}
+	if err := os.WriteFile(path, mustJSON(ls), 0o600); err != nil {
+		return "", err
+	}
+	provider.ForgetAccounts()
+	return why, nil
+}
+
+// holdUser holds user from now for the default length, as another of
+// their requests answered authentication_failed would (startAuthHold),
+// and is when it ends.
+func holdUser(user string, now time.Time) (time.Time, error) {
+	until := now.Add(time.Duration(settings.DefaultAuthHoldHours) * time.Hour)
+	return until, editAuthHolds(func(hs []AuthHold) []AuthHold {
+		return append(hs, AuthHold{Kind: "user", Who: user, At: now, Until: until, Provider: "claude", Account: "other@example.com"})
+	})
+}
+
+// fiveLongTurns is a conversation past the threshold it is compressed
+// from, as an Anthropic request of model, each turn answered "ok".
+func fiveLongTurns(model string) string {
+	var msgs []string
+	for i := 1; i <= 5; i++ {
+		if i > 1 {
+			msgs = append(msgs, `{"role":"assistant","content":"ok"}`)
+		}
+		msgs = append(msgs, fmt.Sprintf(`{"role":"user","content":%q}`, longTurn(fmt.Sprintf("t%d", i))))
+	}
+	return `{"model":"` + model + `","max_tokens":100,"system":"rules","messages":[` + strings.Join(msgs, ",") + `]}`
 }
 
 // An account that has to be signed in again by the time its conversation
@@ -472,11 +511,23 @@ func TestClaudeCompressLapsedMeanwhileStartsNoRun(t *testing.T) {
 	h, u := compressed(t, "")
 	h.p = savedClaudeFor(t, "b@example.com")
 	var why string
+	var lapseErr error
 	u.mu.Lock()
-	u.asked = func() { why = lapseSaved(t, "b@example.com") }
+	u.asked = func() {
+		w, err := lapsedNow("b@example.com")
+		u.mu.Lock()
+		why, lapseErr = w, err
+		u.mu.Unlock()
+	}
 	u.mu.Unlock()
 	turns := []string{longTurn("t1"), longTurn("t2"), longTurn("t3"), longTurn("t4"), longTurn("t5")}
 	code, msg := h.askCode("rules", turns...)
+	u.mu.Lock()
+	u.asked = nil
+	u.mu.Unlock()
+	if lapseErr != nil {
+		t.Fatal(lapseErr)
+	}
 	if code != http.StatusBadGateway || why == "" || !strings.Contains(msg, why) {
 		t.Fatalf("%d %s", code, msg)
 	}
@@ -491,9 +542,6 @@ func TestClaudeCompressLapsedMeanwhileStartsNoRun(t *testing.T) {
 	}
 
 	// signed in again (the mark gone): the summary kept, the run starts
-	u.mu.Lock()
-	u.asked = nil
-	u.mu.Unlock()
 	h.p = savedClaudeFor(t, "b@example.com")
 	if code, msg := h.askCode("rules", turns...); code != 200 {
 		t.Fatalf("signed in again: %d %s", code, msg)
@@ -528,55 +576,142 @@ func TestClaudeCompressAuthFailedMeanwhileStartsNoRun(t *testing.T) {
 	}
 }
 
-// An account that lapsed or rests before its conversation is compressed
-// isn't compressed for: the summarizer is not asked, the error is the
-// account's.
-func TestClaudeCompressNotAskedForAnAccountOff(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		off  func(t *testing.T) string
-	}{
-		{"lapsed", func(t *testing.T) string { return lapseSaved(t, "b@example.com") }},
-		{"resting", func(t *testing.T) string {
-			if err := provider.SetLoginAuthFailed("claude", "b@example.com", time.Now()); err != nil {
-				t.Fatal(err)
-			}
-			return provider.ErrAccountAuthFailed.Error()
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, u := compressed(t, "")
-			p := savedClaudeFor(t, "b@example.com")
-			dir, _, err := p.Account.Token(context.Background())
-			if err != nil {
-				t.Fatal(err)
-			}
-			why := tc.off(t)
-			body := `{"model":"claude-sonnet-5","max_tokens":100,"system":"rules","messages":[`
-			for i, m := range []string{longTurn("t1"), longTurn("t2"), longTurn("t3"), longTurn("t4"), longTurn("t5")} {
-				if i > 0 {
-					body += `{"role":"assistant","content":"ok"},`
-				}
-				body += fmt.Sprintf(`{"role":"user","content":%q}`, m)
-				if i < 4 {
-					body += ","
-				}
-			}
-			req, err := parse(provider.Anthropic, []byte(body+`]}`))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !compressApplies(req, p) {
-				t.Fatal("the turn is not one to compress")
-			}
-			from, err := h.s.compressForeign(context.Background(), req, p, "claude-sonnet-5", dir, func() func() { return func() {} })
-			if from != nil || err == nil || !strings.Contains(err.Error(), why) {
-				t.Fatalf("compressed for an account off: a session %t, err %v", from != nil, err)
-			}
-			if sent := u.sent(); len(sent) != 0 {
-				t.Fatalf("summarizer asked %d times for an account off", len(sent))
+// A caller held by the time its turn would be compressed (another of its
+// requests met authentication_failed after this one came in) is told the
+// hold's 429: the summarizer isn't asked, and no Claude Code runs.
+func TestClaudeCompressNotAskedForACallerHeld(t *testing.T) {
+	h, u := compressed(t, "")
+	now := time.Now().Truncate(time.Second)
+	holdClockAt(t, now)
+	until, err := holdUser("bob", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := fiveLongTurns("claude-sonnet-5")
+	r := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body))
+	r.Header.Set(UserHeader, "bob")
+	rec := httptest.NewRecorder()
+	var usage Usage
+	h.s.serveClaudeSubscription(rec, r, provider.Anthropic, h.p, "claude-sonnet-5", []byte(body), &usage)
+	heldAnswer(t, rec, until, now)
+	if usage.ErrType != heldErrType {
+		t.Fatalf("the try's ErrType %q, want %q", usage.ErrType, heldErrType)
+	}
+	if sent := u.sent(); len(sent) != 0 {
+		t.Fatalf("summarizer asked %d times for a caller held", len(sent))
+	}
+	if runs := realRuns(h); len(runs) != 0 {
+		t.Fatalf("Claude Code started for a caller held:\n%v", runs)
+	}
+}
+
+// firstAnswers is claudeSubscriptionFirstSays's first account answering
+// as its other does, "pong".
+const firstAnswers = `    echo '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m","model":"claude-sonnet-5","usage":{"input_tokens":1}}}}'
+    echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"pong"}}}'
+    echo '{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}}'
+    echo '{"type":"stream_event","event":{"type":"message_stop"}}'
+    echo '{"type":"result","subtype":"success","is_error":false,"result":"pong"}'
+`
+
+// summarizerOn is an API key provider "probe" whose "cheap" model is the
+// summarizer, set as the compression's model.
+func summarizerOn(t *testing.T) *summarizer {
+	t.Helper()
+	u := &summarizer{}
+	up := httptest.NewServer(u)
+	t.Cleanup(up.Close)
+	if err := provider.Save(provider.Provider{ID: "probe", Name: "Probe", Chat: up.URL + "/v1", Key: "key", Models: []string{"cheap"}, Contexts: map[string]int{"cheap": 64_000}}); err != nil {
+		t.Fatal(err)
+	}
+	compressOn(t, true, "probe/cheap")
+	// a summary kept from another test isn't this test's
+	summaryCache.Lock()
+	summaryCache.m = nil
+	summaryCache.Unlock()
+	return u
+}
+
+// Through routing, with two Claude accounts: a caller held while its turn
+// was compressed for the first is told the hold's 429, and the second
+// account is never asked (the wall auth_hold.go keeps: what got the first
+// account refused goes with the request to every account it reaches).
+func TestClaudeCompressCallerHeldMeanwhileAsksNoOtherAccount(t *testing.T) {
+	log := claudeSubscriptionFirstSays(t, firstAnswers)
+	u := summarizerOn(t)
+	now := time.Now().Truncate(time.Second)
+	holdClockAt(t, now)
+	var until time.Time
+	var holdErr error
+	u.mu.Lock()
+	u.asked = func() {
+		x, err := holdUser("bob", now)
+		u.mu.Lock()
+		until, holdErr = x, err
+		u.mu.Unlock()
+	}
+	u.mu.Unlock()
+	s := New()
+	rec := postAt(s, "/v1/messages", fiveLongTurns("claude/claude-sonnet-5"), map[string]string{UserHeader: "bob"})
+	u.mu.Lock()
+	u.asked = nil
+	u.mu.Unlock()
+	if holdErr != nil {
+		t.Fatal(holdErr)
+	}
+	heldAnswer(t, rec, until, now)
+	// "own" alone: the version compressForeign asks Claude Code
+	// (claudePrintWhy), which the fake logs as the own account's; a run
+	// on it would log it again, one on the spare "tok-spare"
+	if runs := runsOf(t, log); runs != "own" {
+		t.Fatalf("Claude Code ran for a caller held: %q", runs)
+	}
+	if sent := u.sent(); len(sent) != 1 {
+		t.Fatalf("summarizer asked %d times, want 1: the second account was given the turn", len(sent))
+	}
+	// one try: the hold's 429 isn't the account's limit, so it doesn't
+	// rest and nothing after it is asked
+	var tries []Try
+	s.trace.mu.Lock()
+	for _, r := range s.trace.routes {
+		if len(r.Tries) > 0 && r.Tries[0].ID != "probe" { // the summary's own route left out
+			tries = append(tries, r.Tries...)
+		}
+	}
+	s.trace.mu.Unlock()
+	if len(tries) != 1 || tries[0].Fail != failAuth {
+		t.Fatalf("%d tries, want the first account's alone: %+v", len(tries), tries)
+	}
+}
+
+// Through routing, with two Claude accounts: the first resting after
+// authentication_failed while the turn was compressed for it (another
+// caller's turn met it) passes the turn on, the caller not held, and the
+// second account answers; the first never runs.
+func TestClaudeCompressAccountRestingMeanwhileMovesToTheNext(t *testing.T) {
+	log := claudeSubscriptionFirstSays(t, firstAnswers)
+	u := summarizerOn(t)
+	var once sync.Once
+	u.mu.Lock()
+	u.asked = func() {
+		once.Do(func() {
+			if err := provider.SetLoginAuthFailed("claude", "me@example.com", time.Now()); err != nil {
+				t.Error(err)
 			}
 		})
+	}
+	u.mu.Unlock()
+	rec := postAt(New(), "/v1/messages", fiveLongTurns("claude/claude-sonnet-5"), map[string]string{UserHeader: "bob"})
+	u.mu.Lock()
+	u.asked = nil
+	u.mu.Unlock()
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "pong") {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	// the version asked first (logged "own", as above), then the spare's
+	// run alone
+	if runs := runsOf(t, log); runs != "own,tok-spare" {
+		t.Fatalf("runs %q, want the spare's alone", runs)
 	}
 }
 
