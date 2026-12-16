@@ -7637,6 +7637,17 @@ func (s *Server) serveClaudeSubscription(w http.ResponseWriter, r *http.Request,
 				}
 			}
 		}
+		// the account read again before Claude Code starts on it (T-369): a
+		// /compact or a summary can take a minute, and a sign-in that
+		// lapsed or an authentication_failed rest begun meanwhile is
+		// refused as Token refuses it, not met by Claude Code's "Login
+		// expired" after its start
+		if err := claudeAccountUnusable(p); err != nil {
+			if from != nil {
+				from.discard()
+			}
+			return nil, nil, err
+		}
 		// Claude Code is asked for the model by Anthropic's id, not one
 		// the user lists it by (SetModelID): no wire name reaches its run
 		return s.subscription.start(ctx, req, p.OwnModelID(model), dir, owner, from)
@@ -7651,6 +7662,26 @@ func (s *Server) serveClaudeSubscription(w http.ResponseWriter, r *http.Request,
 		}))
 	}
 	return s.serveSubscription(w, r, from, "Claude Code", model, owner, body, usage, start)
+}
+
+// claudeAccountUnusable is why p's account can't be asked now, nil when it
+// can: marked banned or disabled, or resting after authentication_failed
+// (provider.LoginRefusal), or its sign-in to be made again
+// (provider.SignInLapsed), as Token reads them. The lapse is the
+// try's 502 its routing reads as one (lapsedTry), so another account
+// takes the turn.
+func claudeAccountUnusable(p provider.Provider) error {
+	a := p.Account
+	if a == nil || a.User == "" {
+		return nil
+	}
+	if err := provider.LoginRefusal(a.Agent, a.User); err != nil {
+		return err
+	}
+	if why := provider.SignInLapsed(a); why != "" {
+		return errors.New(why)
+	}
+	return nil
 }
 
 // limitHeaders says on a reply what is kept of the allowance of the account

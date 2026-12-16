@@ -9,6 +9,7 @@ package gateway
 // of ~300K tokens that began elsewhere (2026-12-11).
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
@@ -42,14 +44,18 @@ type summarizer struct {
 	mu     sync.Mutex
 	fail   bool
 	bodies []string
+	asked  func() // run on each ask, before it is answered
 }
 
 func (u *summarizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	u.mu.Lock()
 	u.bodies = append(u.bodies, string(body))
-	fail := u.fail
+	fail, asked := u.fail, u.asked
 	u.mu.Unlock()
+	if asked != nil {
+		asked()
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if fail {
 		w.WriteHeader(500)
@@ -432,6 +438,145 @@ func TestClaudeCompressionDoesNotFallbackToSubscription(t *testing.T) {
 	}
 	if runs := realRuns(h); len(runs) == 0 {
 		t.Fatal("expected original Claude Code request after successful API summary")
+	}
+}
+
+// savedClaudeFor saves a Claude account user beside Claude Code's own
+// (logins.json), signed in with an OAuth token still in date, and is its
+// provider as routing lists it.
+func savedClaudeFor(t *testing.T, user string) provider.Provider {
+	t.Helper()
+	auth := map[string]any{"claudeAiOauth": map[string]any{"accessToken": "tok-" + user, "refreshToken": "tok-" + user + "-refresh",
+		"expiresAt": time.Now().Add(8 * time.Hour).UnixMilli(), "subscriptionType": "max"}}
+	path := filepath.Join(filepath.Dir(provider.Path()), "logins.json")
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	if err := os.WriteFile(path, mustJSON([]map[string]any{{"agent": "claude", "user": user, "plan": "max", "on": true, "seen": time.Now(), "auth": auth,
+		"profile": map[string]any{"emailAddress": user, "accountUuid": "uuid-" + user}}}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	provider.ForgetAccounts()
+	for _, p := range provider.Accounts() {
+		if p.Account != nil && p.Account.Agent == "claude" && p.Account.User == user {
+			return p
+		}
+	}
+	t.Fatalf("no provider for the saved Claude account %s", user)
+	return provider.Provider{}
+}
+
+// An account that has to be signed in again by the time its conversation
+// is summarized is never started on (T-369): its turn is the 502 routing
+// reads as a lapse (lapsedTry), and no Claude Code runs to be told "Login
+// expired" after the wait. Signed in again, the same turn runs.
+func TestClaudeCompressLapsedMeanwhileStartsNoRun(t *testing.T) {
+	h, u := compressed(t, "")
+	h.p = savedClaudeFor(t, "b@example.com")
+	var why string
+	u.mu.Lock()
+	u.asked = func() { why = lapseSaved(t, "b@example.com") }
+	u.mu.Unlock()
+	turns := []string{longTurn("t1"), longTurn("t2"), longTurn("t3"), longTurn("t4"), longTurn("t5")}
+	code, msg := h.askCode("rules", turns...)
+	if code != http.StatusBadGateway || why == "" || !strings.Contains(msg, why) {
+		t.Fatalf("%d %s", code, msg)
+	}
+	if !lapsedTry(candidate{p: h.p}, code, []byte(msg)) {
+		t.Fatalf("the refusal isn't read as a lapse, so no other account takes it: %d %s", code, msg)
+	}
+	if sent := u.sent(); len(sent) != 1 {
+		t.Fatalf("summarizer asked %d times, want 1", len(sent))
+	}
+	if runs := realRuns(h); len(runs) != 0 {
+		t.Fatalf("Claude Code started on a lapsed account:\n%v", runs)
+	}
+
+	// signed in again (the mark gone): the summary kept, the run starts
+	u.mu.Lock()
+	u.asked = nil
+	u.mu.Unlock()
+	h.p = savedClaudeFor(t, "b@example.com")
+	if code, msg := h.askCode("rules", turns...); code != 200 {
+		t.Fatalf("signed in again: %d %s", code, msg)
+	}
+	if runs := realRuns(h); len(runs) != 1 {
+		t.Fatalf("%d runs signed in again, want 1", len(runs))
+	}
+}
+
+// An account Anthropic answered authentication_failed while its
+// conversation was summarized (another turn of it, say) rests, and is not
+// started on: the turn is refused as Token refuses a resting account.
+func TestClaudeCompressAuthFailedMeanwhileStartsNoRun(t *testing.T) {
+	h, u := compressed(t, "")
+	h.p = savedClaudeFor(t, "b@example.com")
+	u.mu.Lock()
+	u.asked = func() {
+		if err := provider.SetLoginAuthFailed("claude", "b@example.com", time.Now()); err != nil {
+			t.Error(err)
+		}
+	}
+	u.mu.Unlock()
+	code, msg := h.askCode("rules", longTurn("t1"), longTurn("t2"), longTurn("t3"), longTurn("t4"), longTurn("t5"))
+	if code != http.StatusBadGateway || !strings.Contains(msg, provider.ErrAccountAuthFailed.Error()) {
+		t.Fatalf("%d %s", code, msg)
+	}
+	if sent := u.sent(); len(sent) != 1 {
+		t.Fatalf("summarizer asked %d times, want 1", len(sent))
+	}
+	if runs := realRuns(h); len(runs) != 0 {
+		t.Fatalf("Claude Code started on a resting account:\n%v", runs)
+	}
+}
+
+// An account that lapsed or rests before its conversation is compressed
+// isn't compressed for: the summarizer is not asked, the error is the
+// account's.
+func TestClaudeCompressNotAskedForAnAccountOff(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		off  func(t *testing.T) string
+	}{
+		{"lapsed", func(t *testing.T) string { return lapseSaved(t, "b@example.com") }},
+		{"resting", func(t *testing.T) string {
+			if err := provider.SetLoginAuthFailed("claude", "b@example.com", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			return provider.ErrAccountAuthFailed.Error()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, u := compressed(t, "")
+			p := savedClaudeFor(t, "b@example.com")
+			dir, _, err := p.Account.Token(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			why := tc.off(t)
+			body := `{"model":"claude-sonnet-5","max_tokens":100,"system":"rules","messages":[`
+			for i, m := range []string{longTurn("t1"), longTurn("t2"), longTurn("t3"), longTurn("t4"), longTurn("t5")} {
+				if i > 0 {
+					body += `{"role":"assistant","content":"ok"},`
+				}
+				body += fmt.Sprintf(`{"role":"user","content":%q}`, m)
+				if i < 4 {
+					body += ","
+				}
+			}
+			req, err := parse(provider.Anthropic, []byte(body+`]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !compressApplies(req, p) {
+				t.Fatal("the turn is not one to compress")
+			}
+			from, err := h.s.compressForeign(context.Background(), req, p, "claude-sonnet-5", dir, func() func() { return func() {} })
+			if from != nil || err == nil || !strings.Contains(err.Error(), why) {
+				t.Fatalf("compressed for an account off: a session %t, err %v", from != nil, err)
+			}
+			if sent := u.sent(); len(sent) != 0 {
+				t.Fatalf("summarizer asked %d times for an account off", len(sent))
+			}
+		})
 	}
 }
 

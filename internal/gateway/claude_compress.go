@@ -83,6 +83,12 @@ func (s *Server) compressForeign(ctx context.Context, req *Request, p provider.P
 	if !compressApplies(req, p) {
 		return nil, nil
 	}
+	// an account that lapsed or rests since its token was read isn't
+	// compressed for (T-369): the summary is a wait of its own, and the
+	// run after it would only be refused
+	if err := claudeAccountUnusable(p); err != nil {
+		return nil, err
+	}
 	ref := strings.TrimSpace(settings.Shared().CompressModel)
 	if err := provider.CheckAPIModel(ref); err != nil {
 		return nil, fmt.Errorf("compression is on, and its model %q is not one magpie may ask (%v): pick another in Settings › Growth policy, or turn compression off", ref, err)
