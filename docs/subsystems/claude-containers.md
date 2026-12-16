@@ -472,6 +472,12 @@ named `<brand>-claude-<key>`:
 - idle past its `idleStopMinutes` (since a run last asked for it, or was
   in it at a look, or since magpie started; `-1` on an account turns the
   defaults' off): stopped; the next run starts it;
+- its account can serve no run — its sign-in lapsed (it has to be made
+  again), or the user marked it banned or disabled, or it rests after
+  Anthropic answered `authentication_failed` (`provider.ClaudeCtrAccountDead`
+  reads `logins.json`; an unread file is unknown, never dead): stopped,
+  not removed; its folder and the user's entry stay, and once the account
+  can serve again its next run starts it;
 - idle otherwise: what runs left in its `/tmp` (a tmpfs, the container's
   memory) unchanged for an hour is removed (`claude-ctr-run --sweep`).
 

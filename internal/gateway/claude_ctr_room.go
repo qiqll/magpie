@@ -18,6 +18,7 @@ import (
 
 	"github.com/yetone/magpie/internal/claudectr"
 	"github.com/yetone/magpie/internal/proc"
+	"github.com/yetone/magpie/internal/provider"
 )
 
 // ctrRoomOf is what bounds a container's room: how many of its runs its
@@ -229,11 +230,14 @@ func ctrRunOf(r *subscriptionRun) (string, int) {
 // claude-containers.json and the saved accounts (claudectr.Reconcile) as
 // the gateway starts and every claudectr.ReconcileEvery, until ctx ends.
 // A container with a run of this gateway's in it is left for the next
-// look. A machine that never had the file asks docker nothing.
+// look. An account that can serve no run (its sign-in lapsed, or marked
+// banned or disabled: provider.ClaudeCtrAccountDead) has its container
+// stopped, not removed. A machine that never had the file asks docker
+// nothing.
 func keepCtrsReconciled(ctx context.Context) {
 	last := ""
 	for {
-		did, err := claudectr.Reconcile(ctx, Version, ctrBusy)
+		did, err := claudectr.Reconcile(ctx, Version, ctrBusy, provider.ClaudeCtrAccountDead)
 		switch {
 		case err != nil && err.Error() != last:
 			// once a failure, not every look

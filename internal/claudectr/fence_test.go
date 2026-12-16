@@ -438,7 +438,7 @@ func TestCtrReconcileSweepsFences(t *testing.T) {
 	ctrDocker(t)
 	saveConfig(t, Config{Enabled: true})
 	ops := fenced(t, nil)
-	if _, err := Reconcile(context.Background(), "1.2.3", func(string) bool { return false }); err != nil {
+	if _, err := Reconcile(context.Background(), "1.2.3", func(string) bool { return false }, nil); err != nil {
 		t.Fatal(err)
 	}
 	all, _ := ops()
@@ -532,7 +532,7 @@ func TestCtrReconcileStopsWhatItCannotFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	fenced(t, errors.New("iptables: Permission denied (you must be root)"))
-	did, err := Reconcile(context.Background(), "1.2.3", func(string) bool { return false })
+	did, err := Reconcile(context.Background(), "1.2.3", func(string) bool { return false }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

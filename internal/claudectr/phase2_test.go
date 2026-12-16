@@ -213,7 +213,7 @@ func TestCtrReconcileRemovesContainersOfGoneAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	busy := func(name string) bool { return name == Prefix()+AccountKey("busy@x.io") }
-	did, err := Reconcile(context.Background(), "1.2.3", busy)
+	did, err := Reconcile(context.Background(), "1.2.3", busy, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,12 +293,12 @@ func TestCtrReconcileRemakesStopsAndSweeps(t *testing.T) {
 	// ran@'s run, asked for an hour ago, is still going at this look
 	ran := Prefix() + AccountKey("ran@x.io")
 	busy := true
-	if _, err := Reconcile(context.Background(), "1.2.3", func(n string) bool { return n == ran && busy }); err != nil {
+	if _, err := Reconcile(context.Background(), "1.2.3", func(n string) bool { return n == ran && busy }, nil); err != nil {
 		t.Fatal(err)
 	}
 	// and has just ended at the next: its idle time counts from the last
 	busy = false
-	if _, err := Reconcile(context.Background(), "1.2.3", func(string) bool { return false }); err != nil {
+	if _, err := Reconcile(context.Background(), "1.2.3", func(string) bool { return false }, nil); err != nil {
 		t.Fatal(err)
 	}
 	log := read(t, filepath.Join(dir, "log"))
@@ -322,12 +322,112 @@ func TestCtrReconcileRemakesStopsAndSweeps(t *testing.T) {
 	}
 }
 
+// A container of an account that can serve no run (its sign-in lapsed, or
+// marked banned or disabled: dead) is stopped at the next look, not
+// removed: its folder and the user's entry stay, and the next run starts
+// it once the account can serve again. One with a run in it is left for
+// the next look, and one already stopped is left as it is.
+func TestCtrReconcileStopsContainersOfDeadAccounts(t *testing.T) {
+	dir := ctrDocker(t)
+	ctrToolsHere(t, "1.2.3")
+	forgetUse(t)
+	c := Config{Enabled: true, Accounts: map[string]Spec{
+		"lapsed@x.io": {Enabled: on()}, "banned@x.io": {Enabled: on()}, "disabled@x.io": {Enabled: on()},
+		"leased@x.io": {Enabled: on()}, "ok@x.io": {Enabled: on()}, "busy@x.io": {Enabled: on()},
+		"exited@x.io": {Enabled: on()},
+	}}
+	saveConfig(t, c)
+	for e := range c.Accounts {
+		saved(t, e)
+	}
+	leased := filepath.Join(runsDir(), AccountKey("leased@x.io"))
+	if err := os.MkdirAll(leased, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(leased) })
+	if err := os.WriteFile(filepath.Join(leased, ".lease-ab"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ps := strings.Join([]string{
+		psLine("lapsed@x.io", hashOf(t, c, "lapsed@x.io"), "running"),
+		psLine("banned@x.io", hashOf(t, c, "banned@x.io"), "running"),
+		psLine("disabled@x.io", hashOf(t, c, "disabled@x.io"), "running"),
+		psLine("leased@x.io", hashOf(t, c, "leased@x.io"), "running"),
+		psLine("ok@x.io", hashOf(t, c, "ok@x.io"), "running"),
+		psLine("busy@x.io", hashOf(t, c, "busy@x.io"), "running"),
+		psLine("exited@x.io", hashOf(t, c, "exited@x.io"), "exited"),
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(dir, "ps"), []byte(ps+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dead := func(e string) bool {
+		switch e {
+		case "lapsed@x.io", "banned@x.io", "disabled@x.io", "leased@x.io", "busy@x.io", "exited@x.io":
+			return true
+		}
+		return false
+	}
+	busy := func(name string) bool { return name == Prefix()+AccountKey("busy@x.io") }
+	did, err := Reconcile(context.Background(), "1.2.3", busy, dead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := read(t, filepath.Join(dir, "log"))
+	for _, e := range []string{"lapsed@x.io", "banned@x.io", "disabled@x.io"} {
+		name := Prefix() + AccountKey(e)
+		if !strings.Contains(log, "ARGV stop "+name+"\n") {
+			t.Errorf("%s's container wasn't stopped:\n%s", e, log)
+		}
+		if removed(log, name) {
+			t.Errorf("%s's container was removed, not stopped:\n%s", e, log)
+		}
+	}
+	for _, e := range []string{"leased@x.io", "ok@x.io", "busy@x.io", "exited@x.io"} {
+		if strings.Contains(log, "ARGV stop "+Prefix()+AccountKey(e)) {
+			t.Errorf("%s's container was stopped:\n%s", e, log)
+		}
+		if removed(log, Prefix()+AccountKey(e)) {
+			t.Errorf("%s's container was removed:\n%s", e, log)
+		}
+	}
+	if strings.Contains(log, "ARGV network rm") {
+		t.Errorf("a dead account's network was removed:\n%s", log)
+	}
+	if len(did) != 3 {
+		t.Errorf("said %q", did)
+	}
+	// serving again: stopped already, the look starts and removes nothing;
+	// the account's next run starts it (Ensure)
+	exited := strings.Join([]string{
+		psLine("lapsed@x.io", hashOf(t, c, "lapsed@x.io"), "exited"),
+		psLine("banned@x.io", hashOf(t, c, "banned@x.io"), "exited"),
+		psLine("disabled@x.io", hashOf(t, c, "disabled@x.io"), "exited"),
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(dir, "ps"), []byte(exited+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.RemoveAll(leased)
+	did, err = Reconcile(context.Background(), "1.2.3", func(string) bool { return false }, func(string) bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	log = read(t, filepath.Join(dir, "log"))
+	for _, e := range []string{"lapsed@x.io", "banned@x.io", "disabled@x.io"} {
+		if strings.Contains(log, "ARGV start "+Prefix()+AccountKey(e)) || removed(log, Prefix()+AccountKey(e)) {
+			t.Errorf("%s's stopped container was started or removed at a look:\n%s", e, log)
+		}
+	}
+	if len(did) != 0 {
+		t.Errorf("an account serving again was said %q", did)
+	}
+}
+
 // A machine that never had claude-containers.json asks docker nothing,
 // and one whose file can't be read changes nothing.
 func TestCtrReconcileWithoutTheFileAsksNothing(t *testing.T) {
 	dir := ctrDocker(t)
 	_ = os.Remove(Path())
-	if did, err := Reconcile(context.Background(), "1.2.3", func(string) bool { return false }); err != nil || did != nil {
+	if did, err := Reconcile(context.Background(), "1.2.3", func(string) bool { return false }, nil); err != nil || did != nil {
 		t.Fatalf("%v %v", did, err)
 	}
 	if err := os.MkdirAll(filepath.Dir(Path()), 0o700); err != nil {
@@ -337,7 +437,7 @@ func TestCtrReconcileWithoutTheFileAsksNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Remove(Path()) })
-	if _, err := Reconcile(context.Background(), "1.2.3", func(string) bool { return false }); err == nil {
+	if _, err := Reconcile(context.Background(), "1.2.3", func(string) bool { return false }, nil); err == nil {
 		t.Fatal("an unreadable file was taken as settings")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "log")); err == nil {
@@ -366,7 +466,7 @@ func TestCtrReconcileCleansTools(t *testing.T) {
 	}
 	long := time.Now().Add(-2 * time.Hour)
 	_ = os.Chtimes(part, long, long)
-	if _, err := Reconcile(context.Background(), "0.1.1", func(string) bool { return false }); err != nil {
+	if _, err := Reconcile(context.Background(), "0.1.1", func(string) bool { return false }, nil); err != nil {
 		t.Fatal(err)
 	}
 	have := func(p string) bool { _, err := os.Stat(filepath.Join(ToolsDir(), p)); return err == nil }

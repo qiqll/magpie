@@ -82,6 +82,28 @@ func ClaudeAccountHere(user string) (own, saved, known bool) {
 	return false, false, true
 }
 
+// ClaudeCtrAccountDead says whether the Claude account named user (its
+// name in claude-containers.json: its email, a seat's "email · Org", or a
+// setup-token account's) can serve no run now: its sign-in lapsed (it has
+// to be made again), the user marked it banned or disabled, or it rests
+// after Anthropic answered authentication_failed (Login.Lapsed, Unusable).
+// The reconcile loop stops such an account's container, not removes it,
+// until the account can serve again (claudectr.Reconcile). An account not
+// saved and a logins.json that can't be read are not dead: no container is
+// stopped on a guess.
+func ClaudeCtrAccountDead(user string) bool {
+	user = strings.TrimSpace(user)
+	if user == "" || !LoginsKnown() {
+		return false
+	}
+	for _, l := range readLogins() {
+		if l.Agent == "claude" && strings.EqualFold(strings.TrimSpace(l.User), user) {
+			return l.unusable() || claudeSignedOut(l) != ""
+		}
+	}
+	return false
+}
+
 // ClaudeAccountsSaved names the saved Claude accounts word names: name, the
 // account saved under that whole name ("me@x.com · Acme", a setup-token
 // account's "Claude setup-token 1a2b…", which is no email at all, T-384),

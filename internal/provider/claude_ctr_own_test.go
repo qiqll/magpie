@@ -448,3 +448,59 @@ func TestForgetClaudeDirRemovesItsContainerAfterLoginsLock(t *testing.T) {
 		t.Fatalf("a folder never made asked docker for %q", got)
 	}
 }
+
+// ClaudeCtrAccountDead says an account that can serve no run now — its
+// sign-in lapsed (has to be made again), the user marked it banned or
+// disabled, or it rests after Anthropic answered authentication_failed —
+// so Reconcile stops its container. One that can serve, one not saved,
+// and a logins.json that can't be read are not dead: nothing is stopped
+// on a guess.
+func TestClaudeCtrAccountDead(t *testing.T) {
+	claudeHome(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	far := time.Now().Add(24 * time.Hour).UnixMilli()
+	auth := map[string]any{"claudeAiOauth": map[string]any{"accessToken": "tok", "refreshToken": "r", "expiresAt": far}}
+	acct := func(user string, extra map[string]any) map[string]any {
+		m := map[string]any{"agent": "claude", "user": user, "plan": "max", "on": true,
+			"seen": time.Now().Add(-time.Hour).UTC(), "auth": auth}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return m
+	}
+	writeFile(t, loginsPath(), []map[string]any{
+		acct("ok@example.com", nil),
+		acct("lapsed@example.com", map[string]any{"lapsed": "Claude Code could not authenticate this account; sign in again in magpie"}),
+		acct("banned@example.com", map[string]any{"banned": true}),
+		acct("disabled@example.com", map[string]any{"disabled": true}),
+		acct("resting@example.com", map[string]any{"authFailedAt": time.Now().Add(-time.Hour).UTC()}),
+		acct("seat@example.com · Acme", map[string]any{"disabled": true}),
+	})
+	ForgetAccounts()
+	for _, c := range []struct {
+		user string
+		dead bool
+	}{
+		{"ok@example.com", false}, {"OK@EXAMPLE.COM", false},
+		{"lapsed@example.com", true}, {"banned@example.com", true}, {"disabled@example.com", true},
+		{"resting@example.com", true}, {"seat@example.com · Acme", true},
+		{"unknown@example.com", false}, {"", false},
+	} {
+		if got := ClaudeCtrAccountDead(c.user); got != c.dead {
+			t.Errorf("%q: dead %v, want %v", c.user, got, c.dead)
+		}
+	}
+	// a file that can't be read says nothing: none is dead
+	if err := os.WriteFile(loginsPath(), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lastLoginsMu.Lock()
+	lastLogins, loginsKnown = nil, false
+	lastLoginsMu.Unlock()
+	forgetAccountCaches()
+	for _, u := range []string{"lapsed@example.com", "banned@example.com", "disabled@example.com"} {
+		if ClaudeCtrAccountDead(u) {
+			t.Errorf("an unread logins.json said %s can serve nothing", u)
+		}
+	}
+}

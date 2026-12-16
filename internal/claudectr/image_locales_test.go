@@ -181,14 +181,14 @@ func TestCtrReconcileKeepsAContainerUntilItsImageIsBuilt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "noimage"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Reconcile(context.Background(), "1.2.3", func(string) bool { return false }); err != nil {
+	if _, err := Reconcile(context.Background(), "1.2.3", func(string) bool { return false }, nil); err != nil {
 		t.Fatal(err)
 	}
 	if log := read(t, filepath.Join(dir, "log")); removed(log, name) {
 		t.Fatalf("removed with its image not built:\n%s", log)
 	}
 	os.Remove(filepath.Join(dir, "noimage"))
-	if _, err := Reconcile(context.Background(), "1.2.3", func(string) bool { return false }); err != nil {
+	if _, err := Reconcile(context.Background(), "1.2.3", func(string) bool { return false }, nil); err != nil {
 		t.Fatal(err)
 	}
 	if log := read(t, filepath.Join(dir, "log")); !removed(log, name) {

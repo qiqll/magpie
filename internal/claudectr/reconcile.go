@@ -36,13 +36,16 @@ var ctrTmp = "/tmp"
 // the saved accounts, and says what it did. A container of an account
 // removed, handed over to Claude Code itself, or no longer turned on is
 // removed; one made from other settings is made again; one idle past its
-// idleStopMinutes is stopped; an idle one's /tmp is swept. A container
-// with a run in it (busy, or a lease touched lately: a run of another
-// process) is left as it is until its next look. Old tools are removed. A
-// machine that never had the file asks docker nothing, and a file that
-// can't be read changes nothing: which accounts are on is unknown. The
-// fences of networks gone are removed (sweep).
-func Reconcile(ctx context.Context, version string, busy func(name string) bool) ([]string, error) {
+// idleStopMinutes is stopped; an idle one's /tmp is swept. The container
+// of an account that can serve no run (dead: its sign-in lapsed, or
+// marked banned or disabled) is stopped, not removed — its folder and the
+// user's entry stay, and the next run starts it once the account can
+// serve again. A container with a run in it (busy, or a lease touched
+// lately: a run of another process) is left as it is until its next look.
+// Old tools are removed. A machine that never had the file asks docker
+// nothing, and a file that can't be read changes nothing: which accounts
+// are on is unknown. The fences of networks gone are removed (sweep).
+func Reconcile(ctx context.Context, version string, busy func(name string) bool, dead func(email string) bool) ([]string, error) {
 	if !HostOK {
 		return nil, nil
 	}
@@ -63,7 +66,7 @@ func Reconcile(ctx context.Context, version string, busy func(name string) bool)
 	var did []string
 	for _, f := range ctrs {
 		name, key, spec, state := f[0], f[1], f[2], f[3]
-		if what := c.reconcileOne(ctx, version, name, key, spec, state, busy); what != "" {
+		if what := c.reconcileOne(ctx, version, name, key, spec, state, busy, dead); what != "" {
 			did = append(did, name+": "+what)
 		}
 	}
@@ -167,7 +170,7 @@ func (d Docker) containers(ctx context.Context, prefix string) ([][4]string, err
 }
 
 // reconcileOne is Reconcile for one container, what it did ("" nothing).
-func (c Config) reconcileOne(ctx context.Context, version, name, key, spec, state string, busy func(string) bool) string {
+func (c Config) reconcileOne(ctx context.Context, version, name, key, spec, state string, busy func(string) bool, dead func(string) bool) string {
 	if at, ok := signInAt(name); ok {
 		if time.Since(at) < signInOld {
 			return ""
@@ -185,7 +188,7 @@ func (c Config) reconcileOne(ctx context.Context, version, name, key, spec, stat
 	// it is looked at waits, and finds it made again or gone
 	mu, _ := ensuring.LoadOrStore(name, &sync.Mutex{})
 	mu.(*sync.Mutex).Lock()
-	what, remake := c.reconcileLocked(ctx, version, name, key, spec, state, busy)
+	what, remake := c.reconcileLocked(ctx, version, name, key, spec, state, busy, dead)
 	mu.(*sync.Mutex).Unlock()
 	if remake != nil {
 		if err := remake.Ensure(ctx); err != nil {
@@ -198,7 +201,7 @@ func (c Config) reconcileOne(ctx context.Context, version, name, key, spec, stat
 
 // reconcileLocked is reconcileOne under the container's Ensure lock; a
 // Target to make again once it is let go (Ensure takes the lock).
-func (c Config) reconcileLocked(ctx context.Context, version, name, key, spec, state string, busy func(string) bool) (string, *Target) {
+func (c Config) reconcileLocked(ctx context.Context, version, name, key, spec, state string, busy func(string) bool, dead func(string) bool) (string, *Target) {
 	dir := filepath.Join(AccountsDir(), key)
 	_, err := os.Stat(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -207,7 +210,8 @@ func (c Config) reconcileLocked(ctx context.Context, version, name, key, spec, s
 	}
 	gone := err != nil
 	inUse := busy(name) || usedLately(name)
-	if _, _, on := c.For(dir); gone || !on {
+	_, email, on := c.For(dir)
+	if gone || !on {
 		// a lease in the run folder doesn't keep it: the folder is the
 		// container's to write, so its own code could touch one for ever
 		if inUse {
@@ -246,6 +250,20 @@ func (c Config) reconcileLocked(ctx context.Context, version, name, key, spec, s
 		// in use now: its idle time counts from here
 		used(name)
 		return "", nil
+	}
+	if dead != nil && dead(email) {
+		// its sign-in lapsed, or the user marked it banned or disabled:
+		// magpie sends it nothing, so its container is stopped, not
+		// removed — its folder and the user's entry stay, and once the
+		// account can serve again its next run starts it (Ensure)
+		if !running {
+			return "", nil
+		}
+		Forget(name)
+		if _, err := c.Docker.out(ctx, "stop", name); err != nil {
+			return "not stopped: its account is lapsed, banned or disabled: " + err.Error(), nil
+		}
+		return "stopped: its account is lapsed, banned or disabled", nil
 	}
 	if spec != nt.Hash() && !nt.imageThere(ctx) {
 		// the image it would be made again from isn't built yet: kept as
