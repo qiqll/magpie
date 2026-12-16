@@ -781,6 +781,23 @@ func claudeStandInAccount() (Provider, bool) {
 // signed in to by then, as it reads its keychain again every half minute.
 func (a *Account) AgentsOwn() bool { return a != nil && a.token == nil }
 
+// ClaudeCodeOwn says Claude Code itself is signed in to user here now: the
+// account ~/.claude holds, its runs in the agent's own home and never in a
+// container. Named from its profile, the account is told by its whole name:
+// a Team seat and a personal plan of one email ("me@x.com · Acme",
+// "me@x.com") are two accounts. false when Claude Code is signed out or
+// that can't be told.
+func ClaudeCodeOwn(user string) bool {
+	on, named := claudeCodeOn()
+	if on == "" {
+		return false
+	}
+	if named {
+		return strings.EqualFold(strings.TrimSpace(on), strings.TrimSpace(user))
+	}
+	return sameClaudeUser(on, user)
+}
+
 // ClaudeCodeMovedOff says Claude Code itself is signed in to another
 // account than user now: what a Claude Code run in its own home says of
 // the account it is on is no longer user's. false when it can't be told.
@@ -788,14 +805,8 @@ func (a *Account) AgentsOwn() bool { return a != nil && a.token == nil }
 // seat and a personal plan of one email ("me@x.com · Acme", "me@x.com")
 // are two accounts, and one's usage isn't the other's (netfishx on X).
 func ClaudeCodeMovedOff(user string) bool {
-	on, named := claudeCodeOn()
-	if on == "" {
-		return false
-	}
-	if named {
-		return !strings.EqualFold(strings.TrimSpace(on), strings.TrimSpace(user))
-	}
-	return !sameClaudeUser(on, user)
+	on, _ := claudeCodeOn()
+	return on != "" && !ClaudeCodeOwn(user)
 }
 
 // claudeCodeOn is the account Claude Code itself is signed in to now, as

@@ -284,3 +284,82 @@ func TestClaudeCtrTakeWritesNothingOnAFileThatCantBeRead(t *testing.T) {
 		t.Fatalf("the file was written: %q, %v", b, err)
 	}
 }
+
+// signedInOwn writes Claude Code's own sign-in in home, as plan's account
+// with acct's profile: what ~/.claude holds on this machine.
+func signedInOwn(t *testing.T, home, plan string, acct map[string]any) {
+	t.Helper()
+	writeFile(t, filepath.Join(home, ".claude", ".credentials.json"), map[string]any{
+		"claudeAiOauth": map[string]any{
+			"accessToken": "sk-ant-oat01-own", "refreshToken": "sk-ant-ort01-own",
+			"expiresAt": time.Now().Add(time.Hour).UnixMilli(), "subscriptionType": plan,
+			"scopes": []string{"user:inference", "user:profile"},
+		},
+	})
+	writeFile(t, filepath.Join(home, ".claude.json"), map[string]any{"oauthAccount": acct})
+}
+
+// ClaudeAccountHere tells an entry of claude-containers.json what its
+// account is now (T-383): Claude Code's own sign-in in ~/.claude, one magpie
+// saved, or one gone since — and nothing at all when the saved accounts
+// can't be read.
+func TestClaudeAccountHereSaysOwnSavedOrGone(t *testing.T) {
+	home := claudeHome(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	signedInOwn(t, home, "max", map[string]any{"emailAddress": "own@example.com"})
+	far := time.Now().Add(24 * time.Hour).UnixMilli()
+	writeFile(t, loginsPath(), []map[string]any{
+		{"agent": "claude", "user": "saved@example.com", "plan": "max", "on": true, "seen": time.Now().Add(-time.Hour).UTC(),
+			"profile": map[string]any{"emailAddress": "saved@example.com"},
+			"auth":    map[string]any{"claudeAiOauth": map[string]any{"accessToken": "tok-saved", "refreshToken": "r-saved", "expiresAt": far}}},
+	})
+	ForgetAccounts()
+
+	if !ClaudeCodeOwn("own@example.com") || !ClaudeCodeOwn("OWN@EXAMPLE.COM") {
+		t.Error("Claude Code's own sign-in not told by its email")
+	}
+	if ClaudeCodeOwn("saved@example.com") {
+		t.Error("a saved account was called Claude Code's own")
+	}
+	if own, _, known := ClaudeAccountHere("own@example.com"); !own || !known {
+		t.Errorf("own: own %v, known %v", own, known)
+	}
+	if own, saved, known := ClaudeAccountHere("saved@example.com"); own || !saved || !known {
+		t.Errorf("saved: own %v, saved %v, known %v", own, saved, known)
+	}
+	if own, saved, known := ClaudeAccountHere("gone@example.com"); own || saved || !known {
+		t.Errorf("gone: own %v, saved %v, known %v", own, saved, known)
+	}
+	// a file that can't be read says nothing about an account missing from it:
+	// nothing was read before it (zeroed_1505_test's reset), so there is no
+	// last good list to keep
+	if err := os.WriteFile(loginsPath(), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lastLoginsMu.Lock()
+	lastLogins, loginsKnown = nil, false
+	lastLoginsMu.Unlock()
+	forgetAccountCaches()
+	if own, saved, known := ClaudeAccountHere("gone@example.com"); own || saved || known {
+		t.Errorf("an unread logins.json still told: own %v, saved %v, known %v", own, saved, known)
+	}
+}
+
+// Claude Code's own sign-in is named whole from its profile: a Team seat
+// ("me@x.io · Acme") is the account in ~/.claude, not the email alone.
+func TestClaudeCodeOwnNamesASeatWhole(t *testing.T) {
+	home := claudeHome(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	signedInOwn(t, home, "team", map[string]any{"emailAddress": "me@x.io", "organizationName": "Acme"})
+	ForgetAccounts()
+
+	if !ClaudeCodeOwn("me@x.io · Acme") {
+		t.Error("Claude Code's own seat not told by its whole name")
+	}
+	if ClaudeCodeOwn("me@x.io") {
+		t.Error("the email alone named the seat")
+	}
+	if own, _, known := ClaudeAccountHere("me@x.io · Acme"); !own || !known {
+		t.Errorf("own: own %v, known %v", own, known)
+	}
+}

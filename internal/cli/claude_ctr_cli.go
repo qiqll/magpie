@@ -10,6 +10,7 @@ import (
 
 	"github.com/yetone/magpie/internal/claudectr"
 	"github.com/yetone/magpie/internal/gateway"
+	"github.com/yetone/magpie/internal/provider"
 )
 
 const claudeCtrUsage = "usage: magpie claude-ctr [status]                   the Claude accounts that run in containers of their own, and their containers\n" +
@@ -78,6 +79,12 @@ func claudeCtrCmd(args []string) error {
 // all of them), keeping the file's other settings.
 func claudeCtrSet(email string, on bool) error {
 	if on && email != "" {
+		// Claude Code's own sign-in on this machine (T-383): the account
+		// in ~/.claude, whose runs are here, in no container, until Claude
+		// Code lets go of it
+		if provider.ClaudeCodeOwn(email) {
+			return errClaudeCtrOwn(email)
+		}
 		c, err := claudectr.Load()
 		if err != nil {
 			return err
@@ -130,6 +137,13 @@ func claudeCtrSet(email string, on bool) error {
 		fmt.Println(green.Render("✓"), name, "runs on this machine again", muted.Render("("+claudectr.Path()+")"))
 	}
 	return nil
+}
+
+// errClaudeCtrOwn refuses to run Claude Code's own sign-in in a container:
+// that sign-in is Claude Code's, in ~/.claude, and the account in it runs on
+// this machine, in no container, until Claude Code lets go of it (T-383).
+func errClaudeCtrOwn(user string) error {
+	return fmt.Errorf("%s is Claude Code's own sign-in on this machine, so its runs can't be moved into a container: sign Claude Code out of it first (/logout there), then sign in again with the containers on and signIn: container in %s — magpie saves that sign-in as its own, and turns its container on with it", user, claudectr.Path())
 }
 
 func claudeCtrRecreate(email string) error {
@@ -204,7 +218,22 @@ func claudeCtrStatus() error {
 	for _, e := range emails {
 		t := claudectr.ContainerOf(c, e)
 		dir := filepath.Join("claude-accounts", claudectr.AccountKey(e))
-		if _, _, on := c.For(dir); !on {
+		_, _, on := c.For(dir)
+		// an account Claude Code itself is signed in to runs on this
+		// machine, in no container, whatever the file says of one: a
+		// sign-in made before the containers were on left its entry on
+		// (T-383). An entry whose account has been signed out or removed
+		// runs nothing anywhere, and `magpie claude-ctr disable` takes it
+		// away.
+		own, saved, known := provider.ClaudeAccountHere(e)
+		switch {
+		case own:
+			fmt.Printf("  %s  %s %s\n", e, "Claude Code itself is signed in to it:", muted.Render("runs on this machine"))
+			continue
+		case known && !saved:
+			fmt.Printf("  %s  %s  %s\n", e, muted.Render("no such account any more"), muted.Render(fmt.Sprintf("(magpie claude-ctr disable %q)", e)))
+			continue
+		case !on:
 			fmt.Printf("  %s  %s  %s\n", e, muted.Render("on this machine"), claudeCtrState(t))
 			continue
 		}

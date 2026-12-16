@@ -480,12 +480,34 @@ by (`NextLogin`, `NextInOrder`), as do `signInToFirst` and a kept account.
 A file that can't be read refuses it too: where the runs go is unknown,
 never off (`errClaudeCtrUnknown`).
 
+An account Claude Code was signed in to before the containers were on
+stays in `~/.claude`, and its entry in the file — turned on then, or by
+hand — runs nothing anywhere (the owner's decision of 2026-12-16: no
+account is moved, the runs stay where they are). `magpie claude-ctr
+status` says so of it, "Claude Code itself is signed in to it: runs on
+this machine", rather than naming a container that is never made, and
+`magpie claude-ctr enable` refuses it, naming the two steps: sign Claude
+Code out of it, then sign the account in again with `signIn` container,
+which is magpie's own (`ClaudeCodeOwn`, `ClaudeAccountHere`,
+`errClaudeCtrOwn`; T-383). An entry whose account has been signed out or
+removed since is said to be no such account any more, with `magpie
+claude-ctr disable` to take it away; removing the entry together with the
+account is T-387. When logins.json can't be read, an account missing from
+it may only be one that couldn't be read, and neither is said
+(`LoginsKnown`).
+
 `TestClaudeFirstSignInWithContainersOnIsMagpiesOwn`,
 `TestClaudeFirstSignInWithContainersOffIsClaudeCodesOwn`,
 `TestClaudeSignInKeepsTheContainersOwnSetting`,
-`TestClaudeSwitchToAContainerAccountIsRefused` and
-`TestClaudeCtrTakeWritesNothingOnAFileThatCantBeRead`
-(`internal/provider/claude_ctr_own_test.go`) exercise these.
+`TestClaudeSwitchToAContainerAccountIsRefused`,
+`TestClaudeCtrTakeWritesNothingOnAFileThatCantBeRead`,
+`TestClaudeAccountHereSaysOwnSavedOrGone` and
+`TestClaudeCodeOwnNamesASeatWhole`
+(`internal/provider/claude_ctr_own_test.go`) exercise these, and
+`TestClaudeCtrStatusSaysClaudeCodeOwnRunsHere`,
+`TestClaudeCtrEnableRefusesClaudeCodesOwn` and
+`TestClaudeCtrStatusSaysAnEntrysAccountIsGone`
+(`internal/cli/claude_ctr_cli_test.go`) the CLI's.
 
 ## The window
 
@@ -498,7 +520,10 @@ claude-ctr status`) lists each account in the file with its container's
 state (Running, Not made yet, Stopped, docker's own word otherwise, or
 On this machine), the container's name on hover, why its runs fail, and
 why none runs from this magpie at all. Nothing there sets anything (the
-owner's call, 2026-12-07).
+owner's call, 2026-12-07). It reads the file alone, so the two entries
+above — Claude Code's own sign-in and an account gone — are still a
+container not made yet there, until it reads the accounts too (T-383's
+window half).
 
 ## Tools and image
 

@@ -53,6 +53,29 @@ func claudeCtrFor(user string) (bool, error) {
 	return on, nil
 }
 
+// ClaudeAccountHere tells what user is among Claude's accounts here, for
+// `magpie claude-ctr status` to read an entry of claude-containers.json
+// against an account that may have moved or gone since it was written
+// (T-383): own, Claude Code itself is signed in to it on this machine
+// (ClaudeCodeOwn), whose runs are in no container; saved, magpie holds it;
+// known, whether that could be told at all — logins.json unread, an account
+// missing from the list may only be one that couldn't be read
+// (LoginsKnown), and is nothing to report then.
+func ClaudeAccountHere(user string) (own, saved, known bool) {
+	if ClaudeCodeOwn(user) {
+		return true, true, true
+	}
+	if !LoginsKnown() {
+		return false, false, false
+	}
+	for _, l := range readLogins() {
+		if l.Agent == "claude" && sameClaudeUser(l.User, user) {
+			return false, true, true
+		}
+	}
+	return false, false, true
+}
+
 // claudeCtrTake turns the signed-in account's container on, as `magpie
 // claude-ctr enable <email>` does, and is the sign-in's error when it
 // can't: the account isn't saved then, rather than saved and run on this
