@@ -393,3 +393,44 @@ func TestClaudeAccountHereUnreadIsUnknown(t *testing.T) {
 		t.Errorf("unread: own %v, saved %v, known %v", own, saved, known)
 	}
 }
+
+// Removing a Claude account tells its container to go at once, and only
+// once logins.json's lock is let go (T-387): docker never runs under it.
+func TestForgetClaudeDirRemovesItsContainerAfterLoginsLock(t *testing.T) {
+	claudeHome(t)
+	ctrContainers(t, `{"enabled": true}`)
+	var got []string
+	was := claudeCtrRemove
+	claudeCtrRemove = func(user string) {
+		// loginsMu let go: another taker gets it at once
+		free := make(chan struct{})
+		go func() {
+			loginsMu.Lock()
+			loginsMu.Unlock()
+			close(free)
+		}()
+		select {
+		case <-free:
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s: docker asked under loginsMu", user)
+		}
+		got = append(got, user)
+	}
+	t.Cleanup(func() { claudeCtrRemove = was })
+	u := "gone@example.com"
+	if err := writeLogins([]savedLogin{{Agent: "claude", User: u, Auth: []byte(`{"accessToken":"a"}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(claudeAccountDir(u), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ForgetLogin("claude", u); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != u {
+		t.Fatalf("containers removed %q, want [%s]", got, u)
+	}
+	if _, err := os.Stat(claudeAccountDir(u)); !os.IsNotExist(err) {
+		t.Fatalf("its directory is still there: %v", err)
+	}
+}

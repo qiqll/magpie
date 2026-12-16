@@ -1666,6 +1666,9 @@ func switchLoginBy(agent, user string, byMagpie bool) error {
 func switchSavedLogin(agent, user string) (from string, _ error) {
 	var logged func()
 	defer func() { runLogged(logged) }()
+	// a container whose account's directory was removed below, once
+	// every lock here is let go
+	defer claudeCtrsRemove()
 	if agent == "claude" {
 		// nor while Claude Code runs in the account's own directory for
 		// magpie (inSavedClaudeDir), which may refresh it there
@@ -2003,6 +2006,7 @@ func nextOnForget(agent, user string) string {
 func switchable(l Login) bool { return !l.Token && !l.AccessOnly && l.home == "" && !l.Unusable() }
 
 func forgetLogin(agent, user string) (signedOut bool, err error) {
+	defer claudeCtrsRemove() // once loginsMu is let go
 	loginsMu.Lock()
 	defer loginsMu.Unlock()
 	ls := readLogins()

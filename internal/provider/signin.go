@@ -1349,6 +1349,7 @@ func addLoginWith(l savedLogin, magpieOnly bool, claim func(user string) error) 
 			StaleAllowance(l.Agent, l.User)
 		}
 	}()
+	defer claudeCtrsRemove() // once loginsMu is let go
 	loginsMu.Lock()
 	defer loginsMu.Unlock()
 	if l.Agent == "claude" {

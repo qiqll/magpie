@@ -72,6 +72,57 @@ func Reconcile(ctx context.Context, version string, busy func(name string) bool)
 	return did, nil
 }
 
+// removeWait bounds RemoveAccount's docker calls: a daemon that doesn't
+// answer leaves the container to Reconcile.
+const removeWait = 30 * time.Second
+
+// RemoveAccount removes the container of a saved account whose config
+// directory was just removed (provider's forgetClaudeDir: the account
+// removed, handed over to Claude Code itself, or signed in afresh), at
+// once rather than at Reconcile's next look. Its folder's mount is the
+// removed directory, which one made again at that path isn't, and a
+// handed-over account's refresh token is Claude Code's own now: a run in
+// it ends with it. Its network goes too, and what this process knew of
+// its health; another process's (the gateway's) asks again at its next
+// run (recheck). The entry in claude-containers.json is the user's
+// setting and stays. A machine that never had the file asks docker
+// nothing, and a file that can't be read leaves it to Reconcile, which
+// says why.
+func RemoveAccount(user string) {
+	if !HostOK || strings.TrimSpace(user) == "" {
+		return
+	}
+	if _, err := os.Stat(Path()); errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	key := AccountKey(user)
+	name := Prefix() + key
+	c, err := Load()
+	if err == nil {
+		c.Docker, err = c.Docker.guarded(c.policy())
+	}
+	if err != nil {
+		log.Printf("claudectr: %s's container is left to the next look: %v", name, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), removeWait)
+	defer cancel()
+	// one at a time with Ensure: a run asking for it now waits, and
+	// makes it again from the folder as it is then
+	mu, _ := ensuring.LoadOrStore(name, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	defer mu.(*sync.Mutex).Unlock()
+	Forget(name)
+	// the run folder only where it is: never made for an account gone
+	_ = os.WriteFile(filepath.Join(runsDir(), key, recheck), nil, 0o600)
+	if _, err := c.Docker.out(ctx, "rm", "-f", name); err != nil && !strings.Contains(strings.ToLower(err.Error()), "no such") {
+		log.Printf("claudectr: %s not removed, left to the next look: %v", name, err)
+		return
+	}
+	// and its network, which nothing else is on
+	_, _ = c.Docker.out(ctx, "network", "rm", c.policy().network+"-"+key)
+}
+
 // sweep removes the fences of networks that are gone (fence.go): those
 // this look removed, an account's turned off, or one removed by hand.
 func (c Config) sweep(ctx context.Context) {

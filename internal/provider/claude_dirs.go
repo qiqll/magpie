@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yetone/magpie/internal/claudectr"
 	"github.com/yetone/magpie/internal/filelock"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/settings"
@@ -121,6 +122,37 @@ func forgetClaudeDir(user string) {
 	dir := claudeAccountDir(user)
 	clearClaudeDir(dir)
 	_ = os.RemoveAll(dir)
+	if claudectr.HostOK { // flyingfish: claudectr
+		claudeCtrsGone.Lock()
+		claudeCtrsGone.users = append(claudeCtrsGone.users, user)
+		claudeCtrsGone.Unlock()
+	}
+}
+
+// claudeCtrsGone are the accounts whose directories forgetClaudeDir
+// removed: their containers go at once (claudeCtrsRemove), not at the
+// gateway's next look, which left one up to ten minutes on a removed
+// folder (T-387). Each caller of forgetClaudeDir removes them once its
+// locks are let go: docker is never asked under loginsMu, which every
+// change to logins.json waits on.
+var claudeCtrsGone struct {
+	sync.Mutex
+	users []string
+}
+
+// claudeCtrRemove removes an account's container; a var for tests.
+var claudeCtrRemove = claudectr.RemoveAccount
+
+// claudeCtrsRemove removes the containers of the accounts in
+// claudeCtrsGone, each once.
+func claudeCtrsRemove() {
+	claudeCtrsGone.Lock()
+	users := claudeCtrsGone.users
+	claudeCtrsGone.users = nil
+	claudeCtrsGone.Unlock()
+	for _, u := range users {
+		claudeCtrRemove(u)
+	}
 }
 
 // claudeDirRuns are the runs magpie waits on in a saved Claude account's

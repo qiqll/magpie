@@ -720,3 +720,43 @@ func TestCtrProxiedBridgesSOCKSOnTheGateway(t *testing.T) {
 		}
 	}
 }
+
+// An account's directory removed (provider's forgetClaudeDir) takes its
+// container and network away at once, not at Reconcile's next look (T-387):
+// the container is never made again from the removed folder, the run folder
+// asks for a look (recheck) for the gateway, and the file keeps the user's
+// own entry. With no file, docker is asked nothing.
+func TestCtrRemoveAccountRemovesContainerAtOnce(t *testing.T) {
+	dir := ctrDocker(t)
+	c := Config{Enabled: true, Accounts: map[string]Spec{"gone@x.io": {Enabled: on()}}}
+	saveConfig(t, c)
+	key := AccountKey("gone@x.io")
+	name := Prefix() + key
+	if err := os.MkdirAll(filepath.Join(runsDir(), key), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(runsDir(), key)) })
+	RemoveAccount("Gone@x.io ")
+	log := read(t, filepath.Join(dir, "log"))
+	if !removed(log, name) {
+		t.Errorf("no rm -f %s:\n%s", name, log)
+	}
+	if !strings.Contains(log, "ARGV network rm "+c.policy().network+"-"+key+"\n") {
+		t.Errorf("its network kept:\n%s", log)
+	}
+	if _, err := os.Stat(filepath.Join(runsDir(), key, recheck)); err != nil {
+		t.Errorf("no recheck for the gateway: %v", err)
+	}
+	if _, err := os.Stat(Path()); err != nil {
+		t.Errorf("the file was touched: %v", err)
+	}
+
+	if err := os.Remove(Path()); err != nil {
+		t.Fatal(err)
+	}
+	dir2 := ctrDocker(t)
+	RemoveAccount("nobody@x.io")
+	if _, err := os.Stat(filepath.Join(dir2, "log")); err == nil {
+		t.Errorf("docker asked with no file:\n%s", read(t, filepath.Join(dir2, "log")))
+	}
+}
