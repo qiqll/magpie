@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -82,6 +83,9 @@ func ctrBox(t *testing.T) (*ctrTarget, string) {
 	wasFor, wasShim := ctrFor, ctrShim
 	ctrFor = func(string) (*ctrTarget, error) { return tg, nil }
 	ctrShim = shim
+	// what is written in the account's folder is asked of the container
+	// (T-386), noted here: no docker is run
+	ctrAsked(t)
 	// the box's network has no fence of its own (Ensure isn't run): its
 	// proxy is let through, as a fenced network's is
 	wasOpen := claudectr.OpenFence
@@ -232,9 +236,15 @@ func TestCtrTrustAndSessionsByTheContainersFolder(t *testing.T) {
 	if err := os.WriteFile(session, []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	asked := ctrAsked(t)
 	dropOneOff(binary, tg.ConfigDir, tg.HostWork, sid)
-	if _, err := os.Stat(session); err == nil {
-		t.Fatal("the one-off's session was left in the container's project")
+	// removed by the container, never by this machine in the account's
+	// folder (T-386)
+	if got := asked.list(); !slices.Equal(got, []string{"drop " + sid + " " + project}) {
+		t.Fatalf("the container was asked %q", got)
+	}
+	if _, err := os.Stat(session); err != nil {
+		t.Fatal("this machine removed the one-off's session in the container's folder")
 	}
 	if got := binary.file(filepath.Join(tg.RunRoot, "r", "append.md")); got != "/var/tmp/run/r/append.md" {
 		t.Fatalf("file %s", got)
@@ -414,10 +424,16 @@ func TestCtrHooksPresent(t *testing.T) {
 			"ctr  *ctrTarget " + mark, "binary, err := claudeBinaryIn(configDir) " + mark,
 			"os.MkdirTemp(binary.tempRoot(), claudeTempPrefix()) " + mark, "binary.callbackBase()+claudeMCPPath+token",
 			"claudeSessions(configDir, binary.inCtr(work)) " + mark, "replaySession(sessions, binary.inCtr(work), model, req)",
+			// T-386: a session in a saved account's folder removed inside it
+			"if removeSessionIn(dir, sid) { " + mark,
 		},
 		"claude_warmup.go": {
 			"claudeBinaryIn(configDir) " + mark, "os.MkdirTemp(binary.tempRoot(), claudeTempPrefix()) " + mark,
 			"if binary.wsl != nil || binary.ctr != nil { " + mark, "claudeSessions(configDir, binary.inCtr(work)), sid) " + mark,
+			// T-386: the account's folder marked, and a session removed, by
+			// its container
+			"ctrMarkFor(binary) " + mark, "if ctrMarkFor(binary, claudeTrustKeys(binary, work)...) { " + mark,
+			"if ctrDropFor(binary, claudeSessions(configDir, binary.inCtr(work)), sid) { " + mark,
 		},
 		"claude_compact.go":  {"claudeBinaryIn(configDir) " + mark, "claudeSessions(configDir, binary.inCtr(work)) " + mark},
 		"../cli/main.go":     {"claudectr.Main(os.Args[1:]); ok { " + mark, `case "claude-ctr": ` + mark},
@@ -431,7 +447,7 @@ func TestCtrHooksPresent(t *testing.T) {
 		"../cli/claude_code_cli.go":    {"tail = append(tail, ctrRunSaid(r)...) " + mark},
 		"../provider/install.go":       {"if ok && c.ctr != nil { " + mark},
 	}
-	count := map[string]int{"claude_subscription.go": 18, "claude_warmup.go": 7, "claude_compact.go": 2, "../cli/main.go": 5, "../cli/help_cli.go": 2,
+	count := map[string]int{"claude_subscription.go": 19, "claude_warmup.go": 11, "claude_compact.go": 2, "../cli/main.go": 5, "../cli/help_cli.go": 2,
 		"claude_room.go": 10, "claude_rss.go": 2, "claude_runs.go": 6, "gateway.go": 1, "../provider/claude_signin.go": 6, "../cli/claude_code_cli.go": 1, "../provider/install.go": 1}
 	for file, lines := range want {
 		b, err := os.ReadFile(file)
@@ -468,6 +484,107 @@ func TestCtrHooksPresent(t *testing.T) {
 		re := regexp.MustCompile(`func \(c claudeCLI\) ` + fn + `\([^\n]*\n\tif c\.ctr != nil \{ ` + regexp.QuoteMeta(mark))
 		if !re.MatchString(signin) {
 			t.Errorf("the sign-in's claudeCLI.%s doesn't start with its container's branch", fn)
+		}
+	}
+}
+
+// ctrAsks are what the containers were asked to write in their accounts'
+// folders (ctrMark, ctrDrop), as "mark <keys…>" and "drop <sid> <dirs…>".
+type ctrAsks struct {
+	sync.Mutex
+	asked []string
+}
+
+func (a *ctrAsks) list() []string {
+	a.Lock()
+	defer a.Unlock()
+	return slices.Clone(a.asked)
+}
+
+// ctrAsked has ctrMark and ctrDrop noted, not run, for the test.
+func ctrAsked(t *testing.T) *ctrAsks {
+	t.Helper()
+	a := &ctrAsks{}
+	wasMark, wasDrop := ctrMark, ctrDrop
+	ctrMark = func(_ *ctrTarget, keys []string) error {
+		a.Lock()
+		defer a.Unlock()
+		a.asked = append(a.asked, strings.TrimSpace("mark "+strings.Join(keys, " ")))
+		return nil
+	}
+	ctrDrop = func(_ *ctrTarget, sid string, dirs []string) error {
+		a.Lock()
+		defer a.Unlock()
+		a.asked = append(a.asked, "drop "+sid+" "+strings.Join(dirs, " "))
+		return nil
+	}
+	t.Cleanup(func() { ctrMark, ctrDrop = wasMark, wasDrop })
+	return a
+}
+
+// A run in a container has its account's onboarding and the folder it
+// works in marked by the container (T-386), never by this machine in the
+// account's folder: magpie's work folder, a caller's, and with a folder of
+// the run's own, onboarding alone.
+func TestCtrMarksAskedOfTheContainer(t *testing.T) {
+	tg, _ := ctrBox(t)
+	asked := ctrAsked(t)
+	binary := claudeCLI{path: tg.Claude, ctr: tg}
+	trustWork(binary, tg.ConfigDir, tg.HostWork)
+	trustCaller(binary, tg.ConfigDir, tg.HostWork)
+	trustWork(binary, tg.ConfigDir, filepath.Join(t.TempDir(), "own"))
+	want := []string{"mark /home/dev/work", "mark /home/dev/work", "mark"}
+	if got := asked.list(); !slices.Equal(got, want) {
+		t.Fatalf("asked %q, want %q", got, want)
+	}
+	if _, err := os.Lstat(filepath.Join(tg.ConfigDir, ".claude.json")); !os.IsNotExist(err) {
+		t.Fatalf("this machine wrote the account's .claude.json (%v)", err)
+	}
+	// an account that runs here is not asked of any container
+	trustWork(claudeCLI{path: "claude"}, tg.ConfigDir, tg.HostWork)
+	if got := asked.list(); len(got) != len(want) {
+		t.Fatalf("asked %q", got)
+	}
+}
+
+// A session in a saved account's folder is removed inside that folder: a
+// projects folder its container put a link in place of never has this
+// machine remove a file the link leads to (T-386).
+func TestRemoveSessionStaysInTheAccountsFolder(t *testing.T) {
+	dir := savedClaudeDir(t)
+	sid := "5f0c3a52-0000-4000-8000-000000000002"
+	outside := filepath.Join(t.TempDir(), "-w")
+	if err := os.MkdirAll(filepath.Join(outside, sid), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, sid+".jsonl"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Dir(outside), filepath.Join(dir, "projects")); err != nil {
+		t.Skipf("no links here: %v", err)
+	}
+	removeSession([]string{filepath.Join(dir, "projects", "-w")}, sid)
+	for _, p := range []string{filepath.Join(outside, sid+".jsonl"), filepath.Join(outside, sid)} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("%s, outside the account's folder, was removed", p)
+		}
+	}
+
+	// the account's own projects folder: removed as before
+	if err := os.Remove(filepath.Join(dir, "projects")); err != nil {
+		t.Fatal(err)
+	}
+	own := filepath.Join(dir, "projects", "-w")
+	if err := os.MkdirAll(filepath.Join(own, sid), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(own, sid+".jsonl"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removeSession([]string{own}, sid)
+	for _, p := range []string{filepath.Join(own, sid+".jsonl"), filepath.Join(own, sid)} {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Fatalf("%s left", p)
 		}
 	}
 }

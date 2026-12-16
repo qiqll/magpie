@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,7 +49,9 @@ func claudeDirService(dir string) string {
 }
 
 // readClaudeDir is the sign-in Claude Code keeps in config directory dir,
-// where it looks first: the keychain on a Mac, then the file.
+// where it looks first: the keychain on a Mac, then the file (a saved
+// account's read inside its folder, never through a link, and the last
+// good read kept while it can't be).
 func readClaudeDir(dir string) (claudeCredentials, bool) {
 	if settings.AccountDiscoveryOff() {
 		return claudeCredentials{}, false
@@ -64,7 +67,23 @@ func readClaudeDir(dir string) (claudeCredentials, bool) {
 			}
 		}
 	}
-	b, err := readAccountFile(filepath.Join(dir, ".credentials.json"))
+	path := filepath.Join(dir, ".credentials.json")
+	if folder, rel, ok := claudeSavedPart(path); ok {
+		if discoveryOff() {
+			return claudeCredentials{}, false
+		}
+		// a file that parses is what it says, an emptied sign-in too
+		// (cleared); one that doesn't, what it said last
+		c, found := readSavedKeepingGood("claude sign-in", path, folder, rel, func(b []byte) (claudeCredentials, error) {
+			c, _ := parseClaudeCredentials(b)
+			if c.raw == nil {
+				return claudeCredentials{}, errors.New("not a sign-in's JSON")
+			}
+			return c, nil
+		})
+		return c, found && c.OAuth.AccessToken != ""
+	}
+	b, err := readClaudeFile(path)
 	if err != nil {
 		return claudeCredentials{}, false
 	}
@@ -345,11 +364,16 @@ func claudeSavedDir(user string) (string, error) {
 // has a .claude.json without it, so the mark is added to what is there,
 // every other key kept. A new file gets the account's profile (acct) too.
 // A file that can't be read or parsed, which Claude Code may be writing,
-// is left as it is.
+// is left as it is. An account that runs in a container has the mark
+// written there, as its interactive runs start (the gateway's ctrMark),
+// never by this machine in its folder (claudeDirInCtr).
 func claudeOnboarded(dir string, acct map[string]any) {
+	if claudeDirInCtr(dir) {
+		return
+	}
 	profile := filepath.Join(dir, ".claude.json")
-	b, err := os.ReadFile(profile)
-	if os.IsNotExist(err) {
+	b, err := readClaudeState(profile)
+	if errors.Is(err, fs.ErrNotExist) {
 		m := map[string]any{"hasCompletedOnboarding": true}
 		if acct != nil {
 			m["oauthAccount"] = acct
@@ -393,20 +417,24 @@ var claudeTrustMu sync.Mutex
 // Only a directory of magpie's saved accounts is written, never the
 // user's own ~/.claude.json; every other key is kept, and a file that
 // can't be read or parsed, which Claude Code may be writing, is left as it
-// is.
+// is. An account that runs in a container has the folder recorded there
+// (the gateway's ctrMark): ErrClaudeDirInCtr, nothing written here.
 func ClaudeTrustFolder(dir string, keys ...string) error {
 	root := filepath.Clean(claudeDirsRoot())
 	dir = filepath.Clean(dir)
 	if rel, err := filepath.Rel(root, dir); err != nil || rel == "." || strings.HasPrefix(rel, "..") || strings.ContainsAny(rel, `/\`) {
 		return fmt.Errorf("%s is not a saved Claude account's folder", dir)
 	}
+	if claudeDirInCtr(dir) {
+		return ErrClaudeDirInCtr
+	}
 	claudeTrustMu.Lock()
 	defer claudeTrustMu.Unlock()
 	profile := filepath.Join(dir, ".claude.json")
 	m := map[string]any{}
-	b, err := os.ReadFile(profile)
+	b, err := readClaudeState(profile)
 	switch {
-	case os.IsNotExist(err):
+	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
 		return err
 	default:
@@ -536,7 +564,7 @@ func takeClaudeDir(l *savedLogin, c claudeCredentials) (bool, error) {
 // directory dir's profile (claudeShownPlan): "" when it keeps none, or
 // the file can't be read.
 func claudeDirShownPlan(dir string) string {
-	b, err := os.ReadFile(filepath.Join(dir, ".claude.json"))
+	b, err := readClaudeState(filepath.Join(dir, ".claude.json"))
 	if err != nil {
 		return ""
 	}

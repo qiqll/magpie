@@ -8,11 +8,13 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -23,6 +25,7 @@ import (
 	"github.com/yetone/magpie/internal/claudectr"
 	"github.com/yetone/magpie/internal/egress"
 	"github.com/yetone/magpie/internal/proc"
+	"github.com/yetone/magpie/internal/provider"
 )
 
 // ctrTarget is the container a claudeCLI runs in, nil for this machine.
@@ -307,4 +310,101 @@ func ctrMCPCall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	owner.mcpCall(w, r)
+}
+
+// ctrMarkTimeout bounds the container's marking of its config folder
+// before a run (ctrMarkFor).
+var ctrMarkTimeout = 15 * time.Second
+
+// ctrMark has the container of a run mark its account's .claude.json
+// (claudectr's MarkConfig); a var for tests.
+var ctrMark = func(t *ctrTarget, keys []string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), ctrMarkTimeout)
+	defer cancel()
+	return t.MarkConfig(ctx, keys...)
+}
+
+// ctrMarking holds each container's marking, by its name: two writes of
+// its .claude.json never at once.
+var ctrMarking struct {
+	sync.Mutex
+	m map[string]*sync.Mutex
+}
+
+// ctrMarkFor is, for a run in a container, its account's onboarding and
+// keys (the folders it works in, as the container names them) marked in
+// the container, never by this machine in the account's folder (T-386:
+// that folder is the container's to write, and a link it put there would
+// have this machine write what it names). Asked of each run as it starts,
+// a docker exec: a mark remembered here would outlive the account's
+// folder made again (forgotten and signed in to again). It says whether
+// binary runs in a container, the work done there or logged; false,
+// nothing was done.
+func ctrMarkFor(binary claudeCLI, keys ...string) bool {
+	if binary.ctr == nil {
+		return false
+	}
+	name := binary.ctr.Name
+	ctrMarking.Lock()
+	if ctrMarking.m == nil {
+		ctrMarking.m = map[string]*sync.Mutex{}
+	}
+	mu := ctrMarking.m[name]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		ctrMarking.m[name] = mu
+	}
+	ctrMarking.Unlock()
+	mu.Lock()
+	defer mu.Unlock()
+	if err := ctrMark(binary.ctr, keys); err != nil {
+		log.Printf("claude: %s's onboarding and work folder not marked in its container: %v", name, err)
+	}
+	return true
+}
+
+// ctrDrop has the container of a run remove its session (claudectr's
+// DropSession); a var for tests.
+var ctrDrop = func(t *ctrTarget, sid string, dirs []string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), ctrMarkTimeout)
+	defer cancel()
+	return t.DropSession(ctx, sid, dirs...)
+}
+
+// ctrDropFor is, for a run in a container, its session sid removed from
+// the project folders dirs (this machine's names for them) in the
+// container (T-386). It says whether binary runs in one.
+func ctrDropFor(binary claudeCLI, dirs []string, sid string) bool {
+	if binary.ctr == nil {
+		return false
+	}
+	if err := ctrDrop(binary.ctr, sid, dirs); err != nil {
+		log.Printf("claude: a one-off run's session not removed in %s: %v", binary.ctr.Name, err)
+	}
+	return true
+}
+
+// removeSessionIn removes session sid from project folder dir when dir is
+// in a saved account's config folder, inside that folder alone (os.Root):
+// a link the account's container put there, in place of the projects
+// folder or of the session, never has this machine remove what it names
+// (T-386). Its passing files are in the container's own temp folder, or
+// this machine's for an account that runs here (claudeTempDir). It says
+// whether dir was such a folder.
+func removeSessionIn(dir, sid string) bool {
+	folder, rel, ok := provider.ClaudeAccountFolder(dir)
+	if !ok {
+		return false
+	}
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		return true
+	}
+	defer root.Close()
+	_ = root.Remove(filepath.Join(rel, sid+".jsonl"))
+	_ = root.RemoveAll(filepath.Join(rel, sid))
+	if tmp := claudeTempDir(dir); tmp != "" {
+		_ = os.RemoveAll(filepath.Join(tmp, sid))
+	}
+	return true
 }

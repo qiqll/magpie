@@ -131,6 +131,10 @@ type goodKey struct{ kind, path string }
 // parse now (Claude Code halfway through writing it) taken as what it
 // said last, never as one with nothing in it; a file gone is gone.
 func readKeepingGood[T any](kind, path string, parse func([]byte) (T, error)) (T, bool) {
+	if folder, rel, ok := claudeSavedPart(path); ok {
+		// a saved account's, read inside its folder (claude_dir_read.go)
+		return readSavedKeepingGood(kind, path, folder, rel, parse)
+	}
 	k := goodKey{kind, path}
 	v, err := filememo.Read(kind, path, parse)
 	if err == nil {

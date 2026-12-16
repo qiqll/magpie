@@ -36,6 +36,8 @@ func wrapper(args []string) int {
 	procDir := fs.String("proc", "/proc", "the processes' folder (tests)")
 	sweepDir := fs.String("sweep", "", "remove what in this folder went unchanged --older seconds")
 	older := fs.Int("older", 3600, "--sweep's age, seconds")
+	mark := fs.String("mark", "", "mark this config folder's onboarding done and the folders after -- trusted (MarkConfig)")
+	drop := fs.String("drop-session", "", "remove this session from the project folders after -- (DropSession)")
 	if err := fs.Parse(args); err != nil {
 		return 125
 	}
@@ -45,6 +47,18 @@ func wrapper(args []string) int {
 		return checkHealth(rest)
 	case *sweepDir != "":
 		return sweepOld(*sweepDir, time.Duration(*older)*time.Second)
+	case *mark != "":
+		if err := markConfig(*mark, rest); err != nil {
+			fmt.Fprintln(os.Stderr, RunCommand+":", err)
+			return 1
+		}
+		return 0
+	case *drop != "":
+		if err := dropSession(*drop, rest); err != nil {
+			fmt.Fprintln(os.Stderr, RunCommand+":", err)
+			return 1
+		}
+		return 0
 	}
 	if !runIDRe.MatchString(*id) {
 		fmt.Fprintln(os.Stderr, RunCommand+": bad --id")

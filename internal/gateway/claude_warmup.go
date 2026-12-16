@@ -398,6 +398,10 @@ func trustWork(binary claudeCLI, configDir, work string) {
 		return
 	}
 	if filepath.Clean(work) != filepath.Join(os.TempDir(), claudeWorkName()) {
+		ctrMarkFor(binary) // flyingfish: claudectr
+		return
+	}
+	if ctrMarkFor(binary, claudeTrustKeys(binary, work)...) { // flyingfish: claudectr
 		return
 	}
 	if err := provider.ClaudeTrustFolder(configDir, claudeTrustKeys(binary, work)...); err != nil {
@@ -418,6 +422,9 @@ func trustWork(binary claudeCLI, configDir, work string) {
 // "Quick safety check") waited out 45s on every account in turn.
 func trustCaller(binary claudeCLI, configDir, work string) {
 	if configDir == "" || work == "" {
+		return
+	}
+	if ctrMarkFor(binary, claudeTrustKeys(binary, work)...) { // flyingfish: claudectr
 		return
 	}
 	if err := provider.ClaudeTrustFolder(configDir, claudeTrustKeys(binary, work)...); err != nil {
@@ -462,6 +469,9 @@ func claudeTrustKey(dir string) string {
 // keeps its transcript there. A folder of the run's own goes whole.
 func dropOneOff(binary claudeCLI, configDir, work, sid string) {
 	if binary.wsl != nil || sid == "" {
+		return
+	}
+	if ctrDropFor(binary, claudeSessions(configDir, binary.inCtr(work)), sid) { // flyingfish: claudectr
 		return
 	}
 	removeSession(claudeSessions(configDir, binary.inCtr(work)), sid) // flyingfish: claudectr

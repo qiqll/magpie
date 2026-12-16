@@ -3669,6 +3669,9 @@ func removeSession(dirs []string, sid string) {
 		return
 	}
 	for _, dir := range dirs {
+		if removeSessionIn(dir, sid) { // flyingfish: claudectr
+			continue
+		}
 		_ = os.Remove(filepath.Join(dir, sid+".jsonl"))
 		_ = os.RemoveAll(filepath.Join(dir, sid))
 		if tmp := claudeTempDir(dir); tmp != "" {

@@ -163,6 +163,44 @@ session's project and keys a trusted folder by `workDir`, so
 `claudeSessions`, `replaySession`'s cwd, `claudeTrustKeys` and `dropOneOff`
 go through `claudeCLI.inCtr`.
 
+### The account's folder: written in the container, read inside it
+
+The account's config folder is the container's to write, and a link
+Claude Code (or a tool of its) put there would have this machine read or
+write whatever it names (T-386). So:
+
+- What magpie writes there, the container writes: each interactive run's
+  start (`trustWork`, `trustCaller`) has the container mark onboarding
+  done and the run's folder trusted in its `.claude.json`
+  (`Target.MarkConfig`, a `docker exec` of `claude-ctr-run --mark`, one at
+  a time per container: `ctrMarkFor`), and a one-off's session is removed
+  there (`Target.DropSession`, `claude-ctr-run --drop-session`,
+  `ctrDropFor`). The wrapper reads `.claude.json` never through a link
+  and replaces it by a rename; a file that doesn't parse is left as it
+  is. This machine writes neither (`claudeOnboarded` and
+  `ClaudeTrustFolder` leave an account `claudeDirInCtr` names, and an
+  unreadable `claude-containers.json`; `ErrClaudeDirInCtr`). An account
+  that runs here is marked on the host as before.
+- Every other removal of a session in a saved account's folder
+  (`removeSession`: ended runs, a cut, the sweep) is made inside that
+  folder (`removeSessionIn`, `os.Root`): a link in place of `projects` or
+  of a project leads nowhere outside it.
+- What magpie reads there (the sign-in, the profile's plan, the models
+  and catalog, the marks before writing them) is read inside the
+  account's folder and never through a link of the file's own name
+  (`readClaudeState`, `openClaudeSaved`), for every saved account, in a
+  container or not. Such a read is unknown: the last good read is kept
+  (`readSavedKeepingGood`), and a sign-in unread leaves the saved login
+  as it is (`syncClaudeDir`).
+
+`TestClaudeDirSignInThroughALinkNotRead`,
+`TestClaudeDirProfileThroughALinkNotRead`,
+`TestClaudeMarksNeverThroughALink`, `TestClaudeMarksLeaveAContainerAccount`
+(provider); `TestWrapperMarksTheConfig`, `TestWrapperMarkLeavesALink`,
+`TestWrapperDropsASession`, `TestTargetMarksInTheContainer` (claudectr);
+`TestCtrMarksAskedOfTheContainer`,
+`TestRemoveSessionStaysInTheAccountsFolder` (gateway).
+
 ### The guard in front of docker
 
 No docker CLI magpie runs for the containers reaches the daemon itself
@@ -630,10 +668,12 @@ SUPPORTED in `testdata/debian-SUPPORTED`),
 - The shared network of Phases 1 and 2 (`<network>` itself) is left
   behind: the guard removes only the accounts' own. `docker network rm`
   it by hand.
-- The host still reads the account's folder as written in it (the sign-in
-  file, `.claude.json`, the sessions): a link the container put there is
-  followed. Claude Code in the container has no tools of its own, so this
-  needs code run in it first; hardening those readers is a follow-up.
+- The bridge still reads and rewrites a container account's sessions on
+  the host as written in its folder (`cutReply`, `cutSessionBefore`,
+  `replaySession`), and `claudeSavedDir` puts a sign-in there from
+  logins.json (it removes what is at `.credentials.json` first, a link
+  too, and writes a new file). Those are not moved into the container
+  (see The account's folder).
 - A state folder dockerd-rootless.sh didn't make (RootlessKit started by
   hand with another `--state-dir`) isn't found: such a daemon's runs are
   refused, and `callback` alone doesn't stand in for it.
@@ -651,8 +691,8 @@ SUPPORTED in `testdata/debian-SUPPORTED`),
 ## Verification
 
 ```
-go test ./internal/claudectr ./internal/gateway -run 'Ctr|Shim|Wrapper|Ensure|Config|Create|Rewrite|Health|Rootless|Fence'
-go test ./internal/provider ./internal/netproxy -run Ctr
+go test ./internal/claudectr ./internal/gateway -run 'Ctr|Shim|Wrapper|Ensure|Config|Create|Rewrite|Health|Rootless|Fence|TargetMarks|RemoveSession'
+go test ./internal/provider ./internal/netproxy -run 'Ctr|ClaudeDir|ClaudeMarks'
 go test ./internal/gui -run 'ClaudeCtr|EveryRouteIsNamed'
 BROWSER=chromium node --test internal/gui/tests/claude-containers.test.cjs
 GOCACHE=$(go env GOCACHE) DOCKER_HOST=$(docker context inspect -f '{{.Endpoints.docker.Host}}') \
