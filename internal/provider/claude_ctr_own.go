@@ -65,6 +65,11 @@ func claudeCtrTake(user string) (added bool, err error) {
 	if !claudectr.HostOK || strings.TrimSpace(user) == "" {
 		return false, nil
 	}
+	if c, lerr := claudectr.Load(); lerr == nil && !c.Enabled {
+		// the feature off: no lock taken, nothing written; a file that
+		// can't be read is Update's error to report below
+		return false, nil
+	}
 	err = claudectr.Update(func(c *claudectr.Config) error {
 		if !c.Enabled {
 			return nil
