@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 // feature; a value that is a flag is refused.
 func TestClaudeCtrEnableDisable(t *testing.T) {
 	noKeychain(t)
+	claudeCtrSaved(t, "a@x.io")
 	t.Cleanup(func() { _ = os.Remove(claudectr.Path()) })
 	if err := claudectr.Save(claudectr.Config{Image: "img:1", Defaults: claudectr.Spec{Hostname: "box"}}); err != nil {
 		t.Fatal(err)
@@ -63,6 +65,7 @@ func TestClaudeCtrEnableDisable(t *testing.T) {
 // seat is no saved account here, so the entry has nothing to run: disable
 // takes it away (T-383).
 func TestClaudeCtrSeatByItsEmail(t *testing.T) {
+	noKeychain(t)
 	t.Cleanup(func() { _ = os.Remove(claudectr.Path()) })
 	const seat = "Me@x.io · Acme"
 	on := true
@@ -94,6 +97,91 @@ func TestClaudeCtrSeatByItsEmail(t *testing.T) {
 	if c, err = claudectr.Load(); err != nil || len(c.Accounts) != 2 {
 		t.Fatalf("entries %+v, %v", c.Accounts, err)
 	}
+}
+
+// A setup-token account is saved under a name no email could be ("Claude
+// setup-token 1a2b…"): `magpie claude-ctr enable`, `disable` and `recreate`
+// find it by that name as they find an email, and a word that is no
+// account's is refused without writing the file (T-384).
+func TestClaudeCtrSetupTokenAccountByName(t *testing.T) {
+	claudeCtrTestHome(t, "")
+	const acct = "Claude setup-token 0123456789abcdef"
+	claudeCtrSaved(t, acct)
+	t.Cleanup(func() { _ = os.Remove(claudectr.Path()) })
+	dir := filepath.Join("claude-accounts", claudectr.AccountKey(acct))
+
+	if err := claudeCtrCmd([]string{"enable", acct}); err != nil {
+		t.Fatalf("enable %q: %v", acct, err)
+	}
+	c, err := claudectr.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, on := c.For(dir); !c.Enabled || !on {
+		t.Fatalf("after enable: %+v", c)
+	}
+	if _, ok := c.Accounts[acct]; !ok {
+		t.Fatalf("its entry is not under its saved name: %+v", c.Accounts)
+	}
+	// what recreate takes is the same account
+	if name, err := claudeCtrAccount(acct); err != nil || name != acct {
+		t.Fatalf("recreate's word: %q, %v", name, err)
+	}
+
+	if err := claudeCtrCmd([]string{"disable", acct}); err != nil {
+		t.Fatalf("disable %q: %v", acct, err)
+	}
+	if c, err = claudectr.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, on := c.For(dir); on {
+		t.Fatalf("after disable: %+v", c.Accounts)
+	}
+	if _, ok := c.Accounts[acct]; !ok {
+		t.Fatalf("its entry is gone rather than off: %+v", c.Accounts)
+	}
+
+	// a word that is no account's: an error, and the file as it was
+	before, err := os.ReadFile(claudectr.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range [][]string{
+		{"enable", "Nobody setup-token 0123"},
+		{"disable", "Nobody setup-token 0123"},
+		{"recreate", "Nobody setup-token 0123"},
+	} {
+		if err := claudeCtrCmd(cmd); err == nil || !strings.Contains(err.Error(), "no Claude account is named") {
+			t.Errorf("%v: %v", cmd, err)
+		}
+	}
+	if after, err := os.ReadFile(claudectr.Path()); err != nil || !bytes.Equal(before, after) {
+		t.Errorf("claude-containers.json changed: %q, %v", after, err)
+	}
+}
+
+// claudeCtrSaved is a logins.json of Claude accounts saved as names, read
+// afresh after the test.
+func claudeCtrSaved(t *testing.T, names ...string) {
+	t.Helper()
+	var b strings.Builder
+	b.WriteString("[")
+	for i, n := range names {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		fmt.Fprintf(&b, `{"agent":"claude","user":%q,"seen":"2026-12-16T10:00:00Z"}`, n)
+	}
+	b.WriteString("]")
+	path := filepath.Join(filepath.Dir(provider.Path()), "logins.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	provider.ForgetAccounts()
+	t.Cleanup(provider.ForgetAccounts)
 }
 
 // noKeychain makes `security` answer as macOS does for an item that isn't

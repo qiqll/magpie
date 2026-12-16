@@ -591,7 +591,7 @@ JSON
 ```sh
 $M claude-ctr image build                          # 建镜像；改了 uid/gid/user 也要重跑
 $M claude-ctr tools update                         # 下载 Linux 版 Claude Code，放入本 magpie
-$M claude-ctr enable <账号邮箱>                    # 只写配置，不建容器
+$M claude-ctr enable <账号>                        # 只写配置，不建容器（邮箱，或 setup-token 账号的名字）
 $M claude-ctr status                               # 显示 not made yet，没有报错原因
 systemctl restart magpie2                          # 第一次切到新二进制时要重启
 readlink /proc/$(systemctl show -p MainPID --value magpie2)/exe   # /usr/local/bin/magpie-docker
@@ -635,7 +635,7 @@ iptables -I INPUT -i $BR -p tcp -m multiport --dports 22,3430 -j DROP   # 端口
 
 1. 在页面里登录新账号（或配置写了 `"signIn": "container"` 时在容器里登录）。
 2. 要单独设置的，在 `accounts` 下加一段，可以在登录之前先写好。
-3. `$M claude-ctr enable <新邮箱>`。不用重启 magpie，每次请求都会读这个文件。
+3. `$M claude-ctr enable <新账号>`。不用重启 magpie，每次请求都会读这个文件。
 4. 发一轮请求，它会有自己的容器和网络，和别的账号隔开。别忘了按上一节给新网络
    加 iptables 规则。
 
@@ -643,11 +643,11 @@ iptables -I INPUT -i $BR -p tcp -m multiport --dports 22,3430 -j DROP   # 端口
 
 | 操作 | 命令 | 什么时候生效 |
 | --- | --- | --- |
-| 改 `hostname`、`env`、资源、`workDir` | 改文件后 `$M claude-ctr recreate <邮箱>` | recreate 只删容器，**下一次请求**按新配置建；不 recreate 也会在容器空闲时重建 |
+| 改 `hostname`、`env`、资源、`workDir` | 改文件后 `$M claude-ctr recreate <账号>` | recreate 只删容器，**下一次请求**按新配置建；不 recreate 也会在容器空闲时重建 |
 | 改 `uid`、`gid`、`user` | `$M claude-ctr image build`，再 `recreate` | 同上 |
 | 给账号写一种新语言（`LANG`/`LC_*`） | `$M claude-ctr image build`，再 `recreate` | build 之前容器照旧跑（不删），日志提示去 build |
 | **升级 magpie 后**（这一版改了 Dockerfile） | `$M claude-ctr image build` 一次 | 旧容器在 build 之前照旧跑，build 后空闲时按新镜像重建 |
-| 一个账号回服务器上跑 | `$M claude-ctr disable <邮箱>` | 立刻；容器和网络在 10 分钟内的对账时删掉 |
+| 一个账号回服务器上跑 | `$M claude-ctr disable <账号>` | 立刻；容器和网络在 10 分钟内的对账时删掉 |
 | 全部回服务器上跑 | `$M claude-ctr disable` | 同上 |
 | 回到旧版本 magpie | 先 `disable`，等容器删掉，再删 override 重启（见上） | — |
 

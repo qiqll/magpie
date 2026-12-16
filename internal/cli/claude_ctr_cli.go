@@ -14,11 +14,12 @@ import (
 )
 
 const claudeCtrUsage = "usage: magpie claude-ctr [status]                   the Claude accounts that run in containers of their own, and their containers\n" +
-	"       magpie claude-ctr enable <email>             run a saved Claude account's Claude Code in its own container (turns the containers on)\n" +
-	"       magpie claude-ctr disable [<email>]          an account's runs back on this machine, an entry whose account is gone taken away; with no email, every account's\n" +
-	"       magpie claude-ctr recreate <email>           remove the account's container; its next run makes it again from claude-containers.json\n" +
+	"       magpie claude-ctr enable <account>           run a saved Claude account's Claude Code in its own container (turns the containers on)\n" +
+	"       magpie claude-ctr disable [<account>]        an account's runs back on this machine, an entry whose account is gone taken away; with no account, every account's\n" +
+	"       magpie claude-ctr recreate <account>         remove the account's container; its next run makes it again from claude-containers.json\n" +
 	"       magpie claude-ctr image build                build the image the containers are made from\n" +
 	"       magpie claude-ctr tools update [--magpie <file>]   download the newest Claude Code for Linux, and put a Linux magpie of this version beside it\n" +
+	"An account is named by its email, by a Team or Enterprise seat's whole name, or by a setup-token account's name as magpie saved it (\"Claude setup-token …\").\n" +
 	"The settings are in claude-containers.json beside settings.json (docs/subsystems/claude-containers.md)."
 
 // claudeCtrCmd: magpie claude-ctr. A saved Claude account's runs in a
@@ -36,23 +37,41 @@ func claudeCtrCmd(args []string) error {
 		}
 		return claudeCtrStatus()
 	case "enable":
-		if len(args) != 2 || !strings.Contains(args[1], "@") || strings.HasPrefix(args[1], "-") {
-			return fmt.Errorf("magpie claude-ctr enable takes the account's email\n%s", claudeCtrUsage)
+		if len(args) != 2 || !claudeCtrWord(args[1]) {
+			return fmt.Errorf("magpie claude-ctr enable takes the account's name\n%s", claudeCtrUsage)
 		}
-		return claudeCtrSet(args[1], true)
+		name, err := claudeCtrAccount(args[1])
+		if err != nil {
+			// Claude Code's own sign-in unread: the account may be that one,
+			// whose runs are here, in no container; never "no such account"
+			// on a guess (T-383)
+			if provider.ClaudeCodeSignedInUnknown() {
+				return errClaudeCtrOwnUnknown(strings.TrimSpace(args[1]))
+			}
+			return err
+		}
+		return claudeCtrSet(name, true)
 	case "disable":
 		switch {
 		case len(args) == 1:
 			return claudeCtrSet("", false)
-		case len(args) == 2 && strings.Contains(args[1], "@") && !strings.HasPrefix(args[1], "-"):
-			return claudeCtrSet(args[1], false)
+		case len(args) == 2 && claudeCtrWord(args[1]):
+			name, err := claudeCtrAccount(args[1])
+			if err != nil {
+				return err
+			}
+			return claudeCtrSet(name, false)
 		}
-		return fmt.Errorf("magpie claude-ctr disable takes an account's email or nothing\n%s", claudeCtrUsage)
+		return fmt.Errorf("magpie claude-ctr disable takes an account's name or nothing\n%s", claudeCtrUsage)
 	case "recreate":
-		if len(args) != 2 || !strings.Contains(args[1], "@") || strings.HasPrefix(args[1], "-") {
-			return fmt.Errorf("magpie claude-ctr recreate takes the account's email\n%s", claudeCtrUsage)
+		if len(args) != 2 || !claudeCtrWord(args[1]) {
+			return fmt.Errorf("magpie claude-ctr recreate takes the account's name\n%s", claudeCtrUsage)
 		}
-		return claudeCtrRecreate(args[1])
+		name, err := claudeCtrAccount(args[1])
+		if err != nil {
+			return err
+		}
+		return claudeCtrRecreate(name)
 	case "image":
 		if len(args) != 2 || args[1] != "build" {
 			return fmt.Errorf("magpie claude-ctr image takes build\n%s", claudeCtrUsage)
@@ -75,13 +94,52 @@ func claudeCtrCmd(args []string) error {
 	return fmt.Errorf("magpie claude-ctr: unknown %q\n%s", args[0], claudeCtrUsage)
 }
 
-// claudeCtrSet turns an account's container on or off (email "" with off:
-// all of them), keeping the file's other settings. Turning off an entry
-// whose account is gone takes it away, rather than leaving it to say no
-// such account any more for ever (T-383).
+// claudeCtrWord: word is an account's name, not a flag and not nothing.
+func claudeCtrWord(word string) bool {
+	word = strings.TrimSpace(word)
+	return word != "" && !strings.HasPrefix(word, "-")
+}
+
+// claudeCtrAccount is the account word names, as magpie has it: the key of
+// its entry in claude-containers.json (a Team or Enterprise seat named by
+// its email alone too), else the name its Claude sign-in is saved under. A
+// setup-token account's name is no email, and is found here as any other
+// (T-384). A word that names no account, or three seats of one email, is an
+// error, and nothing is written.
+func claudeCtrAccount(word string) (string, error) {
+	word = strings.TrimSpace(word)
+	c, err := claudectr.Load()
+	if err != nil {
+		return "", err
+	}
+	if key, ok := c.Entry(word); ok {
+		return key, nil
+	}
+	names, known := provider.ClaudeAccountsNamed(word)
+	switch {
+	case len(names) == 1:
+		return names[0], nil
+	case len(names) > 1:
+		return "", fmt.Errorf("%s names %d accounts (%s): give the account's whole name", word, len(names), strings.Join(names, ", "))
+	}
+	// entries of the file that are seats of the email, when magpie holds no
+	// account of it: two of them are two accounts, and which is meant is
+	// unknown
+	if seats := c.SeatEntries(word); len(seats) > 1 {
+		return "", fmt.Errorf("%s names %d accounts (%s): give the account's whole name", word, len(seats), strings.Join(seats, ", "))
+	}
+	if !known {
+		return "", fmt.Errorf("%s can't be looked up: magpie's saved Claude accounts (logins.json) can't be read", word)
+	}
+	return "", fmt.Errorf("no Claude account is named %q: magpie has none saved (`magpie accounts` lists the saved ones), and %s has no entry for it", word, claudectr.Path())
+}
+
+// claudeCtrSet turns an account's container on or off (an account of "" with
+// off: all of them), keeping the file's other settings. The account is
+// claudeCtrAccount's name, so it is the entry's key or a saved account's.
+// Turning off an entry whose account is gone takes it away, rather than
+// leaving it to say no such account any more for ever (T-383).
 func claudeCtrSet(email string, on bool) error {
-	// the entry the account has, a Team or Enterprise seat named by its
-	// email alone included; a new account is kept under the name given
 	name := strings.TrimSpace(email)
 	gone := false
 	if email != "" {
@@ -89,20 +147,14 @@ func claudeCtrSet(email string, on bool) error {
 		if err != nil {
 			return err
 		}
-		key, ok := c.Entry(email)
-		if !ok {
-			if seats := c.SeatEntries(email); len(seats) > 1 {
-				return fmt.Errorf("%s names %d accounts (%s): give the account's whole name", email, len(seats), strings.Join(seats, ", "))
-			}
-			key = name
+		if key, ok := c.Entry(email); ok {
+			name = key
 		}
-		name = key
-		own, saved, known := provider.ClaudeAccountHere(key)
+		own, saved, known := provider.ClaudeAccountHere(name)
 		if on {
 			// Claude Code's own sign-in on this machine (T-383): the
 			// account in ~/.claude, whose runs are here, in no container,
-			// until Claude Code lets go of it. By the name given too: a
-			// seat's entry named by its email alone is that account.
+			// until Claude Code lets go of it.
 			if own || provider.ClaudeCodeOwn(email) {
 				return errClaudeCtrOwn(name)
 			}
