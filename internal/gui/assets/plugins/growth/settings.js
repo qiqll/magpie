@@ -31,10 +31,14 @@ const GROWTH_SVG = "http://www.w3.org/2000/svg";
 const GROWTH_SAYS = "A subscription account added to magpie is held to a share of its windows that grows with its days, counted from its first use (the first request its vendor served through magpie; one not used yet is on day 0), and routing goes on to your other accounts until the window renews. magpie's own policies count only the days the gateway served the account (one magpie sends no requests for counts calendar days), so an idle one stays on its day; one of yours counts as it says. The default policy holds every subscription that picked none; a subscription can pick another in its editor. An account added before magpie kept the day is never held, and a cap you set on an account or a window comes first.";
 
 const growthName = (p) => (p.builtin ? t(GROWTH_BUILTIN[p.id] || p.name) : p.name);
+// a plan type as an account's plan is looked up by (settings.PlanKey): the
+// policy's caps by plan (T-366) and the providers' own lists are named so
+const growthPlanKey = (plan) => String(plan).trim().replace(/\s+/g, " ").toLowerCase();
 // a policy of the user's as the inputs hold it: numbers as typed
 const growthEditable = (p) => ({
   id: p.id, name: p.name, kind: p.kind, start: String(p.start ?? ""), days: String(p.days ?? ""), countDays: p.countDays || "",
   sessions: p.sessions == null ? "" : String(p.sessions),
+  sessionsByPlan: Object.fromEntries(Object.entries(p.sessionsByPlan || {}).map(([k, v]) => [growthPlanKey(k), v == null ? "" : String(v)])),
   stages: (p.stages || []).map((g) => ({ from: String(g.from), window: g.window, cap: String(g.cap) })),
 });
 
@@ -56,12 +60,22 @@ function growthOut(p) {
   if (!name) return [null, t("A policy needs a name")];
   if ([...name].length > 64) return [null, t("A policy's name is up to 64 characters")];
   // the conversations one account is held to at once (T-335): empty for
-  // none, 1 to 100 (provider GrowthSessionsMost)
+  // none, 1 to 100 (provider GrowthSessionsMost); and by plan type (T-366):
+  // empty follows the policy's own, 1 to 100
   const ses = String(p.sessions ?? "").trim();
   if (ses !== "" && (!/^\d+$/.test(ses) || +ses < 1 || +ses > 100)) {
     return [null, t("Conversations at once are 1 to 100, or none")];
   }
-  const cap = ses === "" ? {} : { sessions: +ses };
+  const byPlan = {};
+  for (const [plan, raw] of Object.entries(p.sessionsByPlan || {})) {
+    const v = String(raw ?? "").trim();
+    if (v === "") continue;
+    if (!/^\d+$/.test(v) || +v < 1 || +v > 100) {
+      return [null, t("{plan}: conversations at once are 1 to 100, or empty to follow the policy's", { plan })];
+    }
+    byPlan[plan] = +v;
+  }
+  const cap = { ...(ses === "" ? {} : { sessions: +ses }), ...(Object.keys(byPlan).length ? { sessionsByPlan: byPlan } : {}) };
   if (p.kind === "ramp") {
     if (!/^\d+$/.test(p.start) || +p.start < 1 || +p.start > 99 || !/^\d+$/.test(p.days) || +p.days < 1 || +p.days > 365) {
       return [null, t("A ramp starts at 1% to 99% and reaches 100% in 1 to 365 days")];
@@ -103,6 +117,9 @@ function growthWhy(e) {
     ramp_days: () => t("A ramp starts at 1% to 99% and reaches 100% in 1 to 365 days"),
     kind: () => t("A policy ramps or has stages, not {got}", v),
     sessions: () => t("Conversations at once are 1 to 100, or none"),
+    sessions_plan: () => t("{plan}: conversations at once are 1 to 100, or empty to follow the policy's", v),
+    sessions_plan_name: () => t("A plan type with its own limit needs a name"),
+    sessions_plan_twice: () => t("The plan type {plan} has two limits: leave one of {first} and {plan}", v),
     unreadable: () => t("magpie can't read {path}, so what it holds is unknown: {why}", { path: v.path, why: v.cause }),
     picked: () => t("{subs} picked the policy {policy}: pick another in its editor, or on its account's row, before deleting this one", v),
     picks_unreadable: () => t("magpie can't read which subscriptions picked a policy, so none is deleted: {why}", { why: v.cause }),
@@ -847,8 +864,27 @@ function growthCountLine(p, edit, redraw) {
   return [line, growthCountNote(p)];
 }
 
+// growthPlanTypes are the plan types the providers list (state.sharePlans,
+// T-362), each once by its PlanKey, then any a saved policy names that none
+// lists now (an account's custom value), as [{key, name}].
+function growthPlanTypes(named = {}) {
+  const s = prefs || state.settings || {};
+  const out = [], seen = new Set();
+  const add = (plan) => {
+    const name = String(plan).trim().replace(/\s+/g, " ");
+    const key = growthPlanKey(name);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push({ key, name });
+  };
+  for (const p of s.shareProviders || []) for (const plan of s.sharePlans?.[p.id] || []) add(plan);
+  for (const plan of Object.keys(named || {})) add(plan);
+  return out;
+}
+
 // growthSessionsLine is the most conversations the policy p holds one
-// account to at once (T-335): empty for none, as before it
+// account to at once (T-335): empty for none, as before it; and by plan
+// type (T-366), an input a plan type, empty to follow the policy's number.
 function growthSessionsLine(p, edit) {
   const line = el("div", "gp-line growth-sessions");
   const n = input(p.sessions ?? "", "");
@@ -857,7 +893,30 @@ function growthSessionsLine(p, edit) {
   n.setAttribute("aria-label", t("Conversations at once, or empty for none"));
   n.oninput = () => { p.sessions = n.value.trim(); edit(); };
   line.append(el("span", "gp-lab", t("Conversations at once")), n);
-  return [line, el("div", "gp-note growth-sessions-note", t("At most this many conversations run on one account at once: a new one starts on another of your accounts under its own limit, and when every account is at its limit it is refused (429), never started over it. One already under way keeps its account, and a tool call within a turn never moves. Empty leaves each account uncapped, as before; it holds only while the policy still holds the account's windows, so an account done ramping takes conversations as any other (the hard limit below still holds it)."))];
+  const plans = growthPlanTypes(p.sessionsByPlan);
+  const by = el("div", "gp-plan-caps");
+  if (plans.length) {
+    by.append(el("span", "gp-lab", t("By plan type")));
+    for (const plan of plans) {
+      const row = el("label", "gp-plan-cap");
+      row.append(el("span", "gp-plan-name", plan.name));
+      const c = input(String(p.sessionsByPlan?.[plan.key] ?? ""), "");
+      c.className = "words growth-sessions-plan";
+      c.inputMode = "numeric";
+      c.dataset.plan = plan.key;
+      c.setAttribute("aria-label", t("Conversations at once on {plan}, or empty to follow the policy's", { plan: plan.name }));
+      c.oninput = () => {
+        p.sessionsByPlan = p.sessionsByPlan || {};
+        const v = c.value.trim();
+        if (v === "") delete p.sessionsByPlan[plan.key];
+        else p.sessionsByPlan[plan.key] = v;
+        edit();
+      };
+      row.append(c);
+      by.append(row);
+    }
+  }
+  return [line, el("div", "gp-note growth-sessions-note", t("At most this many conversations run on one account at once: a new one starts on another of your accounts under its own limit, and when every account is at its limit it is refused (429), never started over it. One already under way keeps its account, and a tool call within a turn never moves. Empty leaves each account uncapped, as before; it holds only while the policy still holds the account's windows, so an account done ramping takes conversations as any other (the hard limit below still holds it).")), ...(plans.length ? [by, el("div", "gp-note growth-sessions-plan-note", t("By plan type, an account of a plan with a limit of its own is held to that number instead, and one of a plan type listed nowhere follows the number above."))] : [])];
 }
 
 // growthCountNote says what p's way of counting days means; a built-in
