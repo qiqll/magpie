@@ -125,6 +125,40 @@ func TestGrowthSessionsCapRefusesPastItWithNoOtherAccount(t *testing.T) {
 	}
 }
 
+// With two accounts ramping up, each holding one conversation at a cap of
+// 1, a third conversation has no account left: it is refused with 429 and
+// tried on neither, never served over a cap as the order stood before
+// T-356.
+func TestGrowthSessionsCapRefusesWhenEveryAccountIsAtIt(t *testing.T) {
+	codexSignedIn(t, "spare@example.com")
+	growthDefault(t)
+	b := newResetBackend(t)
+	if err := provider.SetRouting("codex", provider.Ordered); err != nil {
+		t.Fatal(err)
+	}
+	provider.All()
+	growthUsage(t, map[string]float64{"me@example.com": 10, "spare@example.com": 10}, nil)
+	growthSessionsDefault(t, new(1))
+	usedAgo(t, "codex", "spare@example.com", 24*time.Hour) // ramping up, held by the policy
+	if got := sessionsTried(t, b, sessionsBody("one", false)); got != "acct-1" {
+		t.Fatalf("the first conversation: %s", got)
+	}
+	if got := sessionsTried(t, b, sessionsBody("two", false)); got != "acct-2" {
+		t.Fatalf("the second conversation: %s", got)
+	}
+	b.mu.Lock()
+	b.tried = nil
+	b.mu.Unlock()
+	code, body := sessionsPost(t, sessionsBody("three", false))
+	if code != 429 || !strings.Contains(body, "as many conversations at once as it may") {
+		tried, _ := b.seen()
+		t.Fatalf("the third, both accounts at their cap: %d on %s: %s", code, tried, body)
+	}
+	if tried, _ := b.seen(); tried != "" {
+		t.Fatalf("the refused conversation was tried on %s", tried)
+	}
+}
+
 // A turn already under way keeps its account though another account is
 // free and this one is at its cap: its vendor sealed the reasoning of the
 // turn there (T-335), so a tool's answer goes on there, and only the
