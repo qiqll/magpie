@@ -137,10 +137,16 @@ func NoteClaudeSignInFailure(user, version, message string) {
 	if !ClaudeSignInRequired(message) {
 		return
 	}
-	if who := refuseClaudeVersion(user, version); who != "" {
+	if who, held := refuseClaudeVersionOf(user, version); who != "" {
 		// after the lock: the log's writer can block (a journal's pipe)
 		logLapsed("claude", who, claudeAuthLapse, 0, "Anthropic refused its sign-in; Claude Code said: "+logReason(message))
-		logClaudeLapseFacts(who, claudeLapseDir(who))
+		// the one Claude Code itself holds runs in Claude Code's own
+		// folder (claudeSavedDir puts it nowhere else)
+		dir := ""
+		if !held {
+			dir = claudeAccountDir(who)
+		}
+		logClaudeLapseFacts(who, dir)
 	}
 }
 
@@ -148,18 +154,25 @@ func NoteClaudeSignInFailure(user, version, message string) {
 // it has the credential version, and is the account's name when it was
 // kept now: "" when it had been already, or couldn't be written.
 func refuseClaudeVersion(user, version string) string {
+	who, _ := refuseClaudeVersionOf(user, version)
+	return who
+}
+
+// refuseClaudeVersionOf is refuseClaudeVersion, and whether the account
+// is the one Claude Code itself holds.
+func refuseClaudeVersionOf(user, version string) (who string, held bool) {
 	loginsMu.Lock()
 	defer loginsMu.Unlock()
 	ls := readLogins()
 	for i := range ls {
 		if ls[i].Agent == "claude" && strings.EqualFold(ls[i].User, user) && claudeLoginVersion(ls[i]) == version {
 			if refuseClaudeLogin(&ls[i], version) && writeLogins(ls) == nil {
-				return ls[i].User
+				return ls[i].User, ls[i].Held
 			}
-			return ""
+			return "", false
 		}
 	}
-	return ""
+	return "", false
 }
 
 // claudeOwnRefused is why the account Claude Code itself is signed in to,

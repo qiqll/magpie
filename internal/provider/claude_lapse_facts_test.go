@@ -103,8 +103,8 @@ func TestClaudeLapseFactsUnknown(t *testing.T) {
 	if got := claudeCredentialsFacts(dir); got != filepath.Join(dir, ".credentials.json")+": unknown (not there)" {
 		t.Errorf("no file: %q", got)
 	}
-	if got := claudeAuthStatusSaid(dir); got != ": unknown (no Claude Code found)" {
-		t.Errorf("no Claude Code: %q", got)
+	if ask, said := claudeAuthStatusAsk("x@example.com", dir); ask != nil || said != ": unknown (no Claude Code found)" {
+		t.Errorf("no Claude Code: %q", said)
 	}
 	// a folder where the file goes: stat'd, never read
 	if err := os.Mkdir(filepath.Join(dir, ".credentials.json"), 0o700); err != nil {
@@ -130,5 +130,58 @@ func TestClaudeStatusSafe(t *testing.T) {
 	want := `{ "email": "me@example.com", (a line left out: it may hold a secret) (a line left out: it may hold a secret) }`
 	if got != want {
 		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+}
+
+// The account Claude Code itself holds, refused: its facts are Claude
+// Code's own folder's, not a folder of its own it never runs in.
+func TestClaudeHeldLapseLogsOwnFolder(t *testing.T) {
+	home := claudeHome(t)
+	claudeSignIn(t, home, time.Now().Add(time.Hour))
+	held := savedLogin{Agent: "claude", User: "held@example.com", Held: true,
+		Auth: mustJSONRaw(t, map[string]any{"claudeAiOauth": map[string]any{"accessToken": "held-access", "refreshToken": "held-refresh"}})}
+	writeFile(t, loginsPath(), []savedLogin{held})
+	fakeClaudeStatus(t, home, `{"loggedIn": false}`)
+	buf := signInLog(t)
+	NoteClaudeSignInFailure(held.User, ClaudeLoginVersion(held.User), "Failed to authenticate: OAuth session expired and could not be refreshed")
+	logSays(t, buf,
+		"sign-in: claude account held@example.com credentials at lapse: "+claudeCredentialsPath()+" modified ",
+		`sign-in: claude account held@example.com auth status at lapse (exit 1): "{\"loggedIn\": false} dir: own"`,
+	)
+}
+
+// auth status runs as the gateway runs the account's Claude Code: through
+// its proxy, its nonessential traffic off. (The fake prints the proxy
+// without its scheme: a line naming an address is left out.)
+func TestClaudeLapseStatusGoesThroughTheAccountsProxy(t *testing.T) {
+	home := claudeHome(t)
+	t.Setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "") // magpie's, not this shell's
+	if err := keepSignInProxy("claude", "px@example.com", "http://203.0.113.7:3128"); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(home, "claude")
+	testenv.Program(t, exe, "#!/bin/sh\necho \"proxy=${HTTPS_PROXY#http://} quiet=$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC\"\n")
+	claudeExecutable = func() string { return exe }
+	ask, said := claudeAuthStatusAsk("px@example.com", t.TempDir())
+	if ask == nil {
+		t.Fatalf("not asked: %q", said)
+	}
+	if got := ask(); got != ` (exit 0): "proxy=203.0.113.7:3128 quiet=1"` {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// A Claude Code that doesn't answer in time is unknown, its run ended.
+func TestClaudeLapseStatusNoAnswer(t *testing.T) {
+	home := claudeHome(t)
+	exe := filepath.Join(home, "claude")
+	testenv.Program(t, exe, "#!/bin/sh\nexec sleep 30\n")
+	claudeExecutable = func() string { return exe }
+	was := claudeLapseStatusWait
+	claudeLapseStatusWait = 100 * time.Millisecond
+	t.Cleanup(func() { claudeLapseStatusWait = was })
+	ask, _ := claudeAuthStatusAsk("slow@example.com", "")
+	if got := ask(); got != ": unknown (no answer in 100ms)" {
+		t.Fatalf("got %q", got)
 	}
 }

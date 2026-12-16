@@ -12,7 +12,10 @@ package provider
 // line of what `claude auth status` printed that may hold a secret
 // (logSecret) is left out, saying so. The second line is asked in the
 // background (goRead), as the CLI takes seconds and a lapse is found on a
-// request's way.
+// request's way. Claude Code is run there as the gateway runs it for the
+// account: through the account's proxy, never past the user's region
+// hold (egress.Hold), and with its nonessential traffic off, so an
+// account Anthropic has just refused is seen from no other address.
 
 import (
 	"context"
@@ -25,6 +28,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yetone/magpie/internal/egress"
+	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/settings"
 )
@@ -38,24 +43,16 @@ var claudeLapseStatusWait = 5 * time.Second
 // dir: "" for Claude Code's own. Called after loginsMu, as logLapsed is.
 func logClaudeLapseFacts(user, dir string) {
 	log.Printf("sign-in: claude account %s credentials at lapse: %s", logName(user), claudeCredentialsFacts(dir))
-	goRead(func() {
-		log.Printf("sign-in: claude account %s auth status at lapse%s", logName(user), claudeAuthStatusSaid(dir))
-	})
-}
-
-// claudeLapseDir is the config directory the saved Claude account user
-// runs in: "" for the one Claude Code itself holds, which runs in Claude
-// Code's own (claudeSavedDir puts it nowhere else).
-func claudeLapseDir(user string) string {
-	loginsMu.Lock()
-	ls := readLogins()
-	loginsMu.Unlock()
-	for _, l := range ls {
-		if l.Agent == "claude" && l.Held && strings.EqualFold(l.User, user) {
-			return ""
-		}
+	// what the background ask goes by is read here, on the caller's
+	// goroutine: a test's fakes are its own until it ends
+	ask, said := claudeAuthStatusAsk(user, dir)
+	if ask == nil {
+		log.Printf("sign-in: claude account %s auth status at lapse%s", logName(user), said)
+		return
 	}
-	return claudeAccountDir(user)
+	goRead(func() {
+		log.Printf("sign-in: claude account %s auth status at lapse%s", logName(user), ask())
+	})
 }
 
 // claudeCredentialsFacts is the credentials file of config directory dir
@@ -98,41 +95,56 @@ func claudeCredentialsFacts(dir string) string {
 	return facts + keychain
 }
 
-// claudeAuthStatusSaid is what `claude auth status --json` printed in
-// config directory dir ("" for Claude Code's own), after the line's
-// " (exit <n>): ", every line that may hold a secret left out; or
-// ": unknown (<why>)" when it wasn't asked or gave no answer.
-func claudeAuthStatusSaid(dir string) string {
+// claudeAuthStatusAsk is how `claude auth status --json` of the account
+// user is asked in config directory dir ("" for Claude Code's own): ask
+// gives what it printed, after the line's " (exit <n>): ", every line that
+// may hold a secret left out, or ": unknown (<why>)" when it gave no
+// answer. ask is nil when it isn't asked, said then saying why.
+func claudeAuthStatusAsk(user, dir string) (ask func() string, said string) {
 	switch {
 	case settings.AccountDiscoveryOff():
-		return ": unknown (account discovery is off)"
+		return nil, ": unknown (account discovery is off)"
 	case leftAlone("claude"):
-		return ": unknown (Claude Code is left alone)"
+		return nil, ": unknown (Claude Code is left alone)"
 	}
 	path := claudeExecutable()
 	if path == "" {
-		return ": unknown (no Claude Code found)"
+		return nil, ": unknown (no Claude Code found)"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), claudeLapseStatusWait)
-	defer cancel()
-	cmd := proc.ProbeContext(ctx, path, "auth", "status", "--json")
-	if dir == "" {
-		cmd.Env = withoutClaudeWiring(os.Environ())
-	} else {
-		cmd.Dir, cmd.Env = dir, claudeSignInEnv(os.Environ(), dir)
+	env := withoutClaudeWiring(os.Environ())
+	if dir != "" {
+		env = claudeSignInEnv(os.Environ(), dir)
 	}
-	out, err := cmd.CombinedOutput()
-	code := 0
-	var exit *exec.ExitError
-	switch {
-	case ctx.Err() != nil:
-		return fmt.Sprintf(": unknown (no answer in %s)", claudeLapseStatusWait)
-	case errors.As(err, &exit):
-		code = exit.ExitCode()
-	case err != nil:
-		return ": unknown (" + logReason(err.Error()) + ")"
-	}
-	return fmt.Sprintf(" (exit %d): %s", code, logText(claudeStatusSafe(out)))
+	env = append(env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
+	choice := ProxyOfLogin("claude", user)
+	return func() string {
+		ctx, cancel := context.WithTimeout(context.Background(), claudeLapseStatusWait)
+		defer cancel()
+		if err := egress.Hold(ctx, choice); err != nil {
+			return ": unknown (not asked: " + logReason(err.Error()) + ")"
+		}
+		env, err := netproxy.EnvForBunWith(choice, env, true)
+		if err != nil {
+			return ": unknown (not asked: " + logReason(err.Error()) + ")"
+		}
+		cmd := proc.ProbeContext(ctx, path, "auth", "status", "--json")
+		cmd.Env = env
+		if dir != "" {
+			cmd.Dir = dir
+		}
+		out, err := cmd.CombinedOutput()
+		code := 0
+		var exit *exec.ExitError
+		switch {
+		case ctx.Err() != nil:
+			return fmt.Sprintf(": unknown (no answer in %s)", claudeLapseStatusWait)
+		case errors.As(err, &exit):
+			code = exit.ExitCode()
+		case err != nil:
+			return ": unknown (" + logReason(err.Error()) + ")"
+		}
+		return fmt.Sprintf(" (exit %d): %s", code, logText(claudeStatusSafe(out)))
+	}, ""
 }
 
 // claudeStatusSafe is what `claude auth status` printed on one line, each
