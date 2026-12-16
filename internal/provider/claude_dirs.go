@@ -120,9 +120,13 @@ func claudeHandedOver(user string) {
 
 func forgetClaudeDir(user string) {
 	dir := claudeAccountDir(user)
+	// a folder never made has had no container (Ensure makes the folder
+	// first): a first sign-in or an import asks docker nothing
+	_, err := os.Lstat(dir)
+	had := err == nil
 	clearClaudeDir(dir)
 	_ = os.RemoveAll(dir)
-	if claudectr.HostOK { // flyingfish: claudectr
+	if had && claudectr.HostOK { // flyingfish: claudectr
 		claudeCtrsGone.Lock()
 		claudeCtrsGone.users = append(claudeCtrsGone.users, user)
 		claudeCtrsGone.Unlock()
@@ -132,9 +136,8 @@ func forgetClaudeDir(user string) {
 // claudeCtrsGone are the accounts whose directories forgetClaudeDir
 // removed: their containers go at once (claudeCtrsRemove), not at the
 // gateway's next look, which left one up to ten minutes on a removed
-// folder (T-387). Each caller of forgetClaudeDir removes them once its
-// locks are let go: docker is never asked under loginsMu, which every
-// change to logins.json waits on.
+// folder (T-387). Each caller of forgetClaudeDir hands them over once
+// loginsMu is let go.
 var claudeCtrsGone struct {
 	sync.Mutex
 	users []string
@@ -143,15 +146,27 @@ var claudeCtrsGone struct {
 // claudeCtrRemove removes an account's container; a var for tests.
 var claudeCtrRemove = claudectr.RemoveAccount
 
+// claudeCtrsRemoving are the removals claudeCtrsRemove started; a var's
+// Wait for tests.
+var claudeCtrsRemoving sync.WaitGroup
+
 // claudeCtrsRemove removes the containers of the accounts in
-// claudeCtrsGone, each once.
+// claudeCtrsGone, each once, on a goroutine of its own: docker (up to
+// claudectr's removeWait) is never asked under a lock a caller still
+// holds, a sign-in's (whose status the page polls) or the account's
+// claudeDirRun. A process that ends first (the CLI) leaves the container
+// to the gateway's next look, as before.
 func claudeCtrsRemove() {
 	claudeCtrsGone.Lock()
 	users := claudeCtrsGone.users
 	claudeCtrsGone.users = nil
 	claudeCtrsGone.Unlock()
 	for _, u := range users {
-		claudeCtrRemove(u)
+		claudeCtrsRemoving.Add(1)
+		go func() {
+			defer claudeCtrsRemoving.Done()
+			claudeCtrRemove(u)
+		}()
 	}
 }
 

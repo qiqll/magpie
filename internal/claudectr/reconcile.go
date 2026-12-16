@@ -113,9 +113,12 @@ func RemoveAccount(user string) {
 	mu.(*sync.Mutex).Lock()
 	defer mu.(*sync.Mutex).Unlock()
 	Forget(name)
-	// the run folder only where it is: never made for an account gone
+	_, err = c.Docker.out(ctx, "rm", "-f", name)
+	// a look for another process's run (the gateway's), once it is gone:
+	// one before could find it still up and keep it healthy; the run
+	// folder only where it is, never made for an account gone
 	_ = os.WriteFile(filepath.Join(runsDir(), key, recheck), nil, 0o600)
-	if _, err := c.Docker.out(ctx, "rm", "-f", name); err != nil && !strings.Contains(strings.ToLower(err.Error()), "no such") {
+	if err != nil && !strings.Contains(strings.ToLower(err.Error()), "no such") {
 		log.Printf("claudectr: %s not removed, left to the next look: %v", name, err)
 		return
 	}

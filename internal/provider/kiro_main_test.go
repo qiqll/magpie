@@ -31,5 +31,8 @@ func TestMain(m *testing.M) {
 		// the fakes' device sign-ins give an interval of 0: polled at
 		// once, not a second apart (#2051)
 		devicePollFloor = 10 * time.Millisecond
+		// never the runner's docker: a removed Claude account's
+		// container is asked of a stand-in (T-387)
+		claudeCtrRemove = func(string) {}
 	}))
 }

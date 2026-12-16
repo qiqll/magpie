@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -394,14 +395,18 @@ func TestClaudeAccountHereUnreadIsUnknown(t *testing.T) {
 	}
 }
 
-// Removing a Claude account tells its container to go at once, and only
-// once logins.json's lock is let go (T-387): docker never runs under it.
+// Removing a Claude account tells its container to go at once, never
+// under logins.json's lock (T-387). A first sign-in, with no folder made
+// yet, has had no container and asks docker nothing.
 func TestForgetClaudeDirRemovesItsContainerAfterLoginsLock(t *testing.T) {
 	claudeHome(t)
 	ctrContainers(t, `{"enabled": true}`)
+	var mu sync.Mutex
 	var got []string
 	was := claudeCtrRemove
 	claudeCtrRemove = func(user string) {
+		mu.Lock()
+		defer mu.Unlock()
 		// loginsMu let go: another taker gets it at once
 		free := make(chan struct{})
 		go func() {
@@ -427,10 +432,19 @@ func TestForgetClaudeDirRemovesItsContainerAfterLoginsLock(t *testing.T) {
 	if err := ForgetLogin("claude", u); err != nil {
 		t.Fatal(err)
 	}
+	claudeCtrsRemoving.Wait()
 	if len(got) != 1 || got[0] != u {
 		t.Fatalf("containers removed %q, want [%s]", got, u)
 	}
 	if _, err := os.Stat(claudeAccountDir(u)); !os.IsNotExist(err) {
 		t.Fatalf("its directory is still there: %v", err)
+	}
+
+	got = nil
+	forgetClaudeDir("never@example.com")
+	claudeCtrsRemove()
+	claudeCtrsRemoving.Wait()
+	if len(got) != 0 {
+		t.Fatalf("a folder never made asked docker for %q", got)
 	}
 }

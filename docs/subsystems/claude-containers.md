@@ -455,8 +455,15 @@ runs` says them.
 
 `keepCtrsReconciled` runs `claudectr.Reconcile` as the gateway starts and
 every 10 minutes. A machine that never had `claude-containers.json` asks
-docker nothing, and a file that can't be read changes nothing. For each
-container named `<brand>-claude-<key>`:
+docker nothing, and a file that can't be read changes nothing. A
+removed account's directory (`forgetClaudeDir`: the account removed,
+handed over to Claude Code itself, or signed in afresh) asks
+`claudectr.RemoveAccount` for its container and network at once, after
+`loginsMu` is let go and on a goroutine of its own (docker is never asked
+under a lock a sign-in or the page's poll waits on); it asks for a folder
+that existed, and leaves the entry in the file as the user set it. A
+removal that fails is left to the next look here. For each container
+named `<brand>-claude-<key>`:
 
 - its account removed or handed over to Claude Code itself (no folder in
   `claude-accounts`), or no longer turned on: removed, and its network;
@@ -569,8 +576,9 @@ own (`ClaudeCodeOwn`, `ClaudeAccountHere`, `errClaudeCtrOwn`; T-383). A
 account (lapsed), so its entry is not called gone; an account magpie has
 removed (`magpie accounts remove`, or handed to Claude Code and gone) is
 said to be no such account any more, and `magpie claude-ctr disable` on
-it takes the entry away; removing the entry together with the account is
-T-387. What can't be read is unknown, never none: logins.json unread
+it takes the entry away; the entry stays after the account is removed,
+as the user set it (its container is removed at once, `RemoveAccount`).
+What can't be read is unknown, never none: logins.json unread
 leaves a missing account possibly only one that couldn't be read
 (`LoginsKnown`), Claude Code's own sign-in unread — a keychain item turned
 down, a sign-in that names no account — leaves whether the account is the

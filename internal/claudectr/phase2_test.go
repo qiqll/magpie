@@ -730,6 +730,7 @@ func TestCtrRemoveAccountRemovesContainerAtOnce(t *testing.T) {
 	dir := ctrDocker(t)
 	c := Config{Enabled: true, Accounts: map[string]Spec{"gone@x.io": {Enabled: on()}}}
 	saveConfig(t, c)
+	was := read(t, Path())
 	key := AccountKey("gone@x.io")
 	name := Prefix() + key
 	if err := os.MkdirAll(filepath.Join(runsDir(), key), 0o700); err != nil {
@@ -747,8 +748,8 @@ func TestCtrRemoveAccountRemovesContainerAtOnce(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(runsDir(), key, recheck)); err != nil {
 		t.Errorf("no recheck for the gateway: %v", err)
 	}
-	if _, err := os.Stat(Path()); err != nil {
-		t.Errorf("the file was touched: %v", err)
+	if now := read(t, Path()); now != was {
+		t.Errorf("the file was changed:\n%s\nwas\n%s", now, was)
 	}
 
 	if err := os.Remove(Path()); err != nil {
