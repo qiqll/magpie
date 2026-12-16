@@ -486,6 +486,7 @@ func claudeDirLogged(was string, l savedLogin) func() {
 	case l.Lapsed != "" && l.Lapsed != was:
 		return func() {
 			logLapsed("claude", l.User, l.Lapsed, 0, "Claude Code emptied its sign-in in the account's own folder (Anthropic refused it)")
+			logClaudeLapseFacts(l.User, claudeAccountDir(l.User))
 		}
 	case was != "" && l.Lapsed == "":
 		return func() { logUnlapsed("claude", l.User, "Claude Code holds a new sign-in for it in its own folder") }
@@ -732,6 +733,7 @@ func claudeLoggedOut(ls []savedLogin) (changed bool, lapsed []string) {
 func logClaudeLoggedOut(users []string) {
 	for _, u := range users {
 		logLapsed("claude", u, claudeLogoutLapse, 0, "Claude Code on this computer no longer holds its sign-in (a /logout, or Anthropic refused it)")
+		logClaudeLapseFacts(u, "") // Claude Code's own folder
 	}
 }
 

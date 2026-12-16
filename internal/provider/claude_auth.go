@@ -140,6 +140,7 @@ func NoteClaudeSignInFailure(user, version, message string) {
 	if who := refuseClaudeVersion(user, version); who != "" {
 		// after the lock: the log's writer can block (a journal's pipe)
 		logLapsed("claude", who, claudeAuthLapse, 0, "Anthropic refused its sign-in; Claude Code said: "+logReason(message))
+		logClaudeLapseFacts(who, claudeLapseDir(who))
 	}
 }
 
