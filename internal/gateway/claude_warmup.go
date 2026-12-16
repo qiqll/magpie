@@ -70,10 +70,11 @@ func askClaude(ctx context.Context, configDir, model string) error {
 		return err
 	}
 	cmd.Env = binary.env(env, configDir)
-	logClaudeRun(ctx, "test", claudeRunAccount(ctx, configDir, ""), binary, baseEnv)
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
-	runErr := runClaudeTree(ctx, cmd, "a Claude Code test on "+model)
+	runErr := runClaudeTreeOn(ctx, cmd, "a Claude Code test on "+model, func() {
+		logClaudeRun(ctx, "test", claudeRunAccount(ctx, configDir, ""), binary, baseEnv)
+	})
 	if res, ok := claudeResult(out.Bytes()); ok && res.IsError {
 		return errors.New("Claude Code: " + clip(res.Result))
 	}
@@ -119,7 +120,6 @@ func askClaudeTUI(ctx context.Context, binary claudeCLI, configDir, model string
 	env = append(env, claudeBypassEnv(true, configDir)...)
 	env = append(env, helperDeadline(ctx)...)
 	cmd.Env = binary.tuiEnv(binary.env(binary.asRoot(env), configDir), configDir)
-	logClaudeRun(ctx, "test", claudeRunAccount(ctx, configDir, ""), binary, baseEnv)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -130,7 +130,9 @@ func askClaudeTUI(ctx context.Context, binary claudeCLI, configDir, model string
 	out := &resultLines{done: func() { _ = stdin.Close() }}
 	var stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = out, &stderr
-	runErr := runClaudeTree(ctx, cmd, "a Claude Code test on "+model)
+	runErr := runClaudeTreeOn(ctx, cmd, "a Claude Code test on "+model, func() {
+		logClaudeRun(ctx, "test", claudeRunAccount(ctx, configDir, ""), binary, baseEnv)
+	})
 	dropOneOff(binary, configDir, work, out.sid)
 	if out.res != nil {
 		if out.res.IsError {
@@ -218,10 +220,11 @@ func claudeUsage(ctx context.Context, configDir string) (string, error) {
 		return "", err
 	}
 	cmd.Env = binary.env(env, configDir)
-	logClaudeRun(ctx, "usage", claudeRunAccount(ctx, configDir, ""), binary, baseEnv)
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
-	runErr := runClaudeTree(ctx, cmd, "a Claude Code /usage read")
+	runErr := runClaudeTreeOn(ctx, cmd, "a Claude Code /usage read", func() {
+		logClaudeRun(ctx, "usage", claudeRunAccount(ctx, configDir, ""), binary, baseEnv)
+	})
 	var full *claudeFull
 	if errors.As(runErr, &full) {
 		return "", runErr
@@ -571,6 +574,13 @@ func logSafe(s string) string {
 // left once the head is gone is ended with it, and on Windows when magpie
 // exits mid-run.
 func runClaudeTree(ctx context.Context, cmd *exec.Cmd, what string) error {
+	return runClaudeTreeOn(ctx, cmd, what, nil)
+}
+
+// runClaudeTreeOn is runClaudeTree, calling started once the process tree
+// has started (nil for none): a run's log line is written there, never for
+// one that didn't start (T-388).
+func runClaudeTreeOn(ctx context.Context, cmd *exec.Cmd, what string, started func()) error {
 	room, err := roomForCmd(cmd).take(ctx, what) // flyingfish: claudectr
 	if err != nil {
 		return err
@@ -579,6 +589,9 @@ func runClaudeTree(ctx context.Context, cmd *exec.Cmd, what string) error {
 	t, err := proc.StartTree(cmd)
 	if err != nil {
 		return err
+	}
+	if started != nil {
+		started()
 	}
 	return t.Wait()
 }

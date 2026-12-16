@@ -3,10 +3,12 @@ package gateway
 // What app.log says of a Claude Code run (T-388): one line as it starts,
 // naming the account it is for, where it runs (a container's name, or this
 // machine), the way out it is given (its proxy with no login, or direct)
-// and the Claude Code it starts (its path and version). Every entry point
-// writes it: a turn's run (startRun), a one-off (askClaude, askClaudeTUI)
+// and the Claude Code it starts (its path and version). The three kinds of
+// run write it: a turn's run (startRun), a one-off (askClaude, askClaudeTUI)
 // and a /usage read (claudeUsage). A value that can't be read is unknown,
 // and a proxy that still looks like it holds a credential is unknown too.
+// The lapse's `claude auth status` ask is not one of these runs: its own
+// line is logClaudeLapseFacts'.
 
 import (
 	"context"
@@ -21,7 +23,7 @@ import (
 	"github.com/yetone/magpie/internal/redact"
 )
 
-// logClaudeRun writes one line for a Claude Code run about to start: kind
+// logClaudeRun writes one line for a Claude Code run that has started: kind
 // is what the run is (turn, test, usage), account the Claude account it is
 // for ("" when nobody named one), binary the Claude Code it runs, and env
 // the environment it is given before the proxy goes in, which says the
@@ -36,9 +38,9 @@ func logClaudeRun(ctx context.Context, kind, account string, binary claudeCLI, e
 	}
 	where := "host"
 	if binary.ctr != nil {
-		where = "container"
+		where = "container:unknown"
 		if name := strings.TrimSpace(binary.ctr.Name); name != "" {
-			where += ":" + logSafe(name)
+			where = "container:" + logSafe(name)
 		}
 	}
 	path := binary.path
@@ -67,7 +69,13 @@ func claudeRunProxy(choice string, env []string) string {
 	switch source {
 	case "direct", "none":
 		return "direct"
+	case "gone", "taken back":
+		// a saved proxy that isn't there any more, or an area's IP taken
+		// back: the run is sent to DeadProxy, which says nothing of the
+		// proxy it was meant to use
+		return "unknown"
 	}
+	addr = strings.TrimSpace(addr)
 	if addr == "" || source == "invalid" {
 		return "unknown"
 	}
@@ -88,7 +96,8 @@ func claudeRunProxy(choice string, env []string) string {
 // "" when it can't be read.
 func claudeRunVersion(binary claudeCLI) string {
 	if binary.ctr != nil {
-		if v := filepath.Base(filepath.Dir(binary.path)); v != "" && v != "." && v != string(filepath.Separator) {
+		// <tools>/claude/<version>/claude: the build the container runs
+		if v := filepath.Base(filepath.Dir(binary.path)); claudeVersionSegment(v) {
 			return v
 		}
 		return ""
@@ -98,6 +107,30 @@ func claudeRunVersion(binary claudeCLI) string {
 		path = binary.wsl.Path
 	}
 	return claudecode.VersionRead(path)
+}
+
+// claudeVersionSegment is whether s is a Claude Code version as a tools
+// folder names it: digits.digits.digits, optionally with a -suffix
+// (claudectr's versionName lets a name like 2.1.337-rc).
+func claudeVersionSegment(s string) bool {
+	if i := strings.IndexByte(s, '-'); i >= 0 {
+		s = s[:i]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" {
+			return false
+		}
+		for _, r := range p {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // claudeRunAccount is the account a run is for: the owner's (a turn), else

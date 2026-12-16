@@ -21,16 +21,25 @@ import (
 // credential, is unknown (T-388).
 func TestClaudeRunLogProxyIsRedactedOrUnknown(t *testing.T) {
 	for _, c := range []struct {
-		name, choice, want string
+		name, choice string
+		env          []string
+		want         string
 	}{
-		{"login dropped", "http://alice:s3cr3t@proxy.example:3128", "http://proxy.example:3128"},
-		{"direct", "direct", "direct"},
-		{"unreadable", "http://user:pass", "unknown"},
-		{"credential in the query", "http://proxy.example:3128/?password=hunter2", "unknown"},
+		{name: "login dropped", choice: "http://alice:s3cr3t@proxy.example:3128", want: "http://proxy.example:3128"},
+		{name: "direct", choice: "direct", want: "direct"},
+		{name: "unreadable", choice: "http://user:pass", want: "unknown"},
+		{name: "credential in the query", choice: "http://proxy.example:3128/?password=hunter2", want: "unknown"},
+		{name: "credential in the path", choice: "http://proxy.example:3128/user:pass", want: "unknown"},
+		{name: "a saved proxy that is gone", choice: "@not-a-saved-proxy", want: "unknown"},
+		{name: "login dropped from the environment", env: []string{"HTTPS_PROXY=http://bob:hunter2@envproxy.example:8080"}, want: "http://envproxy.example:8080"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := claudeRunProxy(c.choice, []string{}); got != c.want {
-				t.Errorf("claudeRunProxy(%q) = %q, want %q", c.choice, got, c.want)
+			env := c.env
+			if env == nil {
+				env = []string{}
+			}
+			if got := claudeRunProxy(c.choice, env); got != c.want {
+				t.Errorf("claudeRunProxy(%q, %v) = %q, want %q", c.choice, env, got, c.want)
 			}
 		})
 	}
@@ -56,6 +65,9 @@ func TestClaudeRunLogVersion(t *testing.T) {
 	}
 	if got := claudeRunVersion(claudeCLI{path: "/opt/x/claude/2.1.300/claude", ctr: &ctrTarget{}}); got != "2.1.300" {
 		t.Errorf("container version = %q, want 2.1.300", got)
+	}
+	if got := claudeRunVersion(claudeCLI{path: "/opt/x/claude/bin/claude", ctr: &ctrTarget{}}); got != "" {
+		t.Errorf("container path with no version = %q, want empty", got)
 	}
 	plain := filepath.Join(dir, "claude")
 	if err := os.WriteFile(plain, []byte("#!/bin/sh\n"), 0o755); err != nil {

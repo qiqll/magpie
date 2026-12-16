@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/yetone/magpie/internal/claudectr"
+	"github.com/yetone/magpie/internal/redact"
 )
 
 // claudeAccountKey carries the name of the Claude account a Claude Code
@@ -56,6 +57,13 @@ func ClaudeAccountInDir(dir string) string {
 	return ""
 }
 
+// logClaudeAccount is an account name as the log has it: secrets masked
+// (redact.Scrub) and logName's quoting, so a name read from a vendor or a
+// file can't carry a token or start a line of its own.
+func logClaudeAccount(user string) string {
+	return logName(redact.Scrub(user))
+}
+
 // logClaudeSignIn says where the Claude account user that was just added
 // runs: in its own container here (named), on this machine, or unknown
 // when claude-containers.json can't be read.
@@ -68,7 +76,7 @@ func logClaudeSignIn(user string) {
 	case on:
 		where = "container:" + claudectr.Prefix() + claudectr.AccountKey(user)
 	}
-	log.Printf("claude: sign-in account=%s where=%s", logName(user), where)
+	log.Printf("claude: sign-in account=%s where=%s", logClaudeAccount(user), where)
 }
 
 // logClaudeSwitch says the Claude account magpie switched from and to; no
@@ -77,5 +85,5 @@ func logClaudeSwitch(from, to string) {
 	if from == "" || to == "" || strings.EqualFold(from, to) {
 		return
 	}
-	log.Printf("claude: switch account from=%s to=%s", logName(from), logName(to))
+	log.Printf("claude: switch account from=%s to=%s", logClaudeAccount(from), logClaudeAccount(to))
 }

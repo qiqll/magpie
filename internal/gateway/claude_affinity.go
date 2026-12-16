@@ -172,7 +172,7 @@ func claudeAnswers(conv, model string, p provider.Provider) {
 	}
 	claudeAffinity.Unlock()
 	if had && was.Account != "" && !(was.Provider == p.ID && strings.EqualFold(was.Account, p.Account.User)) {
-		log.Printf("claude: conversation's account switched from=%s to=%s", provider.LogName(was.Account), provider.LogName(p.Account.User))
+		log.Printf("claude: conversation's account switched from=%s to=%s", provider.LogName(logSafe(was.Account)), provider.LogName(logSafe(p.Account.User)))
 	}
 	noteClaudeAffinity()
 }
