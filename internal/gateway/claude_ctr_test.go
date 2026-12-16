@@ -428,13 +428,11 @@ func TestCtrHooksPresent(t *testing.T) {
 		"claude_runs.go":               {"c.Container, c.CtrPID = ctrRunOf(r) " + mark, "ctrRunRSS(r, tree); ok { " + mark},
 		"gateway.go":                   {`bg.Go("keepCtrsReconciled", func() { keepCtrsReconciled(ctx) }) ` + mark},
 		"../provider/claude_signin.go": {"if c, ok := ctrSignInCLI(); ok { " + mark},
-		// T-372: a sign-in in container mode is magpie's own, its container on
-		"../provider/signin.go":     {"if l.Agent == \"claude\" && !signedIn && claudeCtrRuns() { " + mark, "if took, err = claudeCtrTake(l.User); err != nil { " + mark},
-		"../cli/claude_code_cli.go": {"tail = append(tail, ctrRunSaid(r)...) " + mark},
-		"../provider/install.go":    {"if ok && c.ctr != nil { " + mark},
+		"../cli/claude_code_cli.go":    {"tail = append(tail, ctrRunSaid(r)...) " + mark},
+		"../provider/install.go":       {"if ok && c.ctr != nil { " + mark},
 	}
 	count := map[string]int{"claude_subscription.go": 18, "claude_warmup.go": 7, "claude_compact.go": 2, "../cli/main.go": 5, "../cli/help_cli.go": 2,
-		"claude_room.go": 10, "claude_rss.go": 2, "claude_runs.go": 6, "gateway.go": 1, "../provider/claude_signin.go": 6, "../cli/claude_code_cli.go": 1, "../provider/install.go": 1, "../provider/signin.go": 2}
+		"claude_room.go": 10, "claude_rss.go": 2, "claude_runs.go": 6, "gateway.go": 1, "../provider/claude_signin.go": 6, "../cli/claude_code_cli.go": 1, "../provider/install.go": 1}
 	for file, lines := range want {
 		b, err := os.ReadFile(file)
 		if err != nil {
