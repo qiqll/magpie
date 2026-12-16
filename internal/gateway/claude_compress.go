@@ -175,8 +175,8 @@ func (s *Server) compressForeign(ctx context.Context, req *Request, p provider.P
 	}
 	from := replaySession(dirs, binary.inCtr(work), model, &opened) // flyingfish: claudectr
 	if from == nil {
-		// no session could be written (the conversation ends in a tool's
-		// answer, say): the turn is told the compressed conversation as one
+		// no session could be written (a call with no result after it,
+		// say): the turn is told the compressed conversation as one
 		// message (toldAs), which is still not the history it began with,
 		// and the conversation's keys stay the client's messages'
 		req.toldAs = opened.Messages

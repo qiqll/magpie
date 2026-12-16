@@ -153,10 +153,12 @@ func TestClaudeTUIReplayMarksNoEarlierTurnCurrent(t *testing.T) {
 		{"tool results only before the reply", []Message{
 			user("U1 first ask"), call("c1"), result("c1", "R1 result"), reply("A1 answer"), user("U2 newest ask")},
 			[]string{"U1 first ask", "R1 result"}, "A1 answer", 1},
-		{"the client's calls after the reply", []Message{
+		// the client's calls after the reply, answered, are lines of their
+		// own now: TestClaudeTUIReplayGoesOnFromToolResults
+		{"the client's words after the reply", []Message{
 			user("U0 first ask"), reply("A0 answer"), user("U1 second ask"), reply("A1 answer"),
-			user("U2 newest ask"), call("c2"), result("c2", "R2 result")},
-			[]string{"U0 first ask", "A0 answer", "U1 second ask"}, "A1 answer", 3},
+			user("U2 newest ask"), user("U2 more")},
+			[]string{"U0 first ask", "A0 answer", "U1 second ask"}, "A1 answer", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

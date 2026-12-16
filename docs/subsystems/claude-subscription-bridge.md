@@ -1460,10 +1460,29 @@ history to the 1h cache at 2×.
    images that way were refused (#4778), and 25 images of earlier turns
    were pasted one by one until the paste timed out (#4780). A real
    Claude Code 2.1.316 resumed such a transcript of 465KB with 3 images
-   and answered from all of it. If the run fails to start from it,
-   `start` tries once more told whole (`req.told`). With the interactive
-   mode off (`-p`), in WSL (no session folder) and with no such reply,
-   the run is told the whole conversation. `retire` takes
+   and answered from all of it. When the last reply calls tools and
+   their results came back (an agent's loop, the request ending on a
+   tool's answer), the transcript is the lines a run started for that
+   turn would have written (`replayCalls`): its first message as a first
+   run is told it (`renderClaudePromptAt` at the turn, earlier turns as
+   history), then each reply's words and `tool_use` calls (under
+   `bridgeName`, thinking left out), each followed by a user line of the
+   `tool_result`s that answer them by id, a tool's images as image
+   blocks. Only the messages after the last results are typed; with none,
+   the run is typed `[continue]` (`renderClaudeTurn` of nothing). Before
+   T-361 such a conversation had no reply to end a transcript on, and its
+   51 messages were pasted as one first message. A real Claude Code
+   2.1.291 in its interactive mode resumed a five-line transcript of two
+   answered calls, showed both done, and answered from their results
+   without calling either again. A turn Anthropic wouldn't take as one (a
+   call with no result in the message after it, a result of no call
+   before it, a call id outside `[A-Za-z0-9_-]`, a tool the caller
+   doesn't offer) goes the two-line way, or is told whole
+   (`TestClaudeTUIReplayGoesOnFromToolResults`,
+   `TestClaudeTUIReplayCallsOnlyWhenAnswered`). If the run fails to start
+   from it, `start` tries once more told whole (`req.told`). With the
+   interactive mode off (`-p`), in WSL (no session folder) and with no
+   reply at all, the run is told the whole conversation. `retire` takes
    the request: an aside of a run that was told tools (`asideOf`: a
    title or summary asked between turns with `tool_choice` none or with
    no tools) doesn't let go of the run the conversation waits in. When it has

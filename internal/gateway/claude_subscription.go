@@ -1256,9 +1256,11 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 		req.appendPrompt = appendsPrompt(req, binary)
 	}
 	req.replayed = false
-	if from == nil && !req.told && sessions != nil && claudePrintWhy(req, binary) == "" {
+	if from == nil && !req.told && len(req.toldAs) == 0 && sessions != nil && claudePrintWhy(req, binary) == "" {
 		// the interactive mode is given the conversation as Claude Code's
-		// own transcript, and typed its last turn (replaySession)
+		// own transcript, and typed its last turn (replaySession). A
+		// compressed one (toldAs) is told as its one message: a transcript
+		// of the client's messages would hold all it was compressed from
 		if from = replaySession(sessions, binary.inCtr(work), model, req); from != nil { // flyingfish: claudectr
 			req.replayed = true
 			defer from.discard() // unless the run took it

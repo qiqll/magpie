@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,68 +23,34 @@ import (
 // out (#4780). In the transcript, images are image blocks, as Claude Code
 // keeps a pasted one.
 //
-// The session is two lines, the ones a run started at the reply's turn
-// would have written: the user's, the conversation before the reply as
-// renderClaudePrompt tells it, every turn of it as history (none marked as
-// the one to answer: that is the turn typed after the reply; the caller's
-// instructions not in it when the run has them after Claude Code's system
-// prompt, req.appendPrompt), and the assistant's, the reply's words. nil
-// when there is no such reply (none that calls no tool, or one with no
-// words), or the file can't be written; the run is then told the
-// conversation whole.
+// When the last reply calls tools and their results came back, the
+// session is the lines a run started for that turn would have written
+// (replayCalls): its first message, then each reply's calls and the
+// results that answer them, by their ids. Before, such a conversation had
+// no reply to end a transcript on and was told whole in one message (51
+// messages, T-361).
+//
+// Otherwise the session is two lines, the ones a run started at the
+// reply's turn would have written: the user's, the conversation before
+// the reply as renderClaudePrompt tells it, every turn of it as history
+// (none marked as the one to answer: that is the turn typed after the
+// reply; the caller's instructions not in it when the run has them after
+// Claude Code's system prompt, req.appendPrompt), and the assistant's, the
+// reply's words. nil when there is no such reply (none that calls no tool,
+// or one with no words), or the file can't be written; the run is then
+// told the conversation whole.
 func replaySession(dirs []string, work, model string, req *Request) *savedSession {
-	split := historyEnd(req.Messages)
-	if split < 2 || len(dirs) == 0 {
+	if len(dirs) == 0 {
 		return nil
 	}
-	reply := replyWords(req.Messages[split-1])
-	if reply == "" {
-		return nil
+	t := &transcript{sid: bridgesid.New(), work: work, model: model, at: time.Now().UTC()}
+	split, ok := replayCalls(t, req)
+	if !ok {
+		t = &transcript{sid: t.sid, work: work, model: model, at: t.at}
+		if split, ok = replayReply(t, req); !ok {
+			return nil
+		}
 	}
-	before := *req
-	before.Messages = req.Messages[:split-1]
-	// Claude Code puts its own marks on what it sends
-	before.clientCache = nil
-	// every turn before the reply is history, the last of them the one the
-	// reply answers: none is the turn to answer, which is typed after it.
-	// Rendered as a first message (renderClaudePrompt's own split), the
-	// turn the reply answers was marked <current_turn>, "the turn to answer
-	// now", and the resumed run answered it again, or said its tool calls
-	// had no results (愛睏柴犬阿茶 on Discord)
-	blocks, err := renderClaudePromptAt(&before, len(before.Messages))
-	if err != nil {
-		return nil
-	}
-	for _, b := range blocks {
-		delete(b, "cache_control")
-	}
-	sid, user, assistant := bridgesid.New(), newUUID(), newUUID()
-	at := time.Now().UTC()
-	line := func(parent any, uuid, kind string, message map[string]any, at time.Time) []byte {
-		b, _ := json.Marshal(map[string]any{
-			"parentUuid":  parent,
-			"isSidechain": false,
-			"userType":    "external",
-			"cwd":         work,
-			"sessionId":   sid,
-			"type":        kind,
-			"message":     message,
-			"uuid":        uuid,
-			"timestamp":   at.Format("2006-01-02T15:04:05.000Z"),
-		})
-		return append(b, '\n')
-	}
-	lines := line(nil, user, "user", map[string]any{"role": "user", "content": blocks}, at)
-	lines = append(lines, line(user, assistant, "assistant", map[string]any{
-		"id":            "msg_" + strings.ReplaceAll(newUUID(), "-", ""),
-		"type":          "message",
-		"role":          "assistant",
-		"model":         model,
-		"content":       []map[string]any{{"type": "text", "text": reply}},
-		"stop_reason":   "end_turn",
-		"stop_sequence": nil,
-		"usage":         map[string]any{"input_tokens": 0, "output_tokens": 0},
-	}, at.Add(time.Millisecond))...)
 	// where Claude Code looks: its working folder is the work folder with
 	// every link followed (/var is /private/var on a Mac)
 	dir := dirs[len(dirs)-1]
@@ -91,16 +58,272 @@ func replaySession(dirs []string, work, model string, req *Request) *savedSessio
 		log.Printf("claude: a conversation's transcript couldn't be written (%v); a new Claude Code is told it whole", err)
 		return nil
 	}
-	path := filepath.Join(dir, sid+".jsonl")
-	if err := os.WriteFile(path, lines, 0o600); err != nil {
+	path := filepath.Join(dir, t.sid+".jsonl")
+	if err := os.WriteFile(path, t.b, 0o600); err != nil {
 		_ = os.Remove(path)
 		log.Printf("claude: a conversation's transcript couldn't be written (%v); a new Claude Code is told it whole", err)
 		return nil
 	}
-	log.Printf("claude: a new Claude Code goes on with the conversation from a transcript of it (%d messages, %d images), typed the last turn's %d", split, countImages(req.Messages[:split]), len(req.Messages)-split)
+	log.Printf("claude: a new Claude Code goes on with the conversation from a transcript of it (%d messages in %d lines, %d images), typed the last turn's %d", split, t.n, countImages(req.Messages[:split]), len(req.Messages)-split)
 	// its first message has no marks: the run keeps its cache as the user
-	// picked (runTTLFor)
-	return &savedSession{session: sid, sessions: dirs, since: req.Messages[split:], tui: true, appended: req.appendPrompt, cachePrefix: cachePrefix{ttl: runTTLFor(req, os.Environ())}}
+	// picked (runTTLFor). With nothing after the last tool results, the run
+	// is typed what renderClaudeTurn says for no messages (closeBlocks)
+	return &savedSession{session: t.sid, sessions: dirs, since: req.Messages[split:], tui: true, appended: req.appendPrompt, cachePrefix: cachePrefix{ttl: runTTLFor(req, os.Environ())}}
+}
+
+// replayReply writes the two lines of a conversation whose last reply
+// calls no tool, and says where the turn typed after it begins.
+func replayReply(t *transcript, req *Request) (int, bool) {
+	split := historyEnd(req.Messages)
+	if split < 2 {
+		return 0, false
+	}
+	reply := replyWords(req.Messages[split-1])
+	if reply == "" {
+		return 0, false
+	}
+	before := *req
+	before.Messages = req.Messages[:split-1]
+	// every turn before the reply is history, the last of them the one the
+	// reply answers: none is the turn to answer, which is typed after it.
+	// Rendered as a first message (renderClaudePrompt's own split), the
+	// turn the reply answers was marked <current_turn>, "the turn to answer
+	// now", and the resumed run answered it again, or said its tool calls
+	// had no results (愛睏柴犬阿茶 on Discord)
+	blocks, ok := firstLine(&before, len(before.Messages))
+	if !ok {
+		return 0, false
+	}
+	t.add("user", map[string]any{"role": "user", "content": blocks})
+	t.add("assistant", t.reply([]map[string]any{{"type": "text", "text": reply}}, "end_turn"))
+	return split, true
+}
+
+// replayCalls writes the lines of a conversation whose last reply calls
+// tools that were answered: the first message of the turn those calls
+// are in, as a run started for it was told it (renderClaudePromptAt at the
+// turn, history before it), then every reply of the turn, its words and
+// its calls (tool_use, under the name the run calls the tool by,
+// bridgeName), each followed by the user's line of their results
+// (tool_result, by the call's id, a tool's images as image blocks). What
+// comes after the last results is the turn typed. Claude Code resumes it
+// as a turn whose tools have run: a real 2.1.291's interactive mode,
+// resumed on five such lines and typed "[continue]", showed both calls
+// done and answered from their results, calling nothing again. false,
+// and nothing written, when the turn isn't one Anthropic would take as
+// such: a call with no result in the message after it, a result of no
+// call before it, a call's id or a tool's name the API refuses, or a
+// call of a tool the caller doesn't offer.
+func replayCalls(t *transcript, req *Request) (int, bool) {
+	msgs := req.Messages
+	reply := -1 // the last reply
+	for j := len(msgs) - 1; j >= 0; j-- {
+		if msgs[j].Role == "assistant" {
+			reply = j
+			break
+		}
+	}
+	if reply < 0 || !callsTool(msgs[reply]) {
+		return 0, false
+	}
+	last := -1 // the message of the last results
+	for j := len(msgs) - 1; j > reply; j-- {
+		if hasResults(msgs[j]) {
+			last = j
+			break
+		}
+	}
+	if last < 0 {
+		return 0, false
+	}
+	// the turn's first call: every reply after the last that calls no
+	// tool calls one
+	first := historyEnd(msgs)
+	for first < len(msgs) && msgs[first].Role != "assistant" {
+		first++
+	}
+	if first < 1 || first > reply || msgs[first-1].Role != "user" {
+		return 0, false
+	}
+	offered := offeredTools(req.Tools)
+	for i := first; i <= last; i++ {
+		m := msgs[i]
+		if m.Role == "user" {
+			if hasResults(m) && msgs[i-1].Role != "assistant" {
+				return 0, false
+			}
+			continue
+		}
+		if m.Role != "assistant" || i+1 > last || msgs[i+1].Role != "user" {
+			return 0, false
+		}
+		var calls, results []string
+		for _, p := range m.Parts {
+			if p.Kind == ToolCall {
+				if !callIDOK(p.ID) || !offered[p.Name] || slices.Contains(calls, p.ID) {
+					return 0, false
+				}
+				calls = append(calls, p.ID)
+			}
+		}
+		for _, p := range msgs[i+1].Parts {
+			if p.Kind == ToolResult {
+				results = append(results, p.CallID)
+			}
+		}
+		slices.Sort(calls)
+		slices.Sort(results)
+		if len(calls) == 0 || !slices.Equal(calls, results) {
+			return 0, false
+		}
+	}
+	before := *req
+	before.Messages = msgs[:first]
+	blocks, ok := firstLine(&before, historyEnd(before.Messages))
+	if !ok {
+		return 0, false
+	}
+	t.add("user", map[string]any{"role": "user", "content": blocks})
+	for _, m := range msgs[first : last+1] {
+		if m.Role == "assistant" {
+			t.add("assistant", t.reply(callBlocks(m, offered), "tool_use"))
+			continue
+		}
+		t.add("user", map[string]any{"role": "user", "content": resultBlocks(m)})
+	}
+	return last + 1, true
+}
+
+// firstLine is the content of a transcript's first user line: req told as
+// a run's first message is, the turn to answer from split, with no cache
+// marks (Claude Code puts its own on what it sends).
+func firstLine(req *Request, split int) ([]map[string]any, bool) {
+	req.clientCache = nil
+	blocks, err := renderClaudePromptAt(req, split)
+	if err != nil {
+		return nil, false
+	}
+	for _, b := range blocks {
+		delete(b, "cache_control")
+	}
+	return blocks, true
+}
+
+// callBlocks is a reply as Claude Code writes one that calls tools: its
+// words, then its calls. Its thinking is left out, as a two-line
+// transcript's reply leaves it (replyWords): a signature is the turn's own.
+func callBlocks(m Message, offered map[string]bool) []map[string]any {
+	var blocks []map[string]any
+	for _, p := range m.Parts {
+		switch {
+		case p.Kind == Text && strings.TrimSpace(p.Text) != "":
+			blocks = append(blocks, map[string]any{"type": "text", "text": p.Text})
+		case p.Kind == ToolCall:
+			name := p.Name
+			if offered[name] {
+				name = bridgeName(name)
+			}
+			blocks = append(blocks, map[string]any{"type": "tool_use", "id": p.ID, "name": name, "input": argsOf(p)})
+		}
+	}
+	return blocks
+}
+
+// resultBlocks is a user message of tool results as Claude Code writes
+// one: the results first, each with its text and the tool's images, then
+// whatever else the user sent with them.
+func resultBlocks(m Message) []map[string]any {
+	var blocks, rest []map[string]any
+	for _, p := range m.Parts {
+		switch p.Kind {
+		case ToolResult:
+			var content any = p.Text
+			if len(p.Images) > 0 {
+				var inner []map[string]any
+				if strings.TrimSpace(p.Text) != "" {
+					inner = append(inner, map[string]any{"type": "text", "text": p.Text})
+				}
+				for _, im := range p.Images {
+					inner = imageBlocks(inner, &strings.Builder{}, im)
+				}
+				content = inner
+			}
+			b := map[string]any{"type": "tool_result", "tool_use_id": p.CallID, "content": content}
+			if p.IsError {
+				b["is_error"] = true
+			}
+			blocks = append(blocks, b)
+		case Text:
+			if strings.TrimSpace(p.Text) != "" {
+				rest = append(rest, map[string]any{"type": "text", "text": p.Text})
+			}
+		case File:
+			rest = append(rest, map[string]any{"type": "text", "text": attachmentText(p)})
+		case Image:
+			rest = imageBlocks(rest, &strings.Builder{}, p)
+		}
+	}
+	return append(blocks, rest...)
+}
+
+// hasResults says m holds a tool's results.
+func hasResults(m Message) bool {
+	return slices.ContainsFunc(m.Parts, func(p Part) bool { return p.Kind == ToolResult })
+}
+
+// callIDOK says Anthropic takes id as a tool_use's: letters, digits, _
+// and -.
+func callIDOK(id string) bool {
+	if id == "" || len(id) > 256 {
+		return false
+	}
+	for _, r := range id {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// transcript is a Claude Code session's lines as they are written, each
+// the child of the one before.
+type transcript struct {
+	sid, work, model string
+	at               time.Time
+	parent           any
+	b                []byte
+	n                int
+}
+
+func (t *transcript) add(kind string, message map[string]any) {
+	uuid := newUUID()
+	b, _ := json.Marshal(map[string]any{
+		"parentUuid":  t.parent,
+		"isSidechain": false,
+		"userType":    "external",
+		"cwd":         t.work,
+		"sessionId":   t.sid,
+		"type":        kind,
+		"message":     message,
+		"uuid":        uuid,
+		"timestamp":   t.at.Format("2006-01-02T15:04:05.000Z"),
+	})
+	t.b = append(append(t.b, b...), '\n')
+	t.parent, t.at, t.n = uuid, t.at.Add(time.Millisecond), t.n+1
+}
+
+// reply is an assistant line's message, of content, that stopped for stop.
+func (t *transcript) reply(content []map[string]any, stop string) map[string]any {
+	return map[string]any{
+		"id":            "msg_" + strings.ReplaceAll(newUUID(), "-", ""),
+		"type":          "message",
+		"role":          "assistant",
+		"model":         t.model,
+		"content":       content,
+		"stop_reason":   stop,
+		"stop_sequence": nil,
+		"usage":         map[string]any{"input_tokens": 0, "output_tokens": 0},
+	}
 }
 
 // replyWords is what a reply says, its thinking left out.
