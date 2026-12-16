@@ -1377,6 +1377,12 @@ func addLoginWith(l savedLogin, magpieOnly bool, claim func(user string) error) 
 	if magpieOnly {
 		using = signedIn && sameLogin(live, l)
 	}
+	if l.Agent == "claude" && !signedIn && claudeCtrRuns() {
+		// the containers are on: the account is magpie's own, run in its
+		// container, never made Claude Code's own sign-in in ~/.claude,
+		// which runs on this machine and in none (claudeCtrTake)
+		using = false
+	}
 	if l.Agent == "claude" && claudeSetupToken(l.Auth) != "" {
 		// Claude Code itself can't be signed in to a setup-token: the
 		// account is magpie's alone, its own sign-in left as it is
@@ -1448,6 +1454,10 @@ func addLoginWith(l savedLogin, magpieOnly bool, claim func(user string) error) 
 		// signed in afresh: what Claude Code kept for it beside the
 		// agent's own is an older sign-in, and gives way
 		forgetClaudeDir(l.User)
+		if !using {
+			// magpie's own, not Claude Code's: its container is on
+			claudeCtrTake(l.User)
+		}
 	}
 	loginsSeenAt.Store(0)
 	forgetAccountCaches()

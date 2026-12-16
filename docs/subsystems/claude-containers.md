@@ -7,7 +7,9 @@ its warm-ups and model tests, and its `/usage` reads all run there. Sign-in
 stays on the host; the account's config folder is mounted into the
 container, and Claude Code inside keeps the sign-in fresh as it does on the
 host. The user's own account (Claude Code's own `~/.claude`) never runs in a
-container.
+container. So while the containers are on, a Claude sign-in here is never
+made Claude Code's own: the account is saved as magpie's own, and its entry
+in the file is turned on with it (see Signing in an account, below).
 
 Phases 1 to 3 of the design are what this page describes: the runs in
 containers, and the containers kept in step with the accounts
@@ -428,6 +430,29 @@ which goes in as the run's input. A sign-in canceled sends the shim
 SIGTERM, which removes the container. A container that can't be had, or
 a file that can't be read, is the sign-in's error, never a sign-in on this
 machine. Unset, sign-ins stay on this machine (the owner's first version).
+
+### Signing in an account
+
+A Claude account signed in here while the containers run on this host and
+the file turns them on is magpie's own account, never Claude Code's own
+sign-in in `~/.claude` (`claudeCtrRuns`, `internal/provider/claude_ctr_own.go`;
+the sign-in's `using` in `addLoginWith`, `internal/provider/signin.go`),
+and its entry in the file is turned on with it (`claudeCtrTake`, as
+`magpie claude-ctr enable` sets it), so its first run is in its container.
+Were it Claude Code's own, it would run on this machine and in no
+container (`AgentsOwn`), so the first account signed in in container mode
+was the one account the containers never covered. An account the file
+already names keeps its entry, on or off: that is the user's own setting.
+A file that can't be read is unknown, and the sign-in still keeps out of
+`~/.claude`, since every saved account's run is refused on such a file
+rather than started on this machine. With the containers off, or on
+another system (`HostOK`), the first account signed in is Claude Code's
+own as before; an account signed in before the containers were on is
+Claude Code's own too, and is left in `~/.claude` as it is.
+`TestClaudeFirstSignInWithContainersOnIsMagpiesOwn`,
+`TestClaudeFirstSignInWithContainersOffIsClaudeCodesOwn` and
+`TestClaudeSignInKeepsTheContainersOwnSetting`
+(`internal/provider/claude_ctr_own_test.go`) exercise each.
 
 ## The window
 
