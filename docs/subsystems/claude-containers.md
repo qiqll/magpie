@@ -43,10 +43,13 @@ the containers' state in the window.
   name, a Team or Enterprise seat's `me@x.com · Acme` included, or by the
   name magpie saved its Claude sign-in under: a setup-token account's
   `Claude setup-token …` is no email, and is found as any other
-  (`ClaudeAccountsNamed`). An email alone names that seat while only one
-  entry has it (`Config.Entry`), and is the name a new account's entry is
-  made under. A word that names no account, or several seats of one email,
-  is an error and the file is not written. Every change of
+  (`ClaudeAccountsSaved`). The name whole comes first, in the file
+  (`Config.ExactEntry`) and among the saved accounts: `me@x.com` is the
+  account of its own beside a seat `me@x.com · Acme`. Only a bare email
+  goes on to the seats, from the file and the saved accounts together; one
+  seat is the account the email names, several are an error, as a word
+  naming no account is, and neither writes the file. A new account's entry
+  is made under the name the word resolved to. Every change of
   the file is `claudectr.Update`: a read, a change and a write under a lock
   beside it, so a sign-in turning an account's container on and a
   `magpie claude-ctr` in another window don't lose each other's change.
