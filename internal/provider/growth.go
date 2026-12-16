@@ -189,11 +189,12 @@ func letGo(s Provider, k string) bool {
 
 // SessionsCapped says whether a growth policy holds an account to a
 // number of conversations at once (settings.GrowthPolicy.Sessions,
-// T-335): false while none does, as none of magpie's own and none saved
-// before T-335 does, so the gateway's count of them costs nothing then.
+// T-335, or a plan's own, T-366): false while none does, as none of
+// magpie's own and none saved before T-335 does, so the gateway's count
+// of them costs nothing then.
 func SessionsCapped() bool {
 	for _, p := range settings.Shared().GrowthPolicies {
-		if p.SessionsCap() > 0 {
+		if p.HoldsSessions() {
 			return true
 		}
 	}
@@ -202,11 +203,14 @@ func SessionsCapped() bool {
 
 // SessionsCap is the most conversations at once the growth policy the
 // account user of p is held by (growthPolicyFor) holds it to at now
-// (settings.GrowthPolicy.Sessions, T-335), 0 for no cap: a policy with
-// none, and an account the policy holds no window of, as withGrowth
-// finds it (from before, let go, a cap of its own, past its ramp-up, a
-// subscription turned off). The cap is the ramp-up's: an account done
-// ramping takes conversations as any other. providers.json is read once.
+// (settings.GrowthPolicy.Sessions, T-335, and the account's plan type's own
+// where the policy names one, T-366), 0 for no cap: a policy with none,
+// and an account the policy holds no window of, as withGrowth finds it
+// (from before, let go, a cap of its own, past its ramp-up, a subscription
+// turned off). The cap is the ramp-up's: an account done ramping takes
+// conversations as any other. providers.json is read once. The plan type
+// is the one the user set for the account, else the one its agent says;
+// an account of a plan the policy doesn't name follows its Sessions.
 func (p Provider) SessionsCap(user string, now time.Time) int {
 	f := storedFile()
 	s, ok := picksIn(f, p.ID)
@@ -215,7 +219,14 @@ func (p Provider) SessionsCap(user string, now time.Time) int {
 		return 0
 	}
 	pol := settings.Shared().GrowthFor(s.AccountGrowthPolicy[k], s.GrowthPolicy)
-	n := pol.SessionsCap()
+	// the plan the account is bound by: the user's own (AccountPlans, T-362)
+	// first, else the one its agent says, when it is this provider's account
+	// that is asked (a candidate's, p.Account)
+	plan := s.AccountPlans[k]
+	if plan == "" && p.Account != nil && accountKey(p.Account.User) == k {
+		plan = p.Account.Plan
+	}
+	n := pol.SessionsFor(plan)
 	if n <= 0 {
 		return 0
 	}

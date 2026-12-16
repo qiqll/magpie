@@ -171,18 +171,22 @@ const GrowthUsedDays = "used"
 // one goes to another account of the user's while it is reached, and is
 // taken by it again, as no cap had it, when every account is there. nil
 // is no cap, as every policy kept before T-335 and magpie's own have.
-// Builtin is set on magpie's own, which are never saved and can't be
-// changed or removed.
+// SessionsByPlan is the same cap for the accounts of a plan type (T-366),
+// keyed by PlanKey: an account of a plan named here is held to its number,
+// and one of a plan it doesn't name to Sessions, as every account was
+// before. Builtin is set on magpie's own, which are never saved and can't
+// be changed or removed.
 type GrowthPolicy struct {
-	ID        string        `json:"id"`
-	Name      string        `json:"name"`
-	Kind      string        `json:"kind"`
-	Start     int           `json:"start,omitempty"`
-	Days      int           `json:"days,omitempty"`
-	Stages    []GrowthStage `json:"stages,omitempty"`
-	CountDays string        `json:"countDays,omitempty"`
-	Sessions  *int          `json:"sessions,omitempty"`
-	Builtin   bool          `json:"builtin,omitempty"`
+	ID             string         `json:"id"`
+	Name           string         `json:"name"`
+	Kind           string         `json:"kind"`
+	Start          int            `json:"start,omitempty"`
+	Days           int            `json:"days,omitempty"`
+	Stages         []GrowthStage  `json:"stages,omitempty"`
+	CountDays      string         `json:"countDays,omitempty"`
+	Sessions       *int           `json:"sessions,omitempty"`
+	SessionsByPlan map[string]int `json:"sessionsByPlan,omitempty"`
+	Builtin        bool           `json:"builtin,omitempty"`
 }
 
 // SessionsCap is the most conversations of each account p holds at once
@@ -192,6 +196,36 @@ func (p GrowthPolicy) SessionsCap() int {
 		return 0
 	}
 	return *p.Sessions
+}
+
+// SessionsFor is the most conversations of each account of plan type plan
+// the policy holds at once: its SessionsByPlan for that plan, else its
+// Sessions (T-366), 0 for no cap. A plan type is compared as PlanKey has
+// it, so "Pro" is named by "pro" too. An account whose plan is unknown
+// ("") follows Sessions, as every account did before.
+func (p GrowthPolicy) SessionsFor(plan string) int {
+	if k := PlanKey(plan); k != "" {
+		for named, n := range p.SessionsByPlan {
+			if PlanKey(named) == k {
+				return n
+			}
+		}
+	}
+	return p.SessionsCap()
+}
+
+// HoldsSessions is whether the policy holds some account to a number of
+// conversations at once: its Sessions, or a plan's own.
+func (p GrowthPolicy) HoldsSessions() bool {
+	if p.SessionsCap() > 0 {
+		return true
+	}
+	for _, n := range p.SessionsByPlan {
+		if n > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // BuiltinGrowth are magpie's own policies, read only: Standard (50% to
@@ -323,7 +357,20 @@ func (s Settings) GrowthPoliciesAll() []GrowthPolicy {
 	for _, p := range m.GrowthPolicies {
 		p.Stages = slices.Clone(p.Stages)
 		p.Sessions = cloneInt(p.Sessions)
+		p.SessionsByPlan = cloneSessionsByPlan(p.SessionsByPlan)
 		out = append(out, p)
+	}
+	return out
+}
+
+// cloneSessionsByPlan is a copy of m, nil for nil.
+func cloneSessionsByPlan(m map[string]int) map[string]int {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]int, len(m))
+	for k, v := range m {
+		out[k] = v
 	}
 	return out
 }
@@ -501,7 +548,8 @@ func CheckGrowthPolicies(own []GrowthPolicy, def string) error {
 // when nothing is: a ramp starts at 1–99% and reaches 100% in
 // 1–GrowthDaysMost days, and stages pass CheckGrowth; its days are counted
 // on the calendar ("") or by use (GrowthUsedDays); its Sessions (T-335)
-// are none (no cap) or 1–GrowthSessionsMost. A user's policy is one
+// are none (no cap) or 1–GrowthSessionsMost, and its SessionsByPlan (T-366)
+// likewise, each plan type named once. A user's policy is one
 // or the other; Off is magpie's alone.
 func CheckGrowthShape(p GrowthPolicy) error {
 	if p.CountDays != "" && p.CountDays != GrowthUsedDays {
@@ -509,6 +557,9 @@ func CheckGrowthShape(p GrowthPolicy) error {
 	}
 	if n := p.Sessions; n != nil && (*n < 1 || *n > GrowthSessionsMost) {
 		return growthRefused("sessions", vals{"got": strconv.Itoa(*n)}, "a growth policy holds an account to 1 to %d conversations at once, not %d (leave it out for no cap)", GrowthSessionsMost, *n)
+	}
+	if err := checkSessionsByPlan(p.SessionsByPlan); err != nil {
+		return err
 	}
 	switch p.Kind {
 	case GrowthRamp:
@@ -526,6 +577,41 @@ func CheckGrowthShape(p GrowthPolicy) error {
 	return nil
 }
 
+// checkSessionsByPlan says what is wrong with m, a policy's conversations
+// at once by plan type (SessionsByPlan, T-366), nil when nothing is: each
+// names a plan type (cleaned and up to ProviderPlanMost characters), no
+// two spell one plan alike, and each is 1 to GrowthSessionsMost. 0 is
+// refused: a save can't mean "no cap" by a number a typo makes.
+func checkSessionsByPlan(m map[string]int) error {
+	seen := map[string]string{}
+	for plan, n := range m {
+		name := cleanPlanName(plan)
+		if name == "" {
+			return growthRefused("sessions_plan_name", nil, "a plan type with its own limit needs a name")
+		}
+		if utf8.RuneCountInString(name) > ProviderPlanMost {
+			return growthRefused("sessions_plan_name", vals{"plan": name}, "a plan type is up to %d characters, not %q", ProviderPlanMost, name)
+		}
+		if k := PlanKey(name); seen[k] != "" {
+			return growthRefused("sessions_plan_twice", vals{"plan": name, "first": seen[k]}, "the plan type %q has two limits, as %q and %q", name, seen[k], name)
+		} else {
+			seen[k] = name
+		}
+		if n < 1 || n > GrowthSessionsMost {
+			return growthRefused("sessions_plan", vals{"plan": name, "got": strconv.Itoa(n)}, "an account of the plan type %q is held to 1 to %d conversations at once, not %d (leave it out to follow the policy's)", name, GrowthSessionsMost, n)
+		}
+	}
+	return nil
+}
+
+// normalSessionsByPlan is m as it is kept (SessionsByPlan, T-366): a copy,
+// the plans as they were named, nil for none. What is wrong with one is
+// CheckGrowthShape's to refuse: a value dropped here would be a save that
+// meant a cap and kept none.
+func normalSessionsByPlan(m map[string]int) map[string]int {
+	return cloneSessionsByPlan(m)
+}
+
 // NormalGrowthPolicies is own as it is kept: names trimmed, and each
 // with only what its kind reads (a ramp no stages, stages no ramp), never
 // marked built in. The list is new.
@@ -534,6 +620,7 @@ func NormalGrowthPolicies(own []GrowthPolicy) []GrowthPolicy {
 	for _, p := range own {
 		p.Name, p.Builtin = strings.TrimSpace(p.Name), false
 		p.Sessions = cloneInt(p.Sessions)
+		p.SessionsByPlan = normalSessionsByPlan(p.SessionsByPlan)
 		switch p.Kind {
 		case GrowthRamp:
 			p.Stages = nil
