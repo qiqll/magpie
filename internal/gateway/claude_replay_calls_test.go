@@ -222,7 +222,7 @@ func TestClaudeTUIReplayCallsOnlyWhenAnswered(t *testing.T) {
 // their ids. Before, an id outside [A-Za-z0-9_-] was told whole, and an
 // OpenAI one went into Claude Code's turn as no id it sends (T-374).
 func TestClaudeTUIReplayForeignCallIDs(t *testing.T) {
-	ids := []string{"call_abc123", "functions.read:0", "fc_68a|item 1", "toolu_01AbcDEF"}
+	ids := []string{"call_abc123", "functions.read:0", "fc_68a|item 1", "toolu_bad id", "toolu_" + strings.Repeat("x", 251), "toolu_01AbcDEF"}
 	msgs := []Message{{Role: "user", Parts: []Part{{Kind: Text, Text: "U0"}}}}
 	for _, id := range ids {
 		msgs = append(msgs,
@@ -257,8 +257,10 @@ func TestClaudeTUIReplayForeignCallIDs(t *testing.T) {
 					} `json:"content"`
 				} `json:"message"`
 			}
-			json.Unmarshal([]byte(raw[1+2*i]), &call)
-			json.Unmarshal([]byte(raw[2+2*i]), &result)
+			if json.Unmarshal([]byte(raw[1+2*i]), &call) != nil || json.Unmarshal([]byte(raw[2+2*i]), &result) != nil ||
+				len(call.Message.Content) == 0 || len(result.Message.Content) == 0 {
+				t.Fatalf("%s's lines:\n%s\n%s", id, raw[1+2*i], raw[2+2*i])
+			}
 			c, r := call.Message.Content[0], result.Message.Content[0]
 			switch {
 			case id == "toolu_01AbcDEF" && c.ID != id:
@@ -270,7 +272,7 @@ func TestClaudeTUIReplayForeignCallIDs(t *testing.T) {
 			}
 			got = append(got, c.ID)
 		}
-		for _, id := range ids[:3] {
+		for _, id := range ids[:len(ids)-1] {
 			if strings.Contains(string(b), `"`+id+`"`) {
 				t.Fatalf("the transcript has the client's id %s:\n%s", id, b)
 			}
@@ -292,15 +294,20 @@ func TestClaudeTUIReplayForeignCallIDs(t *testing.T) {
 	}
 
 	// a client's id whose toolu_ is another call's of the turn is one id
-	// twice: the turn goes the old way
-	dir := t.TempDir()
+	// twice, and a result of the toolu_ made for a call's id answers no
+	// call the client made: the turn goes the old way
 	twin := replayCallID("call_x")
-	req := &Request{Tools: []Tool{{Name: "read"}}, Messages: []Message{
-		{Role: "user", Parts: []Part{{Kind: Text, Text: "U0"}}},
-		{Role: "assistant", Parts: []Part{{Kind: ToolCall, ID: "call_x", Name: "read", Args: json.RawMessage(`{}`)}, {Kind: ToolCall, ID: twin, Name: "read", Args: json.RawMessage(`{}`)}}},
-		{Role: "user", Parts: []Part{{Kind: ToolResult, CallID: "call_x", Text: "R"}, {Kind: ToolResult, CallID: twin, Text: "R"}}}}}
-	if s := replaySession([]string{dir}, dir, "claude-sonnet-5", req); s != nil {
-		s.discard()
-		t.Fatal("a transcript of one id twice was written")
+	call := func(id string) Part { return Part{Kind: ToolCall, ID: id, Name: "read", Args: json.RawMessage(`{}`)} }
+	result := func(id string) Part { return Part{Kind: ToolResult, CallID: id, Text: "R"} }
+	for name, turn := range map[string][]Message{
+		"one id twice":            {{Role: "assistant", Parts: []Part{call("call_x"), call(twin)}}, {Role: "user", Parts: []Part{result("call_x"), result(twin)}}},
+		"a result of the made id": {{Role: "assistant", Parts: []Part{call("call_x")}}, {Role: "user", Parts: []Part{result(twin)}}},
+	} {
+		dir := t.TempDir()
+		req := &Request{Tools: []Tool{{Name: "read"}}, Messages: append([]Message{{Role: "user", Parts: []Part{{Kind: Text, Text: "U0"}}}}, turn...)}
+		if s := replaySession([]string{dir}, dir, "claude-sonnet-5", req); s != nil {
+			s.discard()
+			t.Fatalf("%s: a transcript was written", name)
+		}
 	}
 }

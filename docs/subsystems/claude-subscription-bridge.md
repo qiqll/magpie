@@ -1476,12 +1476,15 @@ history to the 1h cache at 2×.
    answered calls, showed both done, and answered from their results
    without calling either again, thinking on (effort medium) though the
    calls' replies carry none. A call's id is written as Anthropic makes
-   one (`replayCallID`): a `toolu_` id as it is, any other (an OpenAI
-   client's `call_…`, Kimi's `functions.read:0`) as `toolu_01` and 22
-   letters and digits from its SHA-256, the call and its result alike,
-   the same on every request of the conversation. The client never gets
-   these back: the replayed turn is history, and the run's own calls
-   carry Anthropic's ids. Before T-374 an id outside `[A-Za-z0-9_-]` was
+   one (`replayCallID`): a `toolu_` id of `[A-Za-z0-9_-]`, 256 at most,
+   as it is, any other (an OpenAI client's `call_…`, Kimi's
+   `functions.read:0`) as `toolu_01` and 22 letters and digits from its
+   SHA-256, the call and its result alike, the same on every request of
+   the conversation; a result still answers its call by the id the
+   client sent. Earlier turns, told as history in the first line, keep
+   the client's ids in their text. The client never gets the made ids
+   back: the replayed turn is history, and the run's own calls carry
+   Anthropic's ids. Before T-374 an id outside `[A-Za-z0-9_-]` was
    told whole, and an OpenAI one went into Claude Code's turn as is
    (`TestClaudeTUIReplayForeignCallIDs`). A turn Anthropic wouldn't take
    as one (a call with no result in the message after it, a result of no

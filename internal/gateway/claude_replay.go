@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"log"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
@@ -156,6 +157,8 @@ func replayCalls(t *transcript, req *Request) (int, bool) {
 		if m.Role != "assistant" || i+1 > last || msgs[i+1].Role != "user" {
 			return 0, false
 		}
+		// answered by the ids the client sent, each once as written
+		// (replayCallID)
 		var calls, results []string
 		for _, p := range m.Parts {
 			if p.Kind == ToolCall {
@@ -163,12 +166,12 @@ func replayCalls(t *transcript, req *Request) (int, bool) {
 				if id == "" || !offered[p.Name] || !argsObject(p) || slices.Contains(seen, id) {
 					return 0, false
 				}
-				calls, seen = append(calls, id), append(seen, id)
+				calls, seen = append(calls, p.ID), append(seen, id)
 			}
 		}
 		for _, p := range msgs[i+1].Parts {
 			if p.Kind == ToolResult {
-				results = append(results, replayCallID(p.CallID))
+				results = append(results, p.CallID)
 			}
 		}
 		slices.Sort(calls)
@@ -289,7 +292,7 @@ func argsObject(p Part) bool {
 }
 
 // replayCallID is a call's id as a transcript has it: one of Anthropic's
-// own (toolu_, of [A-Za-z0-9_-]) as it is, any other ("call_…" of an
+// own (toolu_, of [A-Za-z0-9_-], 256 at most) as it is, any other ("call_…" of an
 // OpenAI client, "functions.read:0" of Kimi's, one with no prefix) a
 // toolu_01 and 22 letters and digits made from it, the shape Anthropic
 // gives a call. A conversation of another client's calls went the
@@ -306,11 +309,15 @@ func replayCallID(id string) string {
 	if strings.HasPrefix(id, "toolu_") && safeIDChars.MatchString(id) && len(id) <= 256 {
 		return id
 	}
+	// the digest as one number in base 62: a byte each % 62 gave 0 to 7
+	// a quarter more often than the rest
 	const digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 	sum := sha256.Sum256([]byte(id))
+	n, base, d := new(big.Int).SetBytes(sum[:]), big.NewInt(int64(len(digits))), new(big.Int)
 	b := []byte("toolu_01")
-	for _, c := range sum[:22] {
-		b = append(b, digits[int(c)%len(digits)])
+	for range 22 {
+		n.DivMod(n, base, d)
+		b = append(b, digits[d.Int64()])
 	}
 	return string(b)
 }
