@@ -44,9 +44,11 @@ type Config struct {
 	// Callback is where the MCP callback listener binds: "" or "auto" for
 	// the network's gateway address (Linux), else host:port
 	Callback string `json:"callback,omitempty"`
-	// SignIn is "container" for a new Claude account's sign-in in a
-	// one-off container of Defaults (the code its page shows pasted), ""
-	// for this machine's Claude Code (the owner's first version)
+	// SignIn is where a new Claude account signs in: "container" for a
+	// one-off container of Defaults (the code its page shows pasted), and
+	// unset is the same while Enabled is on a host that runs the
+	// containers (NewSignIn). On a host that runs none, unset is this
+	// machine's Claude Code; any other value is refused.
 	SignIn   string `json:"signIn,omitempty"`
 	Defaults Spec   `json:"defaults"`
 	// Accounts are by the account's email, each over Defaults

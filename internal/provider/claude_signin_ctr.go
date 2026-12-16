@@ -1,13 +1,14 @@
 package provider
 
 // A new Claude account's sign-in in a one-off container (claudectr), when
-// claude-containers.json's signIn is "container": `claude auth login` and
-// the `auth status` after it run in a container made as an account's is,
-// the sign-in's folder mounted as its config folder, through the login
-// shim (`magpie claude-ctr-login`). The page's link opens nothing there,
-// so the page shows a code to paste, typed into the run's input as on this
-// machine. claudeSignInCtr's branches in claude_signin.go are each marked
-// "flyingfish: claudectr".
+// claude-containers.json is on: `claude auth login` and the `auth status`
+// after it run in a container made as an account's is, the sign-in's folder
+// mounted as its config folder, through the login shim (`magpie
+// claude-ctr-login`). The file's signIn says so, and so does leaving it
+// unset on a host that runs the containers (claudectr.NewSignIn). The
+// page's link opens nothing there, so the page shows a code to paste, typed
+// into the run's input as on this machine. claudeSignInCtr's branches in
+// claude_signin.go are each marked "flyingfish: claudectr".
 
 import (
 	"context"

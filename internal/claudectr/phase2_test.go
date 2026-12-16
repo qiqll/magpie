@@ -523,6 +523,41 @@ func loginSpec(t *testing.T, c Config) *LoginSpec {
 	return l
 }
 
+// A file that turns the containers on signs a new account in in one,
+// whether signIn says "container" or leaves it unset: an account's every
+// operation runs in its own docker (T-385). With the feature off the
+// sign-in is this machine's, as before, and so it is with signIn unset on a
+// machine that runs no container; a value that is neither is an error,
+// never a sign-in on this machine.
+func TestCtrNewSignInWithTheFeatureOnOrDefaultsToAContainer(t *testing.T) {
+	ctrDocker(t)
+	ctrToolsHere(t, "1.2.3")
+	for _, c := range []Config{{Enabled: true, SignIn: "container"}, {Enabled: true}} {
+		l, err := NewSignIn(c)
+		if err != nil || l == nil {
+			t.Fatalf("signIn %q: %v %v", c.SignIn, l, err)
+		}
+		if !strings.HasSuffix(l.Network, "-signin") {
+			t.Fatalf("signIn %q: network %q", c.SignIn, l.Network)
+		}
+	}
+	if l, err := NewSignIn(Config{SignIn: "container"}); l != nil || err != nil {
+		t.Fatalf("the feature off: %v %v", l, err)
+	}
+	if l, err := NewSignIn(Config{Enabled: true, SignIn: "host"}); l != nil || err == nil {
+		t.Fatalf("an unknown signIn: %v %v", l, err)
+	}
+	was := HostOK
+	HostOK = false
+	t.Cleanup(func() { HostOK = was })
+	if l, err := NewSignIn(Config{Enabled: true}); l != nil || err != nil {
+		t.Fatalf("unset where no container runs: %v %v", l, err)
+	}
+	if l, err := NewSignIn(Config{Enabled: true, SignIn: "container"}); l != nil || err == nil {
+		t.Fatalf("a container asked for where none runs: %v %v", l, err)
+	}
+}
+
 // A sign-in runs Claude Code's auth login in a one-off container: made as
 // an account's is, removed as it ends, the sign-in's folder its config
 // folder, no value on its command line, nothing of this machine's
@@ -532,9 +567,6 @@ func TestCtrLoginRunsInAOneOffContainer(t *testing.T) {
 	out := t.TempDir()
 	testenv.Program(t, filepath.Join(dir, "claude"), strings.NewReplacer("@OUT@", out, "@DIR@", dir).Replace(fakeLoginClaude))
 	c := Config{Enabled: true, SignIn: "container"}
-	if l, err := NewSignIn(Config{Enabled: true}); l != nil || err != nil {
-		t.Fatalf("a sign-in in a container unasked: %v %v", l, err)
-	}
 	l := loginSpec(t, c)
 	signin := filepath.Join(AccountsDir(), "signin-1")
 	if err := os.MkdirAll(signin, 0o700); err != nil {

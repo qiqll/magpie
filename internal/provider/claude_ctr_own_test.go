@@ -53,13 +53,13 @@ func claudeCodeOwnCredential() bool {
 }
 
 // A first Claude sign-in with the containers on: magpie's own account,
-// never Claude Code's own sign-in, and its container turned on with it.
+// never Claude Code's own sign-in, its sign-in in a one-off container and
+// its container turned on with it (T-385).
 func TestClaudeFirstSignInWithContainersOnIsMagpiesOwn(t *testing.T) {
 	claudeHome(t)
 	noAnthropic(t)
 	forgetAccountCaches()
-	ctrContainers(t, `{"enabled": true}`)
-	fakeClaudeLogin(t, fakeClaudeAccount{email: "first@example.com", plan: "max", refresh: "sk-ant-ort01-first"}, "", false)
+	_, ranHere := ctrSignInBox(t, `{"enabled": true}`, fakeClaudeAccount{email: "first@example.com", plan: "max", refresh: "sk-ant-ort01-first"})
 
 	st, err := StartSignIn("claude")
 	if err != nil {
@@ -73,6 +73,9 @@ func TestClaudeFirstSignInWithContainersOnIsMagpiesOwn(t *testing.T) {
 	}
 	if st.Using {
 		t.Fatal("the first account in container mode was made Claude Code's own sign-in, which runs in no container")
+	}
+	if _, err := os.Stat(ranHere); err == nil {
+		t.Fatal("this machine's Claude Code ran")
 	}
 	if claudeCodeOwnCredential() {
 		t.Fatal("Claude Code's own sign-in in ~/.claude was written")
@@ -116,8 +119,7 @@ func TestClaudeSignInKeepsTheContainersOwnSetting(t *testing.T) {
 	claudeHome(t)
 	noAnthropic(t)
 	forgetAccountCaches()
-	ctrContainers(t, `{"enabled": true, "accounts": {"kept@example.com": {"enabled": false}}}`)
-	fakeClaudeLogin(t, fakeClaudeAccount{email: "kept@example.com", plan: "max", refresh: "sk-ant-ort01-kept"}, "", false)
+	ctrSignInBox(t, `{"enabled": true, "accounts": {"kept@example.com": {"enabled": false}}}`, fakeClaudeAccount{email: "kept@example.com", plan: "max", refresh: "sk-ant-ort01-kept"})
 
 	st, err := StartSignIn("claude")
 	if err != nil {
@@ -224,8 +226,7 @@ func TestClaudeSignInWithAContainersSeatOfItsEmail(t *testing.T) {
 	claudeHome(t)
 	noAnthropic(t)
 	forgetAccountCaches()
-	ctrContainers(t, `{"enabled": true, "accounts": {"me@x.io · Acme": {"enabled": true}}}`)
-	fakeClaudeLogin(t, fakeClaudeAccount{email: "me@x.io", plan: "pro", refresh: "sk-ant-ort01-me"}, "", false)
+	ctrSignInBox(t, `{"enabled": true, "accounts": {"me@x.io · Acme": {"enabled": true}}}`, fakeClaudeAccount{email: "me@x.io", plan: "pro", refresh: "sk-ant-ort01-me"})
 
 	st, err := StartSignIn("claude")
 	if err != nil {

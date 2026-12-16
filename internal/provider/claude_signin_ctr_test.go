@@ -13,11 +13,11 @@ import (
 
 // ctrSignInBox has claude-containers.json say sign-ins run in a container,
 // with docker, the tools and the login shim stood in: the shim (shim) runs
-// the fake Claude Code here, and notes it was told its container (told).
-// This machine's Claude Code notes it ran (ranHere).
-func ctrSignInBox(t *testing.T, config string) (told, ranHere string) {
+// the fake Claude Code that signs in as a here, and notes it was told its
+// container (told). This machine's Claude Code notes it ran (ranHere).
+func ctrSignInBox(t *testing.T, config string, a fakeClaudeAccount) (told, ranHere string) {
 	t.Helper()
-	exe := fakeClaudeLogin(t, fakeClaudeAccount{email: "boxed@example.com", name: "Boxed", plan: "max", refresh: "sk-ant-ort01-boxed"}, "", false)
+	exe := fakeClaudeLogin(t, a, "", false)
 	dir := t.TempDir()
 	told, ranHere = filepath.Join(dir, "told"), filepath.Join(dir, "ran-here")
 	host := filepath.Join(dir, "host-claude")
@@ -52,47 +52,69 @@ exec '`+exe+`' "$@"
 	return told, ranHere
 }
 
-// With signIn "container", a new Claude account signs in through the login
-// shim, in a container: the page's code is pasted into it, the account is
-// added, and this machine's Claude Code never runs.
+// A new Claude account signs in through the login shim, in a container: the
+// page's code is pasted into it, the account is added, and this machine's
+// Claude Code never runs. signIn "container" says so, and so does leaving it
+// unset while the feature is on: an account's every operation runs in its
+// own container (T-385).
 func TestCtrSignInRunsInAContainer(t *testing.T) {
-	claudeHome(t)
-	noAnthropic(t)
-	forgetAccountCaches()
-	told, ranHere := ctrSignInBox(t, `{"enabled": true, "signIn": "container"}`)
-	st, err := StartSignIn("claude")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !st.PasteCode || st.PasteCallback {
-		t.Fatalf("a sign-in in a container pastes the page's code: %+v", st)
-	}
-	if err := SubmitSignInCallback(st.ID, "the-code#st"); err != nil {
-		t.Fatal(err)
-	}
-	if st = waitDone(t, st.ID); st.State != "done" || st.User != "boxed@example.com" {
-		t.Fatalf("state %+v", st)
-	}
-	if _, err := os.Stat(told); err != nil {
-		t.Fatal("the login shim wasn't told its container")
-	}
-	if _, err := os.Stat(ranHere); err == nil {
-		t.Fatal("this machine's Claude Code ran")
-	}
-	users, _ := loginUsers(Logins("claude"))
-	if !strings.Contains(strings.Join(users, ","), "boxed@example.com") {
-		t.Fatalf("logins %v", users)
+	for _, tc := range []struct{ name, config string }{
+		{"signIn container", `{"enabled": true, "signIn": "container"}`},
+		{"signIn unset", `{"enabled": true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := claudeHome(t)
+			noAnthropic(t)
+			forgetAccountCaches()
+			told, ranHere := ctrSignInBox(t, tc.config, fakeClaudeAccount{email: "boxed@example.com", name: "Boxed", plan: "max", refresh: "sk-ant-ort01-boxed"})
+			st, err := StartSignIn("claude")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !st.PasteCode || st.PasteCallback {
+				t.Fatalf("a sign-in in a container pastes the page's code: %+v", st)
+			}
+			if err := SubmitSignInCallback(st.ID, "the-code#st"); err != nil {
+				t.Fatal(err)
+			}
+			if st = waitDone(t, st.ID); st.State != "done" || st.User != "boxed@example.com" {
+				t.Fatalf("state %+v", st)
+			}
+			if _, err := os.Stat(told); err != nil {
+				t.Fatal("the login shim wasn't told its container")
+			}
+			if _, err := os.Stat(ranHere); err == nil {
+				t.Fatal("this machine's Claude Code ran")
+			}
+			if _, err := os.Stat(filepath.Join(home, ".claude", ".credentials.json")); err == nil {
+				t.Fatal("the sign-in landed in ~/.claude")
+			}
+			if _, err := os.Stat(filepath.Join(home, ".claude.json")); err == nil {
+				t.Fatal("the sign-in's account landed in ~/.claude.json")
+			}
+			users, _ := loginUsers(Logins("claude"))
+			if !strings.Contains(strings.Join(users, ","), "boxed@example.com") {
+				t.Fatalf("logins %v", users)
+			}
+			c, err := claudectr.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, on := c.For(claudeAccountDir("boxed@example.com")); !on {
+				t.Fatal("the signed-in account's container wasn't turned on with it")
+			}
+		})
 	}
 }
 
 // A claude-containers.json that can't be read is the sign-in's error,
-// never a sign-in on this machine; with signIn unset, it runs here as
+// never a sign-in on this machine; with the feature off, it runs here as
 // before.
 func TestCtrSignInUnreadableFileIsAnError(t *testing.T) {
 	claudeHome(t)
 	noAnthropic(t)
 	forgetAccountCaches()
-	_, ranHere := ctrSignInBox(t, `{"enabled": tru`)
+	_, ranHere := ctrSignInBox(t, `{"enabled": tru`, fakeClaudeAccount{email: "boxed@example.com", plan: "max", refresh: "sk-ant-ort01-boxed"})
 	if _, err := StartSignIn("claude"); err == nil || !strings.Contains(err.Error(), "claude-containers.json") {
 		t.Fatalf("an unreadable file: %v", err)
 	}
@@ -102,10 +124,29 @@ func TestCtrSignInUnreadableFileIsAnError(t *testing.T) {
 	if c, ok := ctrSignInCLI(); !ok || c.ctr == nil {
 		t.Fatal("an unreadable file let the sign-in run here")
 	}
-	if err := os.WriteFile(claudectr.Path(), []byte(`{"enabled": true}`), 0o600); err != nil {
+	if err := os.WriteFile(claudectr.Path(), []byte(`{"enabled": false}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := ctrSignInCLI(); ok {
-		t.Fatal("a sign-in in a container unasked")
+		t.Fatal("the feature off ran the sign-in in a container")
+	}
+}
+
+// A signIn value the file doesn't know is the sign-in's error, never a
+// sign-in on this machine: what ties a sign-in to a container is the
+// feature, and only "container" (or unset) says so (T-385).
+func TestCtrSignInUnknownValueIsAnError(t *testing.T) {
+	claudeHome(t)
+	noAnthropic(t)
+	forgetAccountCaches()
+	_, ranHere := ctrSignInBox(t, `{"enabled": true, "signIn": "host"}`, fakeClaudeAccount{email: "boxed@example.com", plan: "max", refresh: "sk-ant-ort01-boxed"})
+	if _, err := StartSignIn("claude"); err == nil || !strings.Contains(err.Error(), "signIn") {
+		t.Fatalf("an unknown signIn: %v", err)
+	}
+	if _, err := os.Stat(ranHere); err == nil {
+		t.Fatal("this machine's Claude Code ran")
+	}
+	if c, ok := ctrSignInCLI(); !ok || c.ctr == nil {
+		t.Fatal("an unknown signIn let the sign-in run here")
 	}
 }

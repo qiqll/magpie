@@ -311,8 +311,8 @@ func claudeCtrStatus() error {
 	} else if err := claudectr.HostReady(context.Background(), c); err != nil {
 		fmt.Println(muted.Render("  this magpie runs none: " + err.Error()))
 	}
-	if c.SignIn == "container" {
-		fmt.Println(muted.Render("  a new account signs in in a container of its own (signIn), its page's code pasted"))
+	if c.SignInInContainer() {
+		fmt.Println(muted.Render("  a new account signs in in a container of its own, its page's code pasted"))
 	}
 	if len(c.Accounts) == 0 {
 		fmt.Println(muted.Render("  no account (magpie claude-ctr enable <email>)"))

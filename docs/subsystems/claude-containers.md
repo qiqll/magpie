@@ -3,18 +3,20 @@
 A saved Claude account can run its Claude Code in a container of its own
 instead of on this machine: one long-running container per account, on a
 Linux host with rootless docker. Its turns (`-p` and the interactive mode),
-its warm-ups and model tests, and its `/usage` reads all run there. Sign-in
-stays on the host; the account's config folder is mounted into the
-container, and Claude Code inside keeps the sign-in fresh as it does on the
-host. The user's own account (Claude Code's own `~/.claude`) never runs in a
-container. So while the containers are on, a Claude sign-in here is never
-made Claude Code's own: the account is saved as magpie's own, and its entry
-in the file is turned on with it (see Signing in an account, below).
+its warm-ups and model tests, its `/usage` reads and its sign-in all run in
+a container: the account's own for its runs, a one-off one for its sign-in
+(see Sign-in in a container, below), so nothing of it runs on the host. The
+account's config folder is mounted into the container, and Claude Code
+inside keeps the sign-in fresh as it does on the host. The user's own
+account (Claude Code's own `~/.claude`) never runs in a container. So while
+the containers are on, a Claude sign-in here is never made Claude Code's
+own: the account is saved as magpie's own, and its entry in the file is
+turned on with it (see Signing in an account, below).
 
 Phases 1 to 3 of the design are what this page describes: the runs in
 containers, and the containers kept in step with the accounts
 (Reconciling), each with its own room and memory, the runs' pids there,
-sign-in in a one-off container when asked; and (Phase 3) docker reached
+sign-in in a one-off container; and (Phase 3) docker reached
 through magpie's guard alone, each account on a network of its own whose
 only way out is magpie's proxy, magpie itself in a container checked, and
 the containers' state in the window.
@@ -33,8 +35,9 @@ the containers' state in the window.
   rootless docker an unset `uid` or `gid` is 0 instead (see Rootless
   docker).
   `image`, `network`, `docker` (`cli`, `context`, `host`), `callback`
-  (`auto` or `host:port`) and `signIn` (`container`, or unset for this
-  machine) apply to all.
+  (`auto` or `host:port`) and `signIn` (`container`; unset is the same while
+  `enabled` is on a host that runs the containers, and any other value is
+  refused) apply to all.
 - A file that can't be read or parsed is an error for every saved
   account's run, never "off" (`claudectr.Load`).
 - `magpie claude-ctr status|enable <account>|disable [<account>]|recreate
@@ -432,18 +435,22 @@ proxy also need the containers' gateway to be one of its addresses
 
 ### Sign-in in a container
 
-With `"signIn": "container"`, a new account's `claude auth login`, and the
-`auth status` after it, run in a one-off container (`claudectr.NewSignIn`,
-the `claude-ctr-login` shim, `internal/provider/claude_signin_ctr.go`):
-`docker run --rm -i`, made as an account's container is from `defaults`,
-the same image, on the sign-ins' own internal network (`<network>-signin`)
-with magpie's proxy its way out, the sign-in's folder mounted as its config
-folder, the tools read-only, variables by name only. Nothing there opens
-the page, so Claude Code prints it and the page shows a code to paste,
-which goes in as the run's input. A sign-in canceled sends the shim
-SIGTERM, which removes the container. A container that can't be had, or
-a file that can't be read, is the sign-in's error, never a sign-in on this
-machine. Unset, sign-ins stay on this machine (the owner's first version).
+A new account's `claude auth login`, and the `auth status` after it, run in
+a one-off container (`claudectr.NewSignIn`, the `claude-ctr-login` shim,
+`internal/provider/claude_signin_ctr.go`): `docker run --rm -i`, made as an
+account's container is from `defaults`, the same image, on the sign-ins' own
+internal network (`<network>-signin`) with magpie's proxy its way out, the
+sign-in's folder mounted as its config folder, the tools read-only,
+variables by name only. Nothing there opens the page, so Claude Code
+prints it and the page shows a code to paste, which goes in as the run's
+input. A sign-in canceled sends the shim SIGTERM, which removes the
+container. `signIn` says so, and so does leaving it unset while the feature
+is on: a sign-in on this machine with the containers on is what the
+standard leaves out (T-385). Only a host that runs no container (not Linux)
+takes an unset `signIn` as this machine's Claude Code, where none can run
+one; a value that is neither `container` nor unset is refused. A container
+that can't be had, or a file that can't be read, is the sign-in's error,
+never a sign-in on this machine.
 
 ### Signing in an account
 
@@ -494,9 +501,10 @@ account is moved, the runs stay where they are). `magpie claude-ctr
 status` says so of it, "Claude Code itself is signed in to it: runs on
 this machine", rather than naming a container that is never made, and
 `magpie claude-ctr enable` refuses it, naming the two steps: sign Claude
-Code out of it, then sign the account in again with `signIn` container,
-which is magpie's own (`ClaudeCodeOwn`, `ClaudeAccountHere`,
-`errClaudeCtrOwn`; T-383). A `logout` keeps magpie's record of the
+Code out of it, then sign the account in again with the containers on
+(`signIn` container, its sign-in in a one-off container), which is magpie's
+own (`ClaudeCodeOwn`, `ClaudeAccountHere`, `errClaudeCtrOwn`; T-383). A
+`logout` keeps magpie's record of the
 account (lapsed), so its entry is not called gone; an account magpie has
 removed (`magpie accounts remove`, or handed to Claude Code and gone) is
 said to be no such account any more, and `magpie claude-ctr disable` on
