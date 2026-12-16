@@ -11,6 +11,7 @@
 package claudectr
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/yetone/magpie/internal/filelock"
@@ -181,11 +183,20 @@ func Load() (Config, error) {
 	return c, nil
 }
 
+// encode is the file's bytes for c.
+func encode(c Config) ([]byte, error) {
+	b, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
 // Save writes c, through a temp file of its own, synced, renamed over the
 // old: two magpies saving at once (a sign-in and `magpie claude-ctr` in
 // another window) never publish each other's half-written file.
 func Save(c Config) error {
-	b, err := json.MarshalIndent(c, "", "  ")
+	b, err := encode(c)
 	if err != nil {
 		return err
 	}
@@ -198,7 +209,7 @@ func Save(c Config) error {
 		return err
 	}
 	tmp := f.Name()
-	if _, err := f.Write(append(b, '\n')); err != nil {
+	if _, err := f.Write(b); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
 		return err
@@ -223,6 +234,8 @@ func Save(c Config) error {
 // of a file beside it: a sign-in turning an account's container on and a
 // `magpie claude-ctr` run in another window don't lose each other's
 // change, and a file that can't be read is an error with nothing written.
+// A change that leaves the file as it was writes nothing: a sign-in with
+// the containers off doesn't make the file for a feature never turned on.
 func Update(f func(*Config) error) error {
 	unlock, _ := filelock.Lock(Path()+".lock", filelock.Wait)
 	defer unlock()
@@ -230,8 +243,19 @@ func Update(f func(*Config) error) error {
 	if err != nil {
 		return err
 	}
+	before, err := encode(c)
+	if err != nil {
+		return err
+	}
 	if err := f(&c); err != nil {
 		return err
+	}
+	after, err := encode(c)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(before, after) {
+		return nil
 	}
 	return Save(c)
 }
@@ -258,19 +282,33 @@ func (c Config) Entry(user string) (string, bool) {
 		return "", false
 	}
 	key := AccountKey(user)
-	var seats []string
 	for k := range c.Accounts {
 		if AccountKey(k) == key {
 			return k, true
 		}
-		if email, _, seat := strings.Cut(k, " · "); seat && strings.EqualFold(strings.TrimSpace(email), user) {
-			seats = append(seats, k)
-		}
 	}
-	if len(seats) == 1 {
+	if seats := c.SeatEntries(user); len(seats) == 1 {
 		return seats[0], true
 	}
 	return "", false
+}
+
+// SeatEntries are the accounts keys that are seats of user's email, by
+// name: "me@x.com · Acme" for "me@x.com". Two of them are two accounts,
+// and which one an email means is unknown.
+func (c Config) SeatEntries(user string) []string {
+	user = strings.TrimSpace(user)
+	if user == "" {
+		return nil
+	}
+	var keys []string
+	for k := range c.Accounts {
+		if email, _, seat := strings.Cut(k, " · "); seat && strings.EqualFold(strings.TrimSpace(email), user) {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 // For is the spec of the account whose config directory is configDir,

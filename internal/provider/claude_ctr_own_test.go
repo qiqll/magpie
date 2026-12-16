@@ -189,13 +189,95 @@ func TestClaudeSwitchToAContainerAccountIsRefused(t *testing.T) {
 	}
 }
 
+// With the containers off, a saved account's sign-in writes nothing to the
+// file: not the empty one a feature never turned on would leave, and not
+// over the bytes the user has. A second account is the case that goes
+// through the account's own entry (the first is Claude Code's own).
+func TestClaudeSecondSignInWithContainersOffWritesNothing(t *testing.T) {
+	home := claudeHome(t)
+	noAnthropic(t)
+	claudeSignIn(t, home, time.Now().Add(time.Hour))
+	writeFile(t, filepath.Join(home, ".claude.json"), map[string]any{"oauthAccount": map[string]any{"emailAddress": "own@example.com"}})
+	forgetAccountCaches()
+	const kept = `{"enabled": false, "image": "kept:1"}`
+	ctrContainers(t, kept)
+	fakeClaudeLogin(t, fakeClaudeAccount{email: "second@example.com", plan: "max", refresh: "sk-ant-ort01-second"}, "", false)
+
+	st, err := StartSignIn("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SubmitSignInCallback(st.ID, "the-code#st"); err != nil {
+		t.Fatal(err)
+	}
+	if st = waitDone(t, st.ID); st.State != "done" || st.Using {
+		t.Fatalf("state %+v", st)
+	}
+	if b, err := os.ReadFile(claudectr.Path()); err != nil || string(b) != kept {
+		t.Fatalf("the file was written: %q, %v", b, err)
+	}
+}
+
+// A seat of the account's email is another account: the sign-in turns on
+// an entry of its own, not the seat's.
+func TestClaudeSignInWithAContainersSeatOfItsEmail(t *testing.T) {
+	claudeHome(t)
+	noAnthropic(t)
+	forgetAccountCaches()
+	ctrContainers(t, `{"enabled": true, "accounts": {"me@x.io · Acme": {"enabled": true}}}`)
+	fakeClaudeLogin(t, fakeClaudeAccount{email: "me@x.io", plan: "pro", refresh: "sk-ant-ort01-me"}, "", false)
+
+	st, err := StartSignIn("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SubmitSignInCallback(st.ID, "the-code#st"); err != nil {
+		t.Fatal(err)
+	}
+	if st = waitDone(t, st.ID); st.State != "done" || st.Using {
+		t.Fatalf("state %+v", st)
+	}
+	c := mustConfig(t)
+	if _, ok := c.Accounts["me@x.io"]; !ok || !ctrEntryOn(t, "me@x.io") {
+		t.Fatalf("the account's own entry wasn't turned on: %+v", c.Accounts)
+	}
+}
+
+// Claude Code is not signed in to a container account while the file can't
+// be read either: where its runs go is unknown, never off.
+func TestClaudeSwitchWithAContainersFileThatCantBeReadIsRefused(t *testing.T) {
+	home := claudeHome(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	noAnthropic(t)
+	claudeSignIn(t, home, time.Now().Add(time.Hour))
+	writeFile(t, filepath.Join(home, ".claude.json"), map[string]any{"oauthAccount": map[string]any{"emailAddress": "own@example.com"}})
+	ctrContainers(t, `{"enabled": tru`)
+	far := time.Now().Add(24 * time.Hour).UnixMilli()
+	writeFile(t, loginsPath(), []map[string]any{
+		{"agent": "claude", "user": "boxed@example.com", "plan": "max", "on": true, "seen": time.Now().Add(-time.Hour).UTC(),
+			"profile": map[string]any{"emailAddress": "boxed@example.com"},
+			"auth":    map[string]any{"claudeAiOauth": map[string]any{"accessToken": "tok-boxed", "refreshToken": "r-boxed", "expiresAt": far}}},
+	})
+	ForgetAccounts()
+	err := SwitchLogin("claude", "boxed@example.com")
+	if err == nil || !strings.Contains(err.Error(), "unknown") {
+		t.Fatalf("a switch with the file unreadable: %v", err)
+	}
+	if u := InUseLogin("claude"); u != "own@example.com" {
+		t.Fatalf("Claude Code moved to %q", u)
+	}
+	if _, err := os.Stat(claudeAccountDir("boxed@example.com")); err == nil {
+		t.Fatal("the account's folder was made")
+	}
+}
+
 // A file that can't be read writes nothing and saves no account: the
 // sign-in that would have turned its container on fails instead.
 func TestClaudeCtrTakeWritesNothingOnAFileThatCantBeRead(t *testing.T) {
 	claudeHome(t)
 	const bad = `{"enabled": tru`
 	ctrContainers(t, bad)
-	if err := claudeCtrTake("x@example.com"); err == nil || !strings.Contains(err.Error(), "claude-containers.json") {
+	if _, err := claudeCtrTake("x@example.com"); err == nil || !strings.Contains(err.Error(), "claude-containers.json") {
 		t.Fatalf("an unreadable file: %v", err)
 	}
 	if b, err := os.ReadFile(claudectr.Path()); err != nil || string(b) != bad {

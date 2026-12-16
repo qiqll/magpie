@@ -1448,15 +1448,22 @@ func addLoginWith(l savedLogin, magpieOnly bool, claim func(user string) error) 
 		}
 	}
 	next := upsertLogin(ls, l)
+	took := false
 	if l.Agent == "claude" && !using && slices.ContainsFunc(next, func(x savedLogin) bool { return sameLogin(x, l) }) {
 		// magpie's own, not Claude Code's: its container is on, and this
 		// is before the account is saved, so a file that can't be
 		// written leaves no account to run on this machine instead
-		if err := claudeCtrTake(l.User); err != nil { // flyingfish: claudectr
+		var err error
+		if took, err = claudeCtrTake(l.User); err != nil { // flyingfish: claudectr
 			return false, "", err
 		}
 	}
 	if err := writeLogins(next); err != nil {
+		if took {
+			// the entry alone would keep Claude Code off an account
+			// magpie doesn't have
+			claudeCtrDrop(l.User)
+		}
 		return false, "", err
 	}
 	if l.Agent == "claude" {

@@ -6,10 +6,13 @@ package claudectr
 // lock (T-372).
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // Entry finds the account's own key, a seat by its email, and refuses an
@@ -83,20 +86,66 @@ func TestUpdateChangesOrLeavesTheFile(t *testing.T) {
 }
 
 // nothing holds the file open behind Update: it writes through a temp file
-// of its own, gone with the save.
+// of its own, gone with the save, whether it wrote or not.
 func TestSaveLeavesNoTempFile(t *testing.T) {
-	dir := Path()
-	t.Cleanup(func() { _ = os.Remove(dir) })
-	if err := Save(Config{Enabled: true}); err != nil {
+	dir := filepath.Dir(Path())
+	t.Cleanup(func() { _ = os.Remove(Path()) })
+	for i := 0; i < 2; i++ {
+		if err := Update(func(c *Config) error { c.Enabled = true; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Update(func(*Config) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	ents, err := os.ReadDir(strings.TrimSuffix(dir, "/claude-containers.json"))
+	ents, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, e := range ents {
-		if strings.HasPrefix(e.Name(), ".claude-containers-") {
-			t.Errorf("a temp file was left: %s", e.Name())
+		switch n := e.Name(); {
+		case n == "claude-containers.json", n == "claude-containers.json.lock":
+		case strings.Contains(n, "claude-containers"):
+			t.Errorf("a temp file was left: %s", n)
 		}
+	}
+}
+
+// The lock covers the read: each update sees the one before it, so neither
+// of two writers loses the other's account.
+func TestUpdateHoldsTheLockAcrossTheChange(t *testing.T) {
+	t.Cleanup(func() { _ = os.Remove(Path()) })
+	var wg sync.WaitGroup
+	for g := 0; g < 2; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 10; i++ {
+				email := fmt.Sprintf("g%d-%d@x.io", g, i)
+				err := Update(func(c *Config) error {
+					// a change wide enough that a read outside the lock
+					// takes the file as it was before it
+					time.Sleep(time.Millisecond)
+					on := true
+					if c.Accounts == nil {
+						c.Accounts = map[string]Spec{}
+					}
+					c.Accounts[email] = Spec{Enabled: &on}
+					return nil
+				})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Accounts) != 20 {
+		t.Fatalf("%d accounts of 20: a change was lost", len(c.Accounts))
 	}
 }

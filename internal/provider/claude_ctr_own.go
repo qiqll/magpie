@@ -35,52 +35,97 @@ func claudeCtrRuns() bool {
 	return err != nil || c.Enabled
 }
 
-// claudeCtrRunsFor is whether user's runs go in its own container here.
-func claudeCtrRunsFor(user string) bool {
+// claudeCtrFor is whether user's runs go in its own container here; err,
+// when set, is a file that can't be read, where they go unknown: the
+// caller refuses rather than runs them on this machine.
+func claudeCtrFor(user string) (bool, error) {
 	if !claudectr.HostOK || strings.TrimSpace(user) == "" {
-		return false
+		return false, nil
 	}
 	c, err := claudectr.Load()
-	if err != nil || !c.Enabled {
-		return false
+	if err != nil {
+		return false, err
+	}
+	if !c.Enabled {
+		return false, nil
 	}
 	_, _, on := c.For(claudeAccountDir(user))
-	return on
+	return on, nil
 }
 
 // claudeCtrTake turns the signed-in account's container on, as `magpie
 // claude-ctr enable <email>` does, and is the sign-in's error when it
 // can't: the account isn't saved then, rather than saved and run on this
 // machine with nothing said. An account the file already names keeps its
-// entry, on or off: that is the user's own setting. With the containers
-// off, nothing is written.
-func claudeCtrTake(user string) error {
+// entry, on or off: that is the user's own setting. The account's own name
+// only: a seat of its email is another account. With the containers off,
+// nothing is written. added says the entry is this call's to take back
+// (claudeCtrDrop), should the account not be saved after all.
+func claudeCtrTake(user string) (added bool, err error) {
 	if !claudectr.HostOK || strings.TrimSpace(user) == "" {
-		return nil
+		return false, nil
 	}
-	err := claudectr.Update(func(c *claudectr.Config) error {
+	err = claudectr.Update(func(c *claudectr.Config) error {
 		if !c.Enabled {
 			return nil
 		}
-		if _, ok := c.Entry(user); ok {
-			return nil
+		key := claudectr.AccountKey(user)
+		for k := range c.Accounts {
+			if claudectr.AccountKey(k) == key {
+				return nil
+			}
 		}
 		on := true
 		if c.Accounts == nil {
 			c.Accounts = map[string]claudectr.Spec{}
 		}
 		c.Accounts[user] = claudectr.Spec{Enabled: &on}
+		added = true
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("%s's container couldn't be turned on in %s: %w — nothing was saved; fix the file and sign in again", user, claudectr.Path(), err)
+		return false, fmt.Errorf("%s's container couldn't be turned on in %s: %w — nothing was saved; fix the file and sign in again", user, claudectr.Path(), err)
 	}
-	return nil
+	return added, nil
+}
+
+// claudeCtrDrop takes back the entry claudeCtrTake added, for an account
+// the sign-in didn't save after all: the entry alone would run that
+// account in a container, or keep Claude Code off it, unasked.
+func claudeCtrDrop(user string) {
+	if !claudectr.HostOK {
+		return
+	}
+	_ = claudectr.Update(func(c *claudectr.Config) error {
+		key := claudectr.AccountKey(user)
+		for k := range c.Accounts {
+			if claudectr.AccountKey(k) == key {
+				delete(c.Accounts, k)
+			}
+		}
+		return nil
+	})
 }
 
 // errClaudeCtrSwitch refuses to put an account Claude Code runs in its
 // own container into Claude Code's own sign-in on this machine, where its
 // runs would go instead.
 func errClaudeCtrSwitch(user string) error {
-	return fmt.Errorf("%s runs in its own container here, so Claude Code can't be signed in to it on this machine: turn its container off first (magpie claude-ctr disable %s)", user, user)
+	return fmt.Errorf("%s runs in its own container here, so Claude Code can't be signed in to it on this machine: turn its container off first (magpie claude-ctr disable %q)", user, user)
+}
+
+// errClaudeCtrUnknown refuses a change of where Claude Code's sign-in goes
+// while where the account's runs go can't be told: a file that can't be
+// read is never "off" (claudectr.Load).
+func errClaudeCtrUnknown(user string, err error) error {
+	return fmt.Errorf("%s: %v, so where its runs go is unknown: fix %s before signing Claude Code in to it", user, err, claudectr.Path())
+}
+
+// claudeCtrNotOnHost is whether user's runs must not be Claude Code's own
+// on this machine: in its own container here, or where they go is unknown
+// (a file that can't be read, which every saved account's run is refused
+// on). What can't be told is not "off".
+func claudeCtrNotOnHost(user string) bool {
+	on, err := claudeCtrFor(user)
+	return on || err != nil
 }

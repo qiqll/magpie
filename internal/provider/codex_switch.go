@@ -302,8 +302,10 @@ func NextLogin(ctx context.Context, agent string) (from, to string, back, ok boo
 		}
 		// never one whose runs are in its own container here: Claude Code
 		// signed in to it would run them on this machine (switchSavedLogin)
-		if agent == "claude" && claudeCtrRunsFor(l.User) { // flyingfish: claudectr
-			continue
+		if agent == "claude" {
+			if on, err := claudeCtrFor(l.User); on || err != nil { // flyingfish: claudectr
+				continue
+			}
 		}
 		if l.Returns && switchable(l) {
 			first = &ls[i]
@@ -322,10 +324,12 @@ func NextLogin(ctx context.Context, agent string) (from, to string, back, ok boo
 		if from == "" || strings.EqualFold(from, as) || i < 0 || ls[i].Lapsed != "" {
 			return "", "", false, false
 		}
-		if agent == "claude" && claudeCtrRunsFor(ls[i].User) { // flyingfish: claudectr
-			// kept on an account whose runs are in its container: it
-			// stays where it is
-			return "", "", false, false
+		if agent == "claude" { // flyingfish: claudectr
+			if on, err := claudeCtrFor(ls[i].User); on || err != nil {
+				// kept on an account whose runs are in its container (or
+				// where they go is unknown): it stays where it is
+				return "", "", false, false
+			}
 		}
 		return from, ls[i].User, true, true
 	}
@@ -504,13 +508,26 @@ func NextInOrder(ctx context.Context, agent string) (to string, over bool, err e
 	ls := Logins(agent)
 	at := slices.IndexFunc(ls, func(l Login) bool { return l.Active })
 	var order []Login
+	inCtr := 0
 	for i := range ls {
 		l := ls[(at+1+i)%len(ls)]
 		if !l.Active && l.Lapsed == "" && switchable(l) {
+			if agent == "claude" { // flyingfish: claudectr
+				if on, err := claudeCtrFor(l.User); on || err != nil {
+					// its runs are in its own container here: Claude Code
+					// can't be signed in to it on this machine, or where
+					// they go is unknown
+					inCtr++
+					continue
+				}
+			}
 			order = append(order, l)
 		}
 	}
-	if len(order) == 0 {
+	switch {
+	case len(order) == 0 && inCtr > 0:
+		return "", false, fmt.Errorf("%s's other accounts run in their own containers here: turn one's container off first (magpie claude-ctr disable <account>)", agent)
+	case len(order) == 0:
 		return "", false, fmt.Errorf("%s has no other account in magpie to switch to", agent)
 	}
 	users := make([]string, 0, len(order))

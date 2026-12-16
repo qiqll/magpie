@@ -73,4 +73,15 @@ func TestClaudeCtrSeatByItsEmail(t *testing.T) {
 	if len(c.Accounts) != 1 {
 		t.Fatalf("entries %+v", c.Accounts)
 	}
+	// two seats of one email: which is meant is unknown, and nothing is
+	// changed rather than a new entry made and a success printed
+	if err := claudectr.Save(claudectr.Config{Enabled: true, Accounts: map[string]claudectr.Spec{seat: {Enabled: &on}, "Me@x.io · Beta": {Enabled: &on}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := claudeCtrCmd([]string{"disable", "me@x.io"}); err == nil || !strings.Contains(err.Error(), "Me@x.io · Beta") {
+		t.Fatalf("two seats of one email: %v", err)
+	}
+	if c, err = claudectr.Load(); err != nil || len(c.Accounts) != 2 {
+		t.Fatalf("entries %+v, %v", c.Accounts, err)
+	}
 }

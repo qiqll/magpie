@@ -429,7 +429,7 @@ func TestCtrHooksPresent(t *testing.T) {
 		"gateway.go":                   {`bg.Go("keepCtrsReconciled", func() { keepCtrsReconciled(ctx) }) ` + mark},
 		"../provider/claude_signin.go": {"if c, ok := ctrSignInCLI(); ok { " + mark},
 		// T-372: a sign-in in container mode is magpie's own, its container on
-		"../provider/signin.go":     {"if l.Agent == \"claude\" && !signedIn && claudeCtrRuns() { " + mark, "if err := claudeCtrTake(l.User); err != nil { " + mark},
+		"../provider/signin.go":     {"if l.Agent == \"claude\" && !signedIn && claudeCtrRuns() { " + mark, "if took, err = claudeCtrTake(l.User); err != nil { " + mark},
 		"../cli/claude_code_cli.go": {"tail = append(tail, ctrRunSaid(r)...) " + mark},
 		"../provider/install.go":    {"if ok && c.ctr != nil { " + mark},
 	}

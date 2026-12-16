@@ -1707,10 +1707,17 @@ func switchSavedLogin(agent, user string) (from string, _ error) {
 		// whichever refreshed first would sign the other out
 		return "", fmt.Errorf("%s is signed in to Codex in %s: run Codex there (CODEX_HOME=%s codex) to use it, or turn it on for magpie's requests", target.User, home, home)
 	}
-	if agent == "claude" && claudeCtrRunsFor(target.User) { // flyingfish: claudectr
+	if agent == "claude" { // flyingfish: claudectr
 		// its runs are in its container: Claude Code signed in to it here
-		// would run them on this machine instead
-		return "", errClaudeCtrSwitch(target.User)
+		// would run them on this machine instead. A file that can't be
+		// read says neither: unknown is not off
+		on, err := claudeCtrFor(target.User)
+		if err != nil {
+			return "", errClaudeCtrUnknown(target.User, err)
+		}
+		if on {
+			return "", errClaudeCtrSwitch(target.User)
+		}
 	}
 	// the setup-token account Claude Code itself uses now, if magpie has
 	// it use one (claude_token_env.go): its stored sign-in is then not

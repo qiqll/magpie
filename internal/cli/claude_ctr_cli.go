@@ -104,6 +104,9 @@ func claudeCtrSet(email string, on bool) error {
 		}
 		key, ok := c.Entry(email)
 		if !ok {
+			if seats := c.SeatEntries(email); len(seats) > 1 {
+				return fmt.Errorf("%s names %d accounts (%s): give the account's whole name", email, len(seats), strings.Join(seats, ", "))
+			}
 			key = name
 		}
 		name = key

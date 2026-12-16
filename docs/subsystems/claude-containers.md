@@ -470,12 +470,15 @@ the others are magpie's own, run on this machine until the file turns
 their containers on.
 
 Claude Code itself is not signed in to an account whose runs are in its
-container here — the switch, `magpie accounts use`, "keep signed in to
-this account", "make first" and magpie's own switch to a spare all refuse
-it and say to turn the container off first (`errClaudeCtrSwitch`,
-`claudeCtrRunsFor`; the guards in `switchSavedLogin`, `NextLogin`,
-`SetKeepLoginAs`, `arrangeLoginsAs` and `signInToFirst`). Signed in to it,
-its runs would go on this machine instead, in no container.
+container here: signed in to it, its runs would go on this machine
+instead, in no container. The switch, `magpie accounts use`, "keep signed
+in to this account" and "make first" refuse it, naming `magpie claude-ctr
+disable` (`errClaudeCtrSwitch`, `claudeCtrFor`; the guards in
+`switchSavedLogin`, `SetKeepLoginAs` and `arrangeLoginsAs`); magpie's own
+switch to a spare and `magpie accounts switch … next` pass such an account
+by (`NextLogin`, `NextInOrder`), as do `signInToFirst` and a kept account.
+A file that can't be read refuses it too: where the runs go is unknown,
+never off (`errClaudeCtrUnknown`).
 
 `TestClaudeFirstSignInWithContainersOnIsMagpiesOwn`,
 `TestClaudeFirstSignInWithContainersOffIsClaudeCodesOwn`,

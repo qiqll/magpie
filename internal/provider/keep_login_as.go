@@ -116,10 +116,17 @@ func SetKeepLoginAs(id, user string) error {
 	if to.AccessOnly {
 		return fmt.Errorf(errCodexAccessOnlySwitch, to.User)
 	}
-	if p.ID == "claude" && claudeCtrRunsFor(to.User) { // flyingfish: claudectr
+	if p.ID == "claude" && !to.Active { // flyingfish: claudectr
 		// its runs are in its container: kept signed in to it, Claude
-		// Code would run them on this machine
-		return errClaudeCtrSwitch(to.User)
+		// Code would run them on this machine. A file that can't be read
+		// says neither
+		on, err := claudeCtrFor(to.User)
+		if err != nil {
+			return errClaudeCtrUnknown(to.User, err)
+		}
+		if on {
+			return errClaudeCtrSwitch(to.User)
+		}
 	}
 	if !p.KeepLogin || p.KeepLoginAs == "" {
 		// the order the gateway goes by now — the one signed in to
@@ -191,10 +198,13 @@ func signInToFirst(agent string) error {
 			if l.Active {
 				return nil
 			}
-			if agent == "claude" && claudeCtrRunsFor(l.User) { // flyingfish: claudectr
-				// its runs are in its container: Claude Code can't be
-				// signed in to it here (switchSavedLogin)
-				continue
+			if agent == "claude" { // flyingfish: claudectr
+				if on, err := claudeCtrFor(l.User); on || err != nil {
+					// its runs are in its container, or where they go is
+					// unknown: Claude Code can't be signed in to it here
+					// (switchSavedLogin)
+					continue
+				}
 			}
 			return SwitchLogin(agent, l.User)
 		}
