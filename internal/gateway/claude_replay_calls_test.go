@@ -178,6 +178,11 @@ func TestClaudeTUIReplayCallsOnlyWhenAnswered(t *testing.T) {
 		{"a result after words", []Message{user("U0"), call("c1", "read"), user("U1"), result("c1")}},
 		{"a tool not offered", []Message{user("U0"), call("c1", "write"), result("c1")}},
 		{"an id the API refuses", []Message{user("U0"), call("call.1:x", "read"), result("call.1:x")}},
+		{"one id twice in the turn", []Message{user("U0"), call("c1", "read"), result("c1"), call("c1", "read"), result("c1")}},
+		{"arguments that aren't an object", []Message{user("U0"), {Role: "assistant", Parts: []Part{
+			{Kind: ToolCall, ID: "c1", Name: "read", Args: json.RawMessage(`[1]`)}}}, result("c1")}},
+		{"an empty message among the results", []Message{user("U0"), call("c1", "read"), result("c1"), user(" "),
+			call("c2", "read"), result("c2")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

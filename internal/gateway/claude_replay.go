@@ -94,8 +94,10 @@ func replayReply(t *transcript, req *Request) (int, bool) {
 	if !ok {
 		return 0, false
 	}
-	t.add("user", map[string]any{"role": "user", "content": blocks})
-	t.add("assistant", t.reply([]map[string]any{{"type": "text", "text": reply}}, "end_turn"))
+	if t.add("user", map[string]any{"role": "user", "content": blocks}) != nil ||
+		t.add("assistant", t.reply([]map[string]any{{"type": "text", "text": reply}}, "end_turn")) != nil {
+		return 0, false
+	}
 	return split, true
 }
 
@@ -146,6 +148,7 @@ func replayCalls(t *transcript, req *Request) (int, bool) {
 		return 0, false
 	}
 	offered := offeredTools(req.Tools)
+	var seen []string // the turn's call ids: Anthropic takes each once
 	for i := first; i <= last; i++ {
 		m := msgs[i]
 		if m.Role == "user" {
@@ -160,10 +163,10 @@ func replayCalls(t *transcript, req *Request) (int, bool) {
 		var calls, results []string
 		for _, p := range m.Parts {
 			if p.Kind == ToolCall {
-				if !callIDOK(p.ID) || !offered[p.Name] || slices.Contains(calls, p.ID) {
+				if !callIDOK(p.ID) || !offered[p.Name] || !argsObject(p) || slices.Contains(seen, p.ID) {
 					return 0, false
 				}
-				calls = append(calls, p.ID)
+				calls, seen = append(calls, p.ID), append(seen, p.ID)
 			}
 		}
 		for _, p := range msgs[i+1].Parts {
@@ -183,13 +186,22 @@ func replayCalls(t *transcript, req *Request) (int, bool) {
 	if !ok {
 		return 0, false
 	}
-	t.add("user", map[string]any{"role": "user", "content": blocks})
+	if t.add("user", map[string]any{"role": "user", "content": blocks}) != nil {
+		return 0, false
+	}
 	for _, m := range msgs[first : last+1] {
+		var line map[string]any
 		if m.Role == "assistant" {
-			t.add("assistant", t.reply(callBlocks(m, offered), "tool_use"))
-			continue
+			line = t.reply(callBlocks(m), "tool_use")
+		} else if content := resultBlocks(m); len(content) > 0 {
+			line = map[string]any{"role": "user", "content": content}
+		} else {
+			// a user message of nothing Claude Code would send
+			return 0, false
 		}
-		t.add("user", map[string]any{"role": "user", "content": resultBlocks(m)})
+		if t.add(m.Role, line) != nil {
+			return 0, false
+		}
 	}
 	return last + 1, true
 }
@@ -210,20 +222,19 @@ func firstLine(req *Request, split int) ([]map[string]any, bool) {
 }
 
 // callBlocks is a reply as Claude Code writes one that calls tools: its
-// words, then its calls. Its thinking is left out, as a two-line
-// transcript's reply leaves it (replyWords): a signature is the turn's own.
-func callBlocks(m Message, offered map[string]bool) []map[string]any {
+// words, then its calls, each of a tool the caller offers (replayCalls
+// checked) under the name the run has it by. Its thinking is left out, as
+// a two-line transcript's reply leaves it (replyWords): a signature is the
+// turn's own. With thinking on, a real 2.1.291 resumed such a turn and
+// thought for its answer, refused nothing.
+func callBlocks(m Message) []map[string]any {
 	var blocks []map[string]any
 	for _, p := range m.Parts {
 		switch {
 		case p.Kind == Text && strings.TrimSpace(p.Text) != "":
 			blocks = append(blocks, map[string]any{"type": "text", "text": p.Text})
 		case p.Kind == ToolCall:
-			name := p.Name
-			if offered[name] {
-				name = bridgeName(name)
-			}
-			blocks = append(blocks, map[string]any{"type": "tool_use", "id": p.ID, "name": name, "input": argsOf(p)})
+			blocks = append(blocks, map[string]any{"type": "tool_use", "id": p.ID, "name": bridgeName(p.Name), "input": argsOf(p)})
 		}
 	}
 	return blocks
@@ -246,7 +257,9 @@ func resultBlocks(m Message) []map[string]any {
 				for _, im := range p.Images {
 					inner = imageBlocks(inner, &strings.Builder{}, im)
 				}
-				content = inner
+				if len(inner) > 0 {
+					content = inner
+				}
 			}
 			b := map[string]any{"type": "tool_result", "tool_use_id": p.CallID, "content": content}
 			if p.IsError {
@@ -269,6 +282,13 @@ func resultBlocks(m Message) []map[string]any {
 // hasResults says m holds a tool's results.
 func hasResults(m Message) bool {
 	return slices.ContainsFunc(m.Parts, func(p Part) bool { return p.Kind == ToolResult })
+}
+
+// argsObject says a call's arguments are a JSON object, the only input a
+// tool_use takes.
+func argsObject(p Part) bool {
+	var v map[string]json.RawMessage
+	return json.Unmarshal(argsOf(p), &v) == nil && v != nil
 }
 
 // callIDOK says Anthropic takes id as a tool_use's: letters, digits, _
@@ -295,9 +315,9 @@ type transcript struct {
 	n                int
 }
 
-func (t *transcript) add(kind string, message map[string]any) {
+func (t *transcript) add(kind string, message map[string]any) error {
 	uuid := newUUID()
-	b, _ := json.Marshal(map[string]any{
+	b, err := json.Marshal(map[string]any{
 		"parentUuid":  t.parent,
 		"isSidechain": false,
 		"userType":    "external",
@@ -308,8 +328,12 @@ func (t *transcript) add(kind string, message map[string]any) {
 		"uuid":        uuid,
 		"timestamp":   t.at.Format("2006-01-02T15:04:05.000Z"),
 	})
+	if err != nil {
+		return err
+	}
 	t.b = append(append(t.b, b...), '\n')
 	t.parent, t.at, t.n = uuid, t.at.Add(time.Millisecond), t.n+1
+	return nil
 }
 
 // reply is an assistant line's message, of content, that stopped for stop.

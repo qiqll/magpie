@@ -1474,10 +1474,13 @@ history to the 1h cache at 2×.
    51 messages were pasted as one first message. A real Claude Code
    2.1.291 in its interactive mode resumed a five-line transcript of two
    answered calls, showed both done, and answered from their results
-   without calling either again. A turn Anthropic wouldn't take as one (a
+   without calling either again, thinking on (effort medium) though the
+   calls' replies carry none. A turn Anthropic wouldn't take as one (a
    call with no result in the message after it, a result of no call
-   before it, a call id outside `[A-Za-z0-9_-]`, a tool the caller
-   doesn't offer) goes the two-line way, or is told whole
+   before it, a call id outside `[A-Za-z0-9_-]` or used twice in the
+   turn, arguments that aren't an object, a tool the caller doesn't
+   offer, a message of nothing among them) goes the two-line way, or is
+   told whole
    (`TestClaudeTUIReplayGoesOnFromToolResults`,
    `TestClaudeTUIReplayCallsOnlyWhenAnswered`). If the run fails to start
    from it, `start` tries once more told whole (`req.told`). With the
