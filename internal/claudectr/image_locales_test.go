@@ -73,6 +73,37 @@ func TestDefaultImageFollowsTheLocales(t *testing.T) {
 	}
 }
 
+// Each account's container is run with the LANG its entry names, one that
+// names none with en_US.UTF-8, and the image the file names makes every one
+// of them (T-355's acceptance: de_DE and ja_JP accounts beside a plain one).
+func TestEachContainerRunsInTheLocaleItNames(t *testing.T) {
+	c := Config{Enabled: true, Accounts: map[string]Spec{
+		"de@x.io":    {Enabled: on(), Env: map[string]string{"LANG": "de_DE.UTF-8"}},
+		"ja@x.io":    {Enabled: on(), Env: map[string]string{"LANG": "ja_JP.UTF-8"}},
+		"plain@x.io": {Enabled: on()},
+	}}
+	locales, err := c.Locales()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"de_DE.UTF-8", "en_US.UTF-8", "ja_JP.UTF-8"}; !slices.Equal(locales, want) {
+		t.Fatalf("locales %q, want %q", locales, want)
+	}
+	for email, want := range map[string]string{"de@x.io": "de_DE.UTF-8", "ja@x.io": "ja_JP.UTF-8", "plain@x.io": "en_US.UTF-8"} {
+		spec, _, ok := c.For(filepath.Join(AccountsDir(), AccountKey(email)))
+		if !ok {
+			t.Fatalf("%s runs in no container", email)
+		}
+		args := spec.envArgs()
+		if !slices.Contains(args, "LANG="+want) {
+			t.Errorf("%s's container env %q, want LANG=%s", email, args, want)
+		}
+		if !slices.Contains(locales, want) {
+			t.Errorf("%s's LANG %s isn't made in the image", email, want)
+		}
+	}
+}
+
 // The Dockerfile's locale loop, run as the build runs it against a part of
 // Debian trixie's own SUPPORTED list (glibc 2.41's, "/" as a space), takes
 // a locale glibc names with its codeset (de_DE.UTF-8) and one it names
