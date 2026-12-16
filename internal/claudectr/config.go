@@ -277,6 +277,20 @@ func sha256Hex(s string) string {
 // ("me@x.com · Acme"), which is one account while only one seat has that
 // email. "" and false when c names no such account.
 func (c Config) Entry(user string) (string, bool) {
+	if key, ok := c.ExactEntry(user); ok {
+		return key, true
+	}
+	if seats := c.SeatEntries(user); len(seats) == 1 {
+		return seats[0], true
+	}
+	return "", false
+}
+
+// ExactEntry is the accounts key that names user whole (AccountKey): a Team
+// or Enterprise seat only under that name, never by its email alone, which
+// names the account of its own beside it when there is one (T-384). "" and
+// false when c has no entry under that name.
+func (c Config) ExactEntry(user string) (string, bool) {
 	user = strings.TrimSpace(user)
 	if user == "" {
 		return "", false
@@ -286,9 +300,6 @@ func (c Config) Entry(user string) (string, bool) {
 		if AccountKey(k) == key {
 			return k, true
 		}
-	}
-	if seats := c.SeatEntries(user); len(seats) == 1 {
-		return seats[0], true
 	}
 	return "", false
 }

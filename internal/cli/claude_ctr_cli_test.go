@@ -123,6 +123,40 @@ func TestClaudeCtrEnableByEmailOfASeatIsStillClaudeCodesOwn(t *testing.T) {
 	}
 }
 
+// An email names the account of its own even when the file's only entry is
+// a seat of that email: the name whole comes first, in the file and among
+// magpie's saved accounts, and the seat is turned neither on nor away by it
+// (T-384).
+func TestClaudeCtrPersonalAccountBeforeASeatOfItsEmail(t *testing.T) {
+	claudeCtrTestHome(t, "")
+	claudeCtrSaved(t, "me@x.io", "me@x.io · Acme")
+	const seat = "Me@x.io · Acme"
+	off := false
+	if err := claudectr.Save(claudectr.Config{Enabled: true, Accounts: map[string]claudectr.Spec{seat: {Enabled: &off}}}); err != nil {
+		t.Fatal(err)
+	}
+	if name, err := claudeCtrAccount("me@x.io"); err != nil || name != "me@x.io" {
+		t.Fatalf("the email resolved to %q, %v", name, err)
+	}
+	if err := claudeCtrCmd([]string{"enable", "me@x.io"}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := claudectr.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, on := c.For(filepath.Join("claude-accounts", claudectr.AccountKey("me@x.io"))); !on {
+		t.Fatalf("the account of its own is off: %+v", c.Accounts)
+	}
+	if _, _, on := c.For(filepath.Join("claude-accounts", claudectr.AccountKey(seat))); on {
+		t.Fatalf("the seat was turned on by its email: %+v", c.Accounts)
+	}
+	// the seat's own name still names the seat
+	if name, err := claudeCtrAccount(seat); err != nil || name != seat {
+		t.Fatalf("the seat's name resolved to %q, %v", name, err)
+	}
+}
+
 // A setup-token account is saved under a name no email could be ("Claude
 // setup-token 1a2b…"): `magpie claude-ctr enable`, `disable` and `recreate`
 // find it by that name as they find an email, and a word that is no

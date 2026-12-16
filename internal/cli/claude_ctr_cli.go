@@ -108,32 +108,38 @@ func claudeCtrWord(word string) bool {
 }
 
 // claudeCtrAccount is the account word names, as magpie has it: the key of
-// its entry in claude-containers.json (a Team or Enterprise seat named by
-// its email alone too), else the name its Claude sign-in is saved under. A
-// setup-token account's name is no email, and is found here as any other
-// (T-384). A word that names no account, or three seats of one email, is an
-// error, and nothing is written.
+// its entry in claude-containers.json, or the name its Claude sign-in is
+// saved under. The name whole first — an account of its own beside a Team
+// seat of its email ("me@x.io" and "me@x.io · Acme" are two accounts) is
+// the one its own name names — then, for an email alone, the one seat of it
+// the file or magpie holds. A setup-token account's name is no email, and
+// is found here as any other (T-384). A word that names no account, or
+// several seats of one email, is an error, and nothing is written.
 func claudeCtrAccount(word string) (string, error) {
 	word = strings.TrimSpace(word)
 	c, err := claudectr.Load()
 	if err != nil {
 		return "", err
 	}
-	if key, ok := c.Entry(word); ok {
+	if key, ok := c.ExactEntry(word); ok {
 		return key, nil
 	}
-	names, known := provider.ClaudeAccountsNamed(word)
-	switch {
-	case len(names) == 1:
-		return names[0], nil
-	case len(names) > 1:
-		return "", fmt.Errorf("%s names %d accounts (%s): give the account's whole name", word, len(names), strings.Join(names, ", "))
+	name, saved, known := provider.ClaudeAccountsSaved(word)
+	if name != "" {
+		return name, nil
 	}
-	// entries of the file that are seats of the email, when magpie holds no
-	// account of it: two of them are two accounts, and which is meant is
-	// unknown
-	if seats := c.SeatEntries(word); len(seats) > 1 {
-		return "", fmt.Errorf("%s names %d accounts (%s): give the account's whole name", word, len(seats), strings.Join(seats, ", "))
+	cands := c.SeatEntries(word)
+	for _, s := range saved {
+		if !slices.Contains(cands, s) {
+			cands = append(cands, s)
+		}
+	}
+	slices.Sort(cands)
+	switch {
+	case len(cands) == 1:
+		return cands[0], nil
+	case len(cands) > 1:
+		return "", fmt.Errorf("%s names %d accounts (%s): give the account's whole name", word, len(cands), strings.Join(cands, ", "))
 	}
 	if !known {
 		if settings.AccountDiscoveryOff() {
@@ -163,7 +169,7 @@ func claudeCtrSet(email string, on bool) error {
 		if err != nil {
 			return err
 		}
-		if key, ok := c.Entry(email); ok {
+		if key, ok := c.ExactEntry(email); ok {
 			name = key
 		}
 		own, saved, known := provider.ClaudeAccountHere(name)
@@ -200,11 +206,8 @@ func claudeCtrSet(email string, on bool) error {
 		if on {
 			c.Enabled = true
 		}
-		key, ok := c.Entry(email)
+		key, ok := c.ExactEntry(email)
 		if !ok {
-			if seats := c.SeatEntries(email); len(seats) > 1 {
-				return fmt.Errorf("%s names %d accounts (%s): give the account's whole name", email, len(seats), strings.Join(seats, ", "))
-			}
 			key = name
 		}
 		name = key
@@ -258,7 +261,7 @@ func claudeCtrRecreate(email string) error {
 	}
 	// by its name alone: a container is removed whatever the tools or
 	// the settings are now
-	if key, ok := c.Entry(email); ok {
+	if key, ok := c.ExactEntry(email); ok {
 		email = key
 	}
 	t := claudectr.ContainerOf(c, email)
