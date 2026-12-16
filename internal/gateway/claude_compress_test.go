@@ -671,17 +671,66 @@ func TestClaudeCompressCallerHeldMeanwhileAsksNoOtherAccount(t *testing.T) {
 	}
 	// one try: the hold's 429 isn't the account's limit, so it doesn't
 	// rest and nothing after it is asked
+	if tries := turnTries(s); len(tries) != 1 || tries[0].Fail != failAuth {
+		t.Fatalf("%d tries, want the first account's alone: %+v", len(tries), tries)
+	}
+}
+
+// Through routing, with two Claude accounts: the holds turning unreadable
+// while the turn was compressed refuse it 503, as authHeld refuses a
+// request then, and the second account is never asked: a hold that can't
+// be read is not read as none.
+func TestClaudeCompressHoldsUnreadMeanwhileAsksNoOtherAccount(t *testing.T) {
+	log := claudeSubscriptionFirstSays(t, firstAnswers)
+	u := summarizerOn(t)
+	t.Cleanup(func() {
+		authHolds.Lock()
+		authHolds.stamp = "" // the broken file isn't the next test's
+		authHolds.Unlock()
+	})
+	var breakErr error
+	u.mu.Lock()
+	u.asked = func() {
+		os.MkdirAll(filepath.Dir(authHoldsPath()), 0o700)
+		err := os.WriteFile(authHoldsPath(), []byte("{not json"), 0o600)
+		authHolds.Lock()
+		authHolds.stamp = ""
+		authHolds.Unlock()
+		u.mu.Lock()
+		breakErr = err
+		u.mu.Unlock()
+	}
+	u.mu.Unlock()
+	s := New()
+	rec := postAt(s, "/v1/messages", fiveLongTurns("claude/claude-sonnet-5"), map[string]string{UserHeader: "bob"})
+	u.mu.Lock()
+	u.asked = nil
+	u.mu.Unlock()
+	if breakErr != nil {
+		t.Fatal(breakErr)
+	}
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "auth-holds.json") || rec.Header().Get("X-Should-Retry") != "false" {
+		t.Fatalf("unreadable holds: %d %v %s", rec.Code, rec.Header(), rec.Body.String())
+	}
+	if runs := runsOf(t, log); runs != "own" { // the version alone, as above
+		t.Fatalf("Claude Code ran with the holds unread: %q", runs)
+	}
+	if tries := turnTries(s); len(tries) != 1 {
+		t.Fatalf("%d tries, want the first account's alone: %+v", len(tries), tries)
+	}
+}
+
+// turnTries is every try of s's routes but the summary's own.
+func turnTries(s *Server) []Try {
 	var tries []Try
 	s.trace.mu.Lock()
+	defer s.trace.mu.Unlock()
 	for _, r := range s.trace.routes {
-		if len(r.Tries) > 0 && r.Tries[0].ID != "probe" { // the summary's own route left out
+		if len(r.Tries) > 0 && r.Tries[0].ID != "probe" {
 			tries = append(tries, r.Tries...)
 		}
 	}
-	s.trace.mu.Unlock()
-	if len(tries) != 1 || tries[0].Fail != failAuth {
-		t.Fatalf("%d tries, want the first account's alone: %+v", len(tries), tries)
-	}
+	return tries
 }
 
 // Through routing, with two Claude accounts: the first resting after

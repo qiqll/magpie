@@ -7571,9 +7571,9 @@ func (s *Server) serveClaudeSubscription(w http.ResponseWriter, r *http.Request,
 	// turn's error, never read as no hold
 	stopped := func() error {
 		if h, held, err := authHeldOf(r, authHoldClock()); err != nil {
-			return fmt.Errorf("magpie can't read who is held after authentication_failed: %w", err)
+			return &callerHeldErr{err: err}
 		} else if held {
-			return &callerHeldErr{h}
+			return &callerHeldErr{h: h}
 		}
 		return claudeAccountUnusable(p)
 	}
@@ -7703,10 +7703,20 @@ func claudeAccountUnusable(p provider.Provider) error {
 }
 
 // callerHeldErr is a turn whose caller was held while it waited
-// (stopped): told the hold's 429, and no other account is asked it.
-type callerHeldErr struct{ h AuthHold }
+// (stopped): told the hold's 429, and no other account is asked it. With
+// err, the holds couldn't be read, and it is refused 503 as authHeld
+// refuses a request then: nothing is sent until they read.
+type callerHeldErr struct {
+	h   AuthHold
+	err error
+}
 
-func (e *callerHeldErr) Error() string { return authHeldSaid(e.h) }
+func (e *callerHeldErr) Error() string {
+	if e.err != nil {
+		return "magpie can't read who is held after authentication_failed (" + authHoldsPath() + "): no request is sent until it reads, or is removed: " + e.err.Error()
+	}
+	return authHeldSaid(e.h)
+}
 
 // limitHeaders says on a reply what is kept of the allowance of the account
 // a run's owner names, as Anthropic says it to Claude Code: its
@@ -8087,7 +8097,13 @@ func (s *Server) serveSubscriptionAs(w http.ResponseWriter, r *http.Request, fro
 		if errors.As(err, &held) {
 			// the hold's 429, the row's ErrType saying so: routing asks no
 			// other account or provider, as authHeld would have answered
-			// it had the hold begun before it came
+			// it had the hold begun before it came; the holds unread, its
+			// 503
+			if held.err != nil {
+				w.Header().Set("X-Should-Retry", "false")
+				usage.add(Usage{ErrType: holdsUnreadErrType})
+				return writeError(w, from, http.StatusServiceUnavailable, held.Error()), err.Error()
+			}
 			authHeldHeaders(w.Header(), held.h, authHoldClock())
 			usage.add(Usage{ErrType: heldErrType})
 			return writeErrorSaid(w, from, http.StatusTooManyRequests, held.Error(), "rate_limit_exceeded", nil), err.Error()

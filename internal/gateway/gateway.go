@@ -5958,19 +5958,29 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// its caller held while the turn waited on its compression or
 		// /compact (T-369: another request of theirs met
 		// authentication_failed meanwhile): told the hold's 429, as walled
-		// below is, no other account or provider asked
-		if hw.failed() && call.Usage.ErrType == heldErrType {
-			if h, held, err := authHeldOf(r, authHoldClock()); err == nil && held {
-				try.Fail = failAuth
-				s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
-				call.Told = "429 held until " + h.Until.UTC().Format(time.RFC3339)
-				now := authHoldClock()
+		// below is, no other account or provider asked. The hold is the
+		// one the try read (its UserUntilHeader), not read again: a hold
+		// released or a file mid-write since is no reason to pass the
+		// request on. Holds that couldn't be read are its 503, as authHeld
+		// answers then
+		if hw.failed() && (call.Usage.ErrType == heldErrType || call.Usage.ErrType == holdsUnreadErrType) {
+			try.Fail = failAuth
+			s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
+			if call.Usage.ErrType == holdsUnreadErrType {
 				if kept == nil || !kept.sent {
-					authHeldHeaders(w.Header(), h, now)
+					w.Header().Set("X-Should-Retry", "false")
 				}
-				failTo(w, kept, from, http.StatusTooManyRequests, authHeldSaid(h))
+				failTo(w, kept, from, http.StatusServiceUnavailable, call.Error)
 				break
 			}
+			until, _ := time.Parse(time.RFC3339, hw.header.Get(UserUntilHeader))
+			h := AuthHold{Until: until}
+			call.Told = "429 held until " + h.Until.UTC().Format(time.RFC3339)
+			if kept == nil || !kept.sent {
+				authHeldHeaders(w.Header(), h, authHoldClock())
+			}
+			failTo(w, kept, from, http.StatusTooManyRequests, authHeldSaid(h))
+			break
 		}
 		if last && len(briefLeft) > 0 && hw.failed() && !hw.refused && !hw.turnedAway && hw.mayAskAgain() &&
 			!routedThere(hw.header) {

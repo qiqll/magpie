@@ -308,6 +308,10 @@ func authHeldSaid(h AuthHold) string {
 // heldErrType is a held request's row's ErrType.
 const heldErrType = "user_held"
 
+// holdsUnreadErrType is the row's ErrType of a request refused as the
+// holds can't be read.
+const holdsUnreadErrType = "auth_holds_unread"
+
 // writeAuthHeld answers w as a held caller is told: 429 in the client's own
 // shape (Anthropic's rate_limit_error, OpenAI's rate_limit_exceeded),
 // Retry-After the seconds left and the user's limit headers, with the
@@ -344,7 +348,7 @@ func authHeld(next http.Handler) http.Handler {
 		case err != nil:
 			w.Header().Set("X-Should-Retry", "false")
 			writeError(w, proto, http.StatusServiceUnavailable, "magpie can't read who is held after authentication_failed ("+authHoldsPath()+"): no request is sent until it reads, or is removed")
-			authHeldRow(r, http.StatusServiceUnavailable, err.Error(), "auth_holds_unread", now)
+			authHeldRow(r, http.StatusServiceUnavailable, err.Error(), holdsUnreadErrType, now)
 		case held:
 			writeAuthHeld(w, proto, h, now)
 			authHeldRow(r, http.StatusTooManyRequests, authHeldSaid(h)+" (held after "+h.Provider+"@"+h.Account+" answered authentication_failed)", heldErrType, now)
