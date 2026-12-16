@@ -202,12 +202,13 @@ func withClaudeConv(ctx context.Context, conv string) context.Context {
 
 // compressWhence is what a compression's log says of the conversation, by
 // claude-affinity's record of the account that answered it last (T-360):
-// this account (whose run and saved session are gone, or the turn would go
-// on from them), another account, or none known. Before T-370 every one
-// was said to have "began elsewhere", the one this account had answered
-// all along too. It only words the log: such a conversation is compressed
-// all the same (T-370, the conservative choice), since what this account
-// was sent of it before may itself have been a summary.
+// this account (no run or saved session of it found for this turn: the
+// affinity key is not the key a run or session is found by), another
+// account, or none known. Before T-370 every one was said to have "began
+// elsewhere", the one this account had answered all along too. It only
+// words the log: such a conversation is compressed all the same (T-370,
+// the conservative choice), since what this account was sent of it before
+// may itself have been a summary.
 func compressWhence(ctx context.Context, p provider.Provider) string {
 	conv, _ := ctx.Value(claudeConvKey{}).(string)
 	if conv == "" {
@@ -218,7 +219,7 @@ func compressWhence(ctx context.Context, p provider.Provider) string {
 	case !ok:
 		return "with no record of the account that answered it"
 	case p.Account != nil && e.Provider == p.ID && strings.EqualFold(e.Account, p.Account.User):
-		return "this account answered before, with no run or saved session of it left here"
+		return "this account answered before, with no run or saved session of it found for this turn"
 	default:
 		return "last answered by another account"
 	}

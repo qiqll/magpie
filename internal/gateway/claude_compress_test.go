@@ -876,7 +876,8 @@ func TestClaudeCompressSaysWhoseConversationItWas(t *testing.T) {
 	for _, tc := range []struct {
 		name, answered, want string
 	}{
-		{"this account", "spare@example.com", "this account answered before, with no run or saved session of it left here"},
+		{"this account", "spare@example.com", "this account answered before, with no run or saved session of it found for this turn"},
+		{"this account, another case", "Spare@Example.com", "this account answered before, with no run or saved session of it found for this turn"},
 		{"another account", "gone@example.com", "last answered by another account"},
 		{"no record", "", "with no record of the account that answered it"},
 	} {
@@ -905,7 +906,7 @@ func TestClaudeCompressSaysWhoseConversationItWas(t *testing.T) {
 			if sent := u.sent(); len(sent) != 1 {
 				t.Fatalf("summarizer asked %d times, want 1: whose it was changes only the words", len(sent))
 			}
-			if tc.answered == "spare@example.com" && !strings.HasSuffix(runsOf(t, runs), "tok-spare") {
+			if strings.EqualFold(tc.answered, "spare@example.com") && !strings.HasSuffix(runsOf(t, runs), "tok-spare") {
 				t.Fatalf("runs %q: the turn wasn't put back on the account that answered it", runsOf(t, runs))
 			}
 			l := logged.String()
