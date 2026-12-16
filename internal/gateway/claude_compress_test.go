@@ -865,3 +865,56 @@ func TestCompressAppliesFromTheUsersThreshold(t *testing.T) {
 		})
 	}
 }
+
+// Through routing, a compression's log says whose the conversation was by
+// claude-affinity's record (T-370): the account the turn is put back on
+// answered it before (its run and session gone), another account did, or
+// none is known. Before, each was said to have "began elsewhere", the one
+// this account had answered all along too. Whose it was changes only the
+// words: the conversation is compressed all the same.
+func TestClaudeCompressSaysWhoseConversationItWas(t *testing.T) {
+	for _, tc := range []struct {
+		name, answered, want string
+	}{
+		{"this account", "spare@example.com", "this account answered before, with no run or saved session of it left here"},
+		{"another account", "gone@example.com", "last answered by another account"},
+		{"no record", "", "with no record of the account that answered it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runs := claudeSubscriptionFirstSays(t, firstAnswers)
+			u := summarizerOn(t)
+			sticks.Lock()
+			sticks.m = map[string]stick{}
+			sticks.from, sticks.mod = "", time.Time{}
+			sticks.Unlock()
+			forgetClaudeAffinityForTest()
+			t.Cleanup(forgetClaudeAffinityForTest)
+			h := http.Header{}
+			h.Set("x-claude-code-session-id", "s-370")
+			conv := claudeAffinityKey("claude-sonnet-5", h, nil)
+			if tc.answered != "" {
+				claudeAnswers(conv, "claude-sonnet-5", provider.Provider{ID: "claude", Account: &provider.Account{Agent: "claude", User: tc.answered}})
+			}
+			logged := keepLog(t)
+			s := New()
+			t.Cleanup(s.subscription.abortAll)
+			rec := postAt(s, "/v1/messages", fiveLongTurns("claude/claude-sonnet-5"), map[string]string{"x-claude-code-session-id": "s-370"})
+			if rec.Code != 200 || !strings.Contains(rec.Body.String(), "pong") {
+				t.Fatalf("%d %s", rec.Code, rec.Body.String())
+			}
+			if sent := u.sent(); len(sent) != 1 {
+				t.Fatalf("summarizer asked %d times, want 1: whose it was changes only the words", len(sent))
+			}
+			if tc.answered == "spare@example.com" && !strings.HasSuffix(runsOf(t, runs), "tok-spare") {
+				t.Fatalf("runs %q: the turn wasn't put back on the account that answered it", runsOf(t, runs))
+			}
+			l := logged.String()
+			if !strings.Contains(l, "claude: a conversation of ~") || !strings.Contains(l, tc.want) {
+				t.Fatalf("the compression's log doesn't say %q:\n%s", tc.want, l)
+			}
+			if strings.Contains(l, "began elsewhere") {
+				t.Fatalf("the log still says the conversation began elsewhere:\n%s", l)
+			}
+		})
+	}
+}

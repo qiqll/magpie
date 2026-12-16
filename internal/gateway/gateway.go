@@ -5690,7 +5690,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 					defer release()
 					defer hw.watch()()
 					defer notePhase(ctx, "upstream")()
-					call.Status, call.Error = s.attempt(hw, r.WithContext(ctx), from, c.p, c.model, attemptBody, &call)
+					// the conversation's claude-affinity key goes with it, so a
+					// compression says whose it was (compressWhence, T-370)
+					call.Status, call.Error = s.attempt(hw, r.WithContext(withClaudeConv(ctx, conv)), from, c.p, c.model, attemptBody, &call)
 				}()
 			}
 			stop()

@@ -1702,6 +1702,18 @@ conversation's keys — the next turn still finds this run rather than
 starting another. The turns after it go on in that run or its shelved
 session as any other's do. Off, and under the threshold, every request is as
 before.
+
+The log line of a compression says whose the conversation was
+(`compressWhence`, T-370), from claude-affinity's record (T-360), whose
+key routing passes to the try in its context (`withClaudeConv`): this
+account answered it before (its run and saved session gone, or the turn
+would have gone on from them), another account did, or no account is on
+record. Before, each was logged as having "began elsewhere". Only the
+words change: a conversation this account answered is compressed all the
+same, since what it was sent of it before may itself have been a summary,
+and the conversation whole would be what one account receiving it looks
+like. A group's turns carry no key and are logged as having no record.
+`TestClaudeCompressSaysWhoseConversationItWas`,
 `TestClaudeCompressesAConversationItNeverAnswered`,
 `TestClaudeCompressionFailureRefusesTheTurn`,
 `TestClaudeCompressionRefusesRatherThanTellItWhole`,

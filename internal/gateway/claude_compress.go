@@ -170,7 +170,7 @@ func (s *Server) compressForeign(ctx context.Context, req *Request, p provider.P
 		// is told the compressed conversation as one message (toldAs),
 		// never resumed on a session it wouldn't read
 		req.toldAs = opened.Messages
-		log.Printf("claude: a conversation of ~%dK tokens began elsewhere: %d messages summarized by %s, its last %d kept, told to this account as one message", conversationTokens(req)/1000, len(older), ref, len(recent))
+		log.Printf("claude: a conversation of ~%dK tokens %s: %d messages summarized by %s, its last %d kept, told to this account as one message", conversationTokens(req)/1000, compressWhence(ctx, p), len(older), ref, len(recent))
 		return nil, nil
 	}
 	from := replaySession(dirs, binary.inCtr(work), model, &opened) // flyingfish: claudectr
@@ -183,8 +183,45 @@ func (s *Server) compressForeign(ctx context.Context, req *Request, p provider.P
 		log.Printf("claude: the compressed conversation couldn't be written as a session; the account is told it as one message")
 		return nil, nil
 	}
-	log.Printf("claude: a conversation of ~%dK tokens began elsewhere: %d messages summarized by %s, its last %d kept, for this account to go on from", conversationTokens(req)/1000, len(older), ref, len(recent))
+	log.Printf("claude: a conversation of ~%dK tokens %s: %d messages summarized by %s, its last %d kept, for this account to go on from", conversationTokens(req)/1000, compressWhence(ctx, p), len(older), ref, len(recent))
 	return from, nil
+}
+
+// claudeConvKey is the context's claude-affinity key of the turn's
+// conversation (claudeAffinityKey), as routing made it.
+type claudeConvKey struct{}
+
+// withClaudeConv is ctx carrying conv, the turn's claude-affinity key; ctx
+// as it is when there is none.
+func withClaudeConv(ctx context.Context, conv string) context.Context {
+	if conv == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, claudeConvKey{}, conv)
+}
+
+// compressWhence is what a compression's log says of the conversation, by
+// claude-affinity's record of the account that answered it last (T-360):
+// this account (whose run and saved session are gone, or the turn would go
+// on from them), another account, or none known. Before T-370 every one
+// was said to have "began elsewhere", the one this account had answered
+// all along too. It only words the log: such a conversation is compressed
+// all the same (T-370, the conservative choice), since what this account
+// was sent of it before may itself have been a summary.
+func compressWhence(ctx context.Context, p provider.Provider) string {
+	conv, _ := ctx.Value(claudeConvKey{}).(string)
+	if conv == "" {
+		return "with no record of the account that answered it"
+	}
+	e, ok := claudeAnswered(conv)
+	switch {
+	case !ok:
+		return "with no record of the account that answered it"
+	case p.Account != nil && e.Provider == p.ID && strings.EqualFold(e.Account, p.Account.User):
+		return "this account answered before, with no run or saved session of it left here"
+	default:
+		return "last answered by another account"
+	}
 }
 
 // userTurnStart is where the turns kept as they were begin in msgs: the
