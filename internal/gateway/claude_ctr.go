@@ -7,6 +7,8 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -446,8 +448,10 @@ func init() { provider.ClaudeAuthStatusInCtrVia(ctrAuthStatus) }
 // account's, provider.ViaLogin) and never past the user's region hold.
 // An account with no container here, or one that can't be made or
 // doesn't answer, is an error: it is never asked of this machine's
-// Claude Code instead (T-371). It is given wait once its container is
-// up. A non-zero exit is an *exec.ExitError, out holding what it printed.
+// Claude Code instead (T-371). It is given wait once its container is up
+// and it has its room there (claudeRoomT, as a warm-up takes it). A
+// non-zero exit is an *exec.ExitError, out holding what it printed;
+// docker's own (125-127) with no JSON printed is an error.
 func ctrAuthStatus(ctx context.Context, configDir string, wait time.Duration) ([]byte, error) {
 	t, err := ctrFor(configDir)
 	if err != nil {
@@ -465,10 +469,11 @@ func ctrAuthStatus(ctx context.Context, configDir string, wait time.Duration) ([
 		return nil, err
 	}
 	defer os.RemoveAll(tmp)
-	// the wait starts once the container is up: making one takes longer
-	ctx, cancel := context.WithTimeout(ctx, wait)
-	defer cancel()
-	cmd := binary.command(ctx, "auth", "status", "--json")
+	// the run's own wait starts once it has its room: the container's
+	// making, the proxy and the room are the caller's ctx's
+	run, stop := context.WithCancel(ctx)
+	defer stop()
+	cmd := binary.command(run, "auth", "status", "--json")
 	cmd.Dir = tmp
 	cmd.Stdin = strings.NewReader("")
 	env, err := binary.proxied(ctx, cleanClaudeEnv(os.Environ()))
@@ -478,9 +483,27 @@ func ctrAuthStatus(ctx context.Context, configDir string, wait time.Duration) ([
 	cmd.Env = binary.env(env, configDir)
 	var out strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &out
-	err = runClaudeTree(ctx, cmd, "a Claude Code auth status at a lapse")
-	if ctx.Err() != nil {
+	const what = "a Claude Code auth status at a lapse"
+	room, err := roomForCmd(cmd).take(ctx, what)
+	if err != nil {
+		return nil, fmt.Errorf("no room in its container: %w", err)
+	}
+	defer room(false)
+	timer := time.AfterFunc(wait, stop)
+	defer timer.Stop()
+	tree, err := proc.StartTree(cmd)
+	if err != nil {
+		return nil, err
+	}
+	err = tree.Wait()
+	if run.Err() != nil {
 		return nil, fmt.Errorf("no answer in %s", wait)
+	}
+	// docker's own exit codes (the shim's exec failed, its container gone
+	// since Ensure) are no answer of Claude Code's
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() >= 125 && exit.ExitCode() <= 127 && !json.Valid([]byte(strings.TrimSpace(out.String()))) {
+		return nil, fmt.Errorf("its container's run failed (exit %d): %s", exit.ExitCode(), clip(strings.TrimSpace(out.String())))
 	}
 	return []byte(out.String()), err
 }

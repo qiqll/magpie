@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/claudectr"
 	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/testenv"
 )
@@ -169,4 +170,43 @@ func TestClaudeLapseAuthStatusNoContainerOnHost(t *testing.T) {
 	if asked.n != 0 {
 		t.Fatal("a container was asked for an account with none")
 	}
+}
+
+// On a host that runs no containers, an account the file runs in its
+// container is still asked there (its runs are refused, Ensure says why),
+// never of this machine's Claude Code (T-371 review M1).
+func TestClaudeLapseAuthStatusContainerOnAnyHost(t *testing.T) {
+	home := claudeHome(t)
+	mark := hostClaudeNotRun(t, home)
+	ctrContainers(t, `{"enabled": true, "accounts": {"dir@example.com": {"enabled": true}}}`)
+	was := claudectr.HostOK
+	claudectr.HostOK = false
+	t.Cleanup(func() { claudectr.HostOK = was })
+	fakeCtrStatus(t, "", errors.New("claude-ctr: containers run on a Linux host only"))
+	buf := ctrLapse(t, home)
+	logSays(t, buf, `auth status at lapse: unknown (not asked in its container: "claude-ctr: containers run on a Linux host only")`)
+	endReadsOut(t, "after the lapse")
+	if _, err := os.Stat(mark); err == nil {
+		t.Fatal("this machine's Claude Code was asked for an account in its container")
+	}
+}
+
+// A container still being made past the lapse's bound is said as such, and
+// the log's ask ends at the bound, not when the container does.
+func TestClaudeLapseAuthStatusContainerSlow(t *testing.T) {
+	home := claudeHome(t)
+	hostClaudeNotRun(t, home)
+	ctrContainers(t, `{"enabled": true, "accounts": {"dir@example.com": {"enabled": true}}}`)
+	wasWait := claudeLapseCtrWait
+	claudeLapseCtrWait = 50 * time.Millisecond
+	release := make(chan struct{})
+	wasHook := claudeCtrAuthStatus
+	ClaudeAuthStatusInCtrVia(func(context.Context, string, time.Duration) ([]byte, error) {
+		<-release // making the container ignores ctx, as Ensure's lock does
+		return nil, errors.New("too late")
+	})
+	t.Cleanup(func() { close(release); claudeLapseCtrWait, claudeCtrAuthStatus = wasWait, wasHook })
+	buf := ctrLapse(t, home)
+	logSays(t, buf, "auth status at lapse: unknown (no answer in its container in 50ms: it was still being made or started)")
+	endReadsOut(t, "after the lapse")
 }

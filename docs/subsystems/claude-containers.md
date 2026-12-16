@@ -71,14 +71,19 @@ Claude Code instead** (the owner's call, 2026-12-07).
 
 The same holds for the `claude auth status --json` a lapse's log asks
 (T-371, `logClaudeLapseFacts`): for a saved account whose folder runs in
-a container (`claudeDirRunsInCtr`), provider asks it through
-`ClaudeAuthStatusInCtrVia`, which the gateway sets to `ctrAuthStatus`:
-the container's Claude Code, through the shim, in the account's run
-folder, through the account's proxy and the region hold, given 5s once
-the container is up. A container not up, a `claude-containers.json` that
-can't be read, or no gateway here to run the containers, logs `unknown`
-with why; the host's Claude Code is asked only for an account with no
-container (`TestClaudeLapseAuthStatusContainerNotUp`,
+a container (`claudeDirRunsInCtr`: the file alone, whatever the host, as
+`ctrFor` reads it), provider asks it through `ClaudeAuthStatusInCtrVia`,
+which the gateway sets to `ctrAuthStatus`: the container's Claude Code,
+through the shim, in the account's run folder, through the account's
+proxy and the region hold. Claude Code is given 5s once the container is
+up and the ask has its room there; the log's wait for the whole, the
+container's making included, ends at 2 minutes. A container not up
+(on a host that runs none too), docker's own exit (125-127), a
+`claude-containers.json` that can't be read, or no gateway here to run
+the containers, logs `unknown` with why; the host's Claude Code is asked
+only for an account with no container
+(`TestClaudeLapseAuthStatusContainerNotUp`,
+`TestClaudeLapseAuthStatusContainerOnAnyHost`,
 `TestCtrAuthStatusAtLapseNeverOnThisMachine`).
 
 `Ensure` (`internal/claudectr/docker.go`), one at a time per container:

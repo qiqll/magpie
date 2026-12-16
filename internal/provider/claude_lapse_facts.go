@@ -188,13 +188,18 @@ func ClaudeAuthStatusInCtrVia(f func(ctx context.Context, configDir string, wait
 	claudeCtrAuthStatus = f
 }
 
+// ClaudeAuthStatusInCtrSet is whether ClaudeAuthStatusInCtrVia was set:
+// the gateway's test that it does.
+func ClaudeAuthStatusInCtrSet() bool { return claudeCtrAuthStatus != nil }
+
 // claudeDirRunsInCtr is whether the saved account whose config directory
-// is dir runs in a container of its own here (claudectr); err is a
-// claude-containers.json that can't be read, where its runs go unknown.
+// is dir runs in a container of its own (claudectr), as the gateway's
+// claudeBinaryIn reads it: claude-containers.json alone, whatever the
+// host. On a host that runs no containers such an account's runs are
+// refused (Ensure), so its lapse is never asked of this machine's Claude
+// Code either. err is a file that can't be read, where its runs go
+// unknown.
 func claudeDirRunsInCtr(dir string) (bool, error) {
-	if !claudectr.HostOK {
-		return false, nil
-	}
 	c, err := claudectr.Load()
 	if err != nil {
 		return false, err
@@ -215,15 +220,28 @@ func claudeCtrStatusAsk(user, dir string) (ask func() string, said string) {
 	return func() string {
 		ctx, cancel := context.WithTimeout(ViaLogin(context.Background(), "claude", user), claudeLapseCtrWait)
 		defer cancel()
-		out, err := run(ctx, dir, claudeLapseStatusWait)
-		var exit *exec.ExitError
-		switch {
-		case ctx.Err() != nil:
-			return fmt.Sprintf(": unknown (no answer in its container in %s)", claudeLapseCtrWait)
-		case err != nil && !errors.As(err, &exit):
-			return ": unknown (not asked in its container: " + logReason(err.Error()) + ")"
+		type answer struct {
+			out []byte
+			err error
 		}
-		return claudeStatusSaid(out, err)
+		// making or starting the container waits on it, past ctx: the
+		// log says so at the bound and the ask ends on its own
+		got := make(chan answer, 1)
+		go func() {
+			out, err := run(ctx, dir, claudeLapseStatusWait)
+			got <- answer{out, err}
+		}()
+		var a answer
+		select {
+		case a = <-got:
+		case <-ctx.Done():
+			return fmt.Sprintf(": unknown (no answer in its container in %s: it was still being made or started)", claudeLapseCtrWait)
+		}
+		var exit *exec.ExitError
+		if a.err != nil && !errors.As(a.err, &exit) {
+			return ": unknown (not asked in its container: " + logReason(a.err.Error()) + ")"
+		}
+		return claudeStatusSaid(a.out, a.err)
 	}, ""
 }
 

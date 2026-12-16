@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -23,7 +24,9 @@ import (
 
 	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/claudectr"
+	"github.com/yetone/magpie/internal/egress"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/testenv"
 )
 
@@ -646,12 +649,53 @@ func TestCtrAuthStatusAtLapseRunsInTheContainer(t *testing.T) {
 	if args := readFile(t, filepath.Join(dir, "args")); args != claudectr.ExecCommand+"\n--\n"+tg.Claude+"\nauth\nstatus\n--json\n" {
 		t.Fatalf("auth status didn't run in the container: %q", args)
 	}
-	if env := readFile(t, filepath.Join(dir, "env")); !strings.Contains(env, claudectr.ShimEnv+"=") || !strings.Contains(env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1") {
+	env := readFile(t, filepath.Join(dir, "env"))
+	if !strings.Contains(env, claudectr.ShimEnv+"=") || !strings.Contains(env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1") {
 		t.Fatalf("the shim isn't told its container, or traffic isn't off:\n%s", env)
+	}
+	// its only way out is magpie's proxy, as a run's (ctrProxied)
+	if !strings.Contains(env, "HTTPS_PROXY=http://") || !strings.Contains(env, "@host.docker.internal:") {
+		t.Fatalf("auth status isn't given magpie's proxy:\n%s", env)
 	}
 	pwd := strings.TrimSpace(readFile(t, filepath.Join(dir, "pwd")))
 	if root := evalSymlinks(tg.RunRoot); !strings.HasPrefix(pwd, root+string(filepath.Separator)) {
 		t.Fatalf("auth status worked in %s, not under %s", pwd, root)
+	}
+	if !provider.ClaudeAuthStatusInCtrSet() {
+		t.Fatal("provider isn't told how a lapse's auth status runs in a container")
+	}
+}
+
+// The user's region hold keeps a lapse's auth status in a container from
+// going out, as it does a run's: no Claude Code starts.
+func TestCtrAuthStatusAtLapseHeldByRegion(t *testing.T) {
+	tg, dir := ctrBox(t)
+	regionLookedUp(t, "CN")
+	if err := settings.Save(settings.Settings{ClaudeRegionHold: true}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = settings.Save(settings.Settings{}) })
+	if _, err := ctrAuthStatus(context.Background(), tg.ConfigDir, 5*time.Second); err == nil || !strings.Contains(err.Error(), egress.HeldWords) {
+		t.Fatalf("held: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "args")); err == nil {
+		t.Fatal("Claude Code started for a held auth status")
+	}
+}
+
+// docker's own failure (exit 125-127, no JSON) is no answer of Claude
+// Code's: an error, not an exit code the log reads as Claude Code's.
+func TestCtrAuthStatusAtLapseDockerFailure(t *testing.T) {
+	tg, dir := ctrBox(t)
+	testenv.Program(t, ctrShim, "#!/bin/sh\nprintf '%s\\n' \"$@\" > "+dir+"/args\necho 'Error response from daemon: No such container'\nexit 125\n")
+	if _, err := ctrAuthStatus(context.Background(), tg.ConfigDir, 5*time.Second); err == nil || !strings.Contains(err.Error(), "its container's run failed (exit 125)") {
+		t.Fatalf("docker failure: %v", err)
+	}
+	testenv.Program(t, ctrShim, "#!/bin/sh\necho '{\"loggedIn\": false}'\nexit 1\n")
+	out, err := ctrAuthStatus(context.Background(), tg.ConfigDir, 5*time.Second)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), "loggedIn") {
+		t.Fatalf("Claude Code's own exit: %q %v", out, err)
 	}
 }
 
