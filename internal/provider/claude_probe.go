@@ -49,7 +49,7 @@ func (p Provider) testClaude(ctx context.Context, model string) Result {
 	}
 	start := time.Now()
 	version := ClaudeLoginVersion(p.Account.User)
-	err = claudeCLIProbe(probelog.Taken(ctx), dir, model)
+	err = claudeCLIProbe(withClaudeAccount(probelog.Taken(ctx), p.Account.User), dir, model)
 	r.Millis = time.Since(start).Milliseconds()
 	// Claude Code sent it, not a client of magpie's: written down from
 	// what it came to

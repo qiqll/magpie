@@ -193,3 +193,42 @@ func TestInstalledVersion(t *testing.T) {
 		}
 	}
 }
+
+// VersionRead reads the version where Claude Code is installed, running
+// nothing: a log line asking a run's version uses it, never --version, so
+// a test's stand-in program is not run (T-388).
+func TestClaudeLogVersionReadRunsNothing(t *testing.T) {
+	root := t.TempDir()
+	native := filepath.Join(root, "versions", "2.1.337")
+	if err := os.MkdirAll(filepath.Dir(native), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(native, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	npmDir := filepath.Join(root, "node_modules", "@anthropic-ai", "claude-code")
+	if err := os.MkdirAll(npmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	npm := filepath.Join(npmDir, "cli.js")
+	if err := os.WriteFile(npm, []byte("#!/usr/bin/env node\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(npmDir, "package.json"), []byte(`{"version":"2.1.316"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plain := filepath.Join(root, "claude")
+	if err := os.WriteFile(plain, []byte("#!/bin/sh\necho 9.9.9\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ path, want string }{
+		{native, "2.1.337"},
+		{npm, "2.1.316"},
+		{plain, ""},
+		{"", ""},
+	} {
+		if got := VersionRead(c.path); got != c.want {
+			t.Errorf("VersionRead(%q) = %q, want %q", c.path, got, c.want)
+		}
+	}
+}

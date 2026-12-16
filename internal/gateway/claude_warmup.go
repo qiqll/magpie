@@ -64,11 +64,13 @@ func askClaude(ctx context.Context, configDir, model string) error {
 	cmd := binary.command(ctx, claudeWarmArgs(model)...)
 	cmd.Dir = tmp
 	cmd.Stdin = strings.NewReader("hi")
-	env, err := binary.proxied(ctx, cleanClaudeEnv(os.Environ()))
+	baseEnv := cleanClaudeEnv(os.Environ())
+	env, err := binary.proxied(ctx, baseEnv)
 	if err != nil {
 		return err
 	}
 	cmd.Env = binary.env(env, configDir)
+	logClaudeRun(ctx, "test", claudeRunAccount(ctx, configDir, ""), binary, baseEnv)
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	runErr := runClaudeTree(ctx, cmd, "a Claude Code test on "+model)
@@ -107,7 +109,8 @@ func askClaudeTUI(ctx context.Context, binary claudeCLI, configDir, model string
 		return err
 	}
 	cmd.Dir = work
-	env, err := binary.proxied(ctx, cleanClaudeEnv(os.Environ()))
+	baseEnv := cleanClaudeEnv(os.Environ())
+	env, err := binary.proxied(ctx, baseEnv)
 	if err != nil {
 		return err
 	}
@@ -116,6 +119,7 @@ func askClaudeTUI(ctx context.Context, binary claudeCLI, configDir, model string
 	env = append(env, claudeBypassEnv(true, configDir)...)
 	env = append(env, helperDeadline(ctx)...)
 	cmd.Env = binary.tuiEnv(binary.env(binary.asRoot(env), configDir), configDir)
+	logClaudeRun(ctx, "test", claudeRunAccount(ctx, configDir, ""), binary, baseEnv)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -208,11 +212,13 @@ func claudeUsage(ctx context.Context, configDir string) (string, error) {
 	cmd := binary.command(ctx, claudeUsageArgs()...)
 	cmd.Dir = tmp
 	cmd.Stdin = strings.NewReader("")
-	env, err := binary.proxied(ctx, claudeUsageEnv())
+	baseEnv := claudeUsageEnv()
+	env, err := binary.proxied(ctx, baseEnv)
 	if err != nil {
 		return "", err
 	}
 	cmd.Env = binary.env(env, configDir)
+	logClaudeRun(ctx, "usage", claudeRunAccount(ctx, configDir, ""), binary, baseEnv)
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	runErr := runClaudeTree(ctx, cmd, "a Claude Code /usage read")

@@ -21,6 +21,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -147,6 +148,7 @@ func claudeAnswers(conv, model string, p provider.Provider) {
 	now := time.Now()
 	claudeAffinity.Lock()
 	loadClaudeAffinity()
+	was, had := claudeAffinity.m[conv]
 	claudeAffinity.m[conv] = claudeAffinityEntry{Provider: p.ID, Account: p.Account.User, Model: model, At: now}
 	if len(claudeAffinity.m) > claudeAffinityKept {
 		// the expired first, then the oldest, so the file stays bounded
@@ -169,6 +171,9 @@ func claudeAnswers(conv, model string, p provider.Provider) {
 		}
 	}
 	claudeAffinity.Unlock()
+	if had && was.Account != "" && !(was.Provider == p.ID && strings.EqualFold(was.Account, p.Account.User)) {
+		log.Printf("claude: conversation's account switched from=%s to=%s", provider.LogName(was.Account), provider.LogName(p.Account.User))
+	}
 	noteClaudeAffinity()
 }
 

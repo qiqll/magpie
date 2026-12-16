@@ -125,6 +125,32 @@ func installedVersion(path string) string {
 	return ""
 }
 
+// VersionRead is the version of the Claude Code at path as where it is
+// installed says, running nothing (its --version isn't asked): an npm
+// install's package.json or shim, the native installer's
+// versions/<version>, a Homebrew cask's Caskroom, or a build magpie
+// downloaded (Downloaded). "" when none of them says. A log line asking
+// a run's version uses it, so the read never runs a program.
+func VersionRead(path string) string {
+	if path == "" {
+		return ""
+	}
+	if v := semverOf(installedVersion(path)); v != "" {
+		return v
+	}
+	if p, v := Downloaded(); p != "" {
+		if filepath.Clean(p) == filepath.Clean(path) {
+			return v
+		}
+		if a, err := os.Stat(p); err == nil {
+			if b, err := os.Stat(path); err == nil && os.SameFile(a, b) {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
 // VersionOf is the version of the Claude Code at path, as `claude
 // --version` says it (proc.Version, which reads an npm install's
 // package.json rather than run it), "" when it can't be read. Own asks it

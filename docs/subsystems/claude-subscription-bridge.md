@@ -2831,6 +2831,33 @@ waiting let go first (`trimShelf`).
 two refusals, a restart, then the turn resumes the cut session told the
 turn alone), `TestQuotaShelfFor`.
 
+## What app.log says of a Claude Code run (T-388)
+
+Each Claude Code run writes one line as it starts (`logClaudeRun`,
+`internal/gateway/claude_runlog.go`): the account it is for, where it runs
+(a container's name or `host`), the proxy it exits through with no login
+or `direct`, and the Claude Code it starts with its path and version:
+`claude: run kind=turn account=a@example.com where=container:magpie-claude-<key> proxy=http://proxy:3128 claude=… version=2.1.337`.
+`kind` is `turn` for a bridge run (`startRun`), `test` for a one-off
+(`askClaude`, `askClaudeTUI`) and `usage` for a `/usage` read. The proxy
+comes from `netproxy.EnvSaid` on the run's own environment; a login, a
+query or a value that still looks like a credential is `unknown`, as is a
+proxy or version that can't be read. The account is the owner's on a turn,
+`provider.ClaudeAccountInCtx` on a provider callback (a warm-up, model
+test or `/usage` read), or the saved account whose config directory it is
+(`ClaudeAccountInDir`). A Claude account added logs where it lands
+(`logClaudeSignIn`: `claude: sign-in account=… where=container:…|host`),
+and a switch says from and to (`logClaudeSwitch`: `claude: switch account
+from=… to=…`); a conversation whose account changes logs the same
+(`claudeAnswers`). No line holds a proxy login, a token or a user's home
+folder (the path goes through `logSafe`).
+`TestClaudeRunLogProxyIsRedactedOrUnknown`, `TestClaudeRunLogVersion`,
+`TestClaudeRunLogNamesAccountWhereProxyAndVersion` and
+`TestClaudeRunLogAffinitySwitchSaysFromTo` (`internal/gateway/claude_runlog_test.go`)
+and `TestClaudeSignInLogsWhereItLands`, `TestClaudeSwitchLogsFromTo` and
+`TestClaudeRunLogAccountInDirAndCtx` (`internal/provider/claude_runlog_test.go`)
+exercise it.
+
 ## Verification
 
 ```sh
@@ -2855,6 +2882,9 @@ go test -race -tags nogui ./internal/gateway/ -run 'TestClaudeCompact|TestMovedS
 go test ./internal/claudetui/ -run 'TestShimCompact' -count=1
 go test -tags nogui ./internal/gateway/ -run 'TestClaudeAnswerAfterTheRunEnded|TestClaudeEndedRuns|TestClaudeTurnSentAgain|TestClaudeBranchFor' -count=1
 go test -tags nogui ./internal/gateway/ -run 'TestClaudeConversationGoesBackToItsAccountAfterARestart|TestClaudeAccountRemovedGoesOnElsewhere|TestClaudeAffinity' -count=1
+go test -tags nogui ./internal/gateway/ -run 'TestClaudeRunLogProxyIsRedactedOrUnknown|TestClaudeRunLogVersion|TestClaudeRunLogNamesAccountWhereProxyAndVersion|TestClaudeRunLogAffinitySwitchSaysFromTo' -count=1
+go test ./internal/provider/ -run 'TestClaudeSignInLogsWhereItLands|TestClaudeSwitchLogsFromTo|TestClaudeRunLogAccountInDirAndCtx' -count=1
+go test ./internal/claudecode/ -run '^TestClaudeLogVersionReadRunsNothing$' -count=1
 ```
 
 `claude_rewritten_test.go` has a case for each relaxation and one for each

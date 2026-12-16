@@ -1650,6 +1650,7 @@ func switchLoginBy(agent, user string, byMagpie bool) error {
 		noteCodexSwitchBy(from, user, byMagpie)
 	}
 	if err == nil && agent == "claude" {
+		logClaudeSwitch(from, user)
 		// the account's own way out goes with it (#1807)
 		if p, perr := SyncClaudeProxyEnv(user); perr != nil {
 			log.Printf("claude: writing %s's proxy to settings.json: %v", user, perr)

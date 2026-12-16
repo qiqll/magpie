@@ -1376,7 +1376,8 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 		cmd = binary.command(context.Background(), args...)
 	}
 	cmd.Dir = work
-	env, err := binary.proxied(ctx, claudeRunEnv(os.Environ(), prefix.runTTL()))
+	baseEnv := claudeRunEnv(os.Environ(), prefix.runTTL())
+	env, err := binary.proxied(ctx, baseEnv)
 	if err != nil {
 		cleanup()
 		return nil, nil, err
@@ -1489,6 +1490,9 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 	}
 	err = run.launch()
 	launched = err == nil
+	if launched {
+		logClaudeRun(ctx, "turn", claudeRunAccount(ctx, configDir, owner), binary, baseEnv)
+	}
 	_, _ = stdoutW.Close(), stderrW.Close() // Claude Code has its own
 	if err != nil {
 		_, _ = stdout.Close(), stderr.Close()

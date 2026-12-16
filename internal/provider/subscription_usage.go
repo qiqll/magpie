@@ -1067,7 +1067,7 @@ func claudeWindows(ctx context.Context, user string, active bool) ([]QuotaWindow
 	var ws []QuotaWindow
 	var err error
 	if active {
-		ws, err = readClaudeUsage(ctx, "")
+		ws, err = readClaudeUsage(withClaudeAccount(ctx, user), "")
 	} else {
 		ws, err = readSavedClaudeUsage(ctx, user)
 		if alive != nil {

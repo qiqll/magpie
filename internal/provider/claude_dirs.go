@@ -316,7 +316,7 @@ func readSavedClaudeUsage(ctx context.Context, user string) ([]QuotaWindow, erro
 	}
 	err := inSavedClaudeDir(user, func(dir string) error {
 		var err error
-		ws, err = readClaudeUsage(ViaLogin(ctx, "claude", user), dir)
+		ws, err = readClaudeUsage(withClaudeAccount(ViaLogin(ctx, "claude", user), user), dir)
 		return err
 	})
 	return ws, err

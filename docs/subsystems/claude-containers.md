@@ -532,6 +532,10 @@ Were it Claude Code's own, it would run on this machine and in no
 container (`AgentsOwn`), so the first account signed in in container mode
 was the one account the containers never covered. An account the file
 already names keeps its entry, on or off: that is the user's own setting.
+The sign-in logs where the account lands in app.log (`logClaudeSignIn`,
+`internal/provider/claude_runlog.go`: `claude: sign-in account=… where=container:<container name>|host`),
+and each run line the gateway writes names the account's container
+(`where=container:<name>`, see [Claude subscription bridge](claude-subscription-bridge.md#what-applog-says-of-a-claude-code-run-t-388)).
 
 The entry is written before the account is saved, and failing to write it
 makes the sign-in fail with nothing saved: a file that can't be read is an
