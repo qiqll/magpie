@@ -32,8 +32,9 @@ const (
 
 // compressSaid opens the compressed session, before the summary: the
 // account's run is told what it is going on from, as Claude Code's own
-// compaction tells it.
-const compressSaid = "This conversation began before this account saw it; what came before is summarized below, the most recent turns follow as they were. Go on from it.\n\n"
+// compaction tells it, without saying whose account saw the conversation
+// before (T-380).
+const compressSaid = "The earlier part of this conversation is summarized below; the most recent turns follow as they were. Go on from it.\n\n"
 
 // compressApplies says whether a turn is to be compressed: the switch is
 // on with a model to ask, the account is a subscription's, the client

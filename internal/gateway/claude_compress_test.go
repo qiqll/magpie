@@ -315,7 +315,7 @@ func TestClaudeCompressionOnAPrintTurn(t *testing.T) {
 		if i := strings.Index(l, "told "); i >= 0 {
 			told = l[i:]
 		}
-		if !strings.Contains(told, "This conversation began before this account saw it") {
+		if !strings.Contains(told, "The earlier part of this conversation is summarized below") {
 			t.Fatalf("the -p run was not told the compressed conversation:\n%.600s", told)
 		}
 		if strings.Contains(told, "t1:") || strings.Contains(told, "t2:") {
@@ -356,7 +356,7 @@ func TestClaudeCompressionToldAsOneMessageKeepsTheRun(t *testing.T) {
 		t.Fatalf("%d runs, want 1", len(runs))
 	}
 	for _, l := range runs {
-		if !strings.Contains(l, "This conversation began before this account saw it") {
+		if !strings.Contains(l, "The earlier part of this conversation is summarized below") {
 			t.Fatalf("the run was not told the compressed conversation:\n%.600s", l)
 		}
 	}
