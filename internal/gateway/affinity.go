@@ -1281,8 +1281,17 @@ func policyBelow(k convCaps, hard int) bool {
 // (hardCapSpare, T-349). The caller asks holdsConversations first.
 func hardCapLeft(key string, cs []candidate, pl planned, hard int) ([]candidate, planned, convCaps) {
 	k := convCaps{hard: hard}
-	if len(cs) == 0 || len(pl.order) < len(cs) {
+	if len(cs) == 0 {
 		return cs, pl, convCaps{}
+	}
+	if len(pl.order) < len(cs) {
+		// a planned order shorter than the candidates (a path that added a
+		// candidate without its weight): every candidate is still held to
+		// its cap, the missing ones with no weight of their own, never
+		// left out of the count (T-375)
+		order := make([]Weighed, len(cs))
+		copy(order, pl.order)
+		pl.order = order
 	}
 	// each one's cap, read before sticks is locked: providers.json is read
 	// for a policy's, and a read waits for files where nothing under this

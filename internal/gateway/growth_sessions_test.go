@@ -235,6 +235,40 @@ func TestGrowthSessionsCapCountsAConversationStillOut(t *testing.T) {
 	}
 }
 
+// A planned order shorter than the candidates holds them to their caps all
+// the same (T-375): an account already at its cap is left out, never let
+// through as if it had none.
+func TestGrowthSessionsCapWithShortPlannedOrder(t *testing.T) {
+	codexSignedIn(t, "spare@example.com")
+	growthDefault(t)
+	provider.All()
+	growthSessionsDefault(t, new(1))
+	usedAgo(t, "codex", "spare@example.com", 24*time.Hour)
+	me := provider.Provider{ID: "codex", Account: &provider.Account{User: "me@example.com"}}
+	spare := provider.Provider{ID: "codex", Account: &provider.Account{User: "spare@example.com"}}
+	cs := []candidate{{p: me, model: "gpt-5.5", rest: "codex@me@example.com"}, {p: spare, model: "gpt-5.5", rest: "codex@spare@example.com"}}
+	t.Cleanup(func() {
+		sticks.Lock()
+		for _, k := range []string{"t375|a", "t375|b"} {
+			delete(sticks.opening, k)
+			delete(sticks.m, k)
+		}
+		sticks.Unlock()
+	})
+	who := func(cs []candidate) (out []string) {
+		for _, c := range cs {
+			out = append(out, c.who())
+		}
+		return out
+	}
+	if got, _, _ := hardCapLeft("t375|a", cs, planned{}, 0); !slices.Equal(who(got), []string{"codex@me@example.com", "codex@spare@example.com"}) {
+		t.Fatalf("a short order, the first: %v", who(got))
+	}
+	if got, _, _ := hardCapLeft("t375|b", cs, planned{}, 0); !slices.Equal(who(got), []string{"codex@spare@example.com"}) {
+		t.Fatalf("a short order, the second: %v", who(got))
+	}
+}
+
 // A subagent's first request goes with its lead, never off it: it is part
 // of the session's conversation, and moving it would split the session
 // over two accounts and write its prompt's cache twice (T-335).
