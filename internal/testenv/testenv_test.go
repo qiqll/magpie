@@ -129,3 +129,39 @@ func TestRemoveTouchesOnlyItsOwn(t *testing.T) {
 		t.Errorf("remove deleted a folder it didn't make: %v", err)
 	}
 }
+
+// DropRealTools hides the machine's agent CLIs from PATH but keeps the
+// other tools sharing their folder (T-379 review): a real claude and a
+// docker in one folder leave docker found, claude the stand-in.
+func TestDropRealToolsKeepsOtherTools(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("links need a privilege on Windows")
+	}
+	stand, real := t.TempDir(), t.TempDir()
+	if err := StandIns(stand, tools); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"claude", "docker"} {
+		if err := os.WriteFile(filepath.Join(real, n), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", stand+string(os.PathListSeparator)+real)
+	if err := DropRealTools(stand); err != nil {
+		t.Fatal(err)
+	}
+	dirs := filepath.SplitList(os.Getenv("PATH"))
+	for _, d := range dirs {
+		if d == real {
+			t.Fatalf("the real folder stays on PATH: %v", dirs)
+		}
+	}
+	if p, err := exec.LookPath("docker"); err != nil {
+		t.Fatalf("docker hidden with claude: %v", err)
+	} else if filepath.Dir(p) == real {
+		t.Fatalf("docker found in the real folder: %s", p)
+	}
+	if p, err := exec.LookPath("claude"); err != nil || filepath.Dir(p) != stand {
+		t.Fatalf("claude is %q (%v), not the stand-in in %s", p, err, stand)
+	}
+}

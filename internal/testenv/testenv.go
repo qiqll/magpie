@@ -214,17 +214,24 @@ var tools = []string{"security", "secret-tool", "claude", "codex", "cursor-agent
 // discovery asks each candidate its version, running it: T-295, T-379).
 var agentTools = []string{"claude", "codex", "cursor-agent", "devin", "grok", "kiro-cli", "opencode", "hermes"}
 
-// DropRealTools takes off PATH every folder after bin that holds one of
-// the machine's own agent CLIs: a test's own fake (put first by the test)
-// and the failing stand-ins stay the only ones found.
+// DropRealTools takes the machine's own agent CLIs off PATH behind bin: a
+// test's own fake (put first by the test) and the failing stand-ins stay
+// the only ones found. A folder holding one of them is replaced on PATH
+// by a shadow folder of links to everything else in it, so other tools
+// beside it (docker, python, git) stay found (T-379 review). Where links
+// can't be made the folder is left off PATH instead.
 func DropRealTools(bin string) error {
 	dirs := filepath.SplitList(os.Getenv("PATH"))
 	kept := make([]string, 0, len(dirs))
+	parent := filepath.Dir(bin)
 	for _, d := range dirs {
 		if d == "" {
 			continue
 		}
 		if d != bin && dirHasAgentTool(d) {
+			if s, err := shadowDir(d, parent); err == nil {
+				kept = append(kept, s)
+			}
 			continue
 		}
 		kept = append(kept, d)
@@ -234,14 +241,51 @@ func DropRealTools(bin string) error {
 
 // dirHasAgentTool is whether dir holds one of agentTools.
 func dirHasAgentTool(dir string) bool {
-	for _, name := range agentTools {
-		for _, n := range []string{name, name + ".exe", name + ".cmd"} {
-			if fi, err := os.Stat(filepath.Join(dir, n)); err == nil && !fi.IsDir() {
-				return true
-			}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if agentToolName(e.Name()) {
+			return true
 		}
 	}
 	return false
+}
+
+// agentToolName is whether name is one of agentTools, as a program on
+// this OS names it.
+func agentToolName(name string) bool {
+	lower := strings.ToLower(name)
+	for _, t := range agentTools {
+		switch lower {
+		case t, t + ".exe", t + ".cmd", t + ".bat":
+			return true
+		}
+	}
+	return false
+}
+
+// shadowDir makes a folder under parent holding a link to every entry of
+// dir but agentTools, and returns it.
+func shadowDir(dir, parent string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	s, err := os.MkdirTemp(parent, "path-")
+	if err != nil {
+		return "", err
+	}
+	for _, e := range entries {
+		if agentToolName(e.Name()) {
+			continue
+		}
+		if err := os.Symlink(filepath.Join(dir, e.Name()), filepath.Join(s, e.Name())); err != nil {
+			return "", err
+		}
+	}
+	return s, nil
 }
 
 // inertTools puts a failing stand-in for each of tools first on PATH, in
