@@ -3,6 +3,7 @@ package gateway
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"log"
 	"math/big"
 	"os"
@@ -61,6 +62,33 @@ func replaySession(dirs []string, work, model string, req *Request) *savedSessio
 		return nil
 	}
 	log.Printf("claude: a new Claude Code goes on with the conversation from a transcript of it (%d messages in %d lines, %d images), typed the last turn's %d", split, t.n, countImages(req.Messages[:split]), len(req.Messages)-split)
+	// T-374: the ids a transcript was written with, for a resume later
+	// found to fail or hang: what the client sent and what the transcript
+	// was given instead (the client's own stays as it sent it)
+	if len(t.rewrote) > 0 {
+		was := make([]string, 0, len(t.rewrote))
+		for id := range t.rewrote {
+			was = append(was, id)
+		}
+		slices.Sort(was)
+		shown := was
+		if len(shown) > 4 {
+			shown = shown[:4]
+		}
+		pairs := make([]string, 0, len(shown))
+		for _, id := range shown {
+			pairs = append(pairs, fmt.Sprintf("%q -> %q", id, t.rewrote[id]))
+		}
+		more := ""
+		if len(was) > len(shown) {
+			more = fmt.Sprintf(" (and %d more)", len(was)-len(shown))
+		}
+		what := "ids"
+		if len(t.rewrote) == 1 {
+			what = "id"
+		}
+		log.Printf("claude: the transcript rewrote %d call %s the API wouldn't take, as Anthropic's: %s%s", len(t.rewrote), what, strings.Join(pairs, ", "), more)
+	}
 	// its first message has no marks: the run keeps its cache as the user
 	// picked (runTTLFor). With nothing after the last tool results, the run
 	// is typed what renderClaudeTurn says for no messages (closeBlocks)
@@ -162,7 +190,7 @@ func replayCalls(t *transcript, req *Request) (int, bool) {
 		var calls, results []string
 		for _, p := range m.Parts {
 			if p.Kind == ToolCall {
-				id := replayCallID(p.ID)
+				id := t.callID(p.ID)
 				if id == "" || !offered[p.Name] || !argsObject(p) || slices.Contains(seen, id) {
 					return 0, false
 				}
@@ -192,8 +220,8 @@ func replayCalls(t *transcript, req *Request) (int, bool) {
 	for _, m := range msgs[first : last+1] {
 		var line map[string]any
 		if m.Role == "assistant" {
-			line = t.reply(callBlocks(m), "tool_use")
-		} else if content := resultBlocks(m); len(content) > 0 {
+			line = t.reply(t.callBlocks(m), "tool_use")
+		} else if content := t.resultBlocks(m); len(content) > 0 {
 			line = map[string]any{"role": "user", "content": content}
 		} else {
 			// a user message of nothing Claude Code would send
@@ -227,14 +255,14 @@ func firstLine(req *Request, split int) ([]map[string]any, bool) {
 // a two-line transcript's reply leaves it (replyWords): a signature is the
 // turn's own. With thinking on, a real 2.1.291 resumed such a turn and
 // thought for its answer, refused nothing.
-func callBlocks(m Message) []map[string]any {
+func (t *transcript) callBlocks(m Message) []map[string]any {
 	var blocks []map[string]any
 	for _, p := range m.Parts {
 		switch {
 		case p.Kind == Text && strings.TrimSpace(p.Text) != "":
 			blocks = append(blocks, map[string]any{"type": "text", "text": p.Text})
 		case p.Kind == ToolCall:
-			blocks = append(blocks, map[string]any{"type": "tool_use", "id": replayCallID(p.ID), "name": bridgeName(p.Name), "input": argsOf(p)})
+			blocks = append(blocks, map[string]any{"type": "tool_use", "id": t.callID(p.ID), "name": bridgeName(p.Name), "input": argsOf(p)})
 		}
 	}
 	return blocks
@@ -243,7 +271,7 @@ func callBlocks(m Message) []map[string]any {
 // resultBlocks is a user message of tool results as Claude Code writes
 // one: the results first, each with its text and the tool's images, then
 // whatever else the user sent with them.
-func resultBlocks(m Message) []map[string]any {
+func (t *transcript) resultBlocks(m Message) []map[string]any {
 	var blocks, rest []map[string]any
 	for _, p := range m.Parts {
 		switch p.Kind {
@@ -261,7 +289,7 @@ func resultBlocks(m Message) []map[string]any {
 					content = inner
 				}
 			}
-			b := map[string]any{"type": "tool_result", "tool_use_id": replayCallID(p.CallID), "content": content}
+			b := map[string]any{"type": "tool_result", "tool_use_id": t.callID(p.CallID), "content": content}
 			if p.IsError {
 				b["is_error"] = true
 			}
@@ -330,6 +358,22 @@ type transcript struct {
 	parent           any
 	b                []byte
 	n                int
+	// rewrote is each call id the transcript was given in place of one the
+	// API wouldn't take (replayCallID, T-374), the client's → the
+	// transcript's
+	rewrote map[string]string
+}
+
+// callID is replayCallID, and keeps what it changed for the log.
+func (t *transcript) callID(id string) string {
+	out := replayCallID(id)
+	if out != id && id != "" {
+		if t.rewrote == nil {
+			t.rewrote = map[string]string{}
+		}
+		t.rewrote[id] = out
+	}
+	return out
 }
 
 func (t *transcript) add(kind string, message map[string]any) error {

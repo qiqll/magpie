@@ -1,8 +1,10 @@
 package gateway
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -309,5 +311,30 @@ func TestClaudeTUIReplayForeignCallIDs(t *testing.T) {
 			s.discard()
 			t.Fatalf("%s: a transcript was written", name)
 		}
+	}
+}
+
+// T-374: a transcript replay that rewrote a call id the API wouldn't take
+// says so in the log, the client's id and the one the transcript was
+// given, so a resume later found to fail can be traced from it.
+func TestClaudeTUIReplayLogsRewrittenCallIDs(t *testing.T) {
+	dir := t.TempDir()
+	req := &Request{Tools: []Tool{{Name: "read"}}, Messages: []Message{
+		{Role: "user", Parts: []Part{{Kind: Text, Text: "U0"}}},
+		{Role: "assistant", Parts: []Part{{Kind: ToolCall, ID: "call_abc123", Name: "read", Args: json.RawMessage(`{}`)}}},
+		{Role: "user", Parts: []Part{{Kind: ToolResult, CallID: "call_abc123", Text: "R"}}},
+	}}
+	var logged bytes.Buffer
+	was := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(was) })
+	s := replaySession([]string{dir}, dir, "claude-sonnet-5", req)
+	if s == nil {
+		t.Fatal("no transcript")
+	}
+	s.discard()
+	want := `the transcript rewrote 1 call id the API wouldn't take, as Anthropic's: "call_abc123" -> "` + replayCallID("call_abc123") + `"`
+	if !strings.Contains(logged.String(), want) {
+		t.Fatalf("log lacks %q:\n%s", want, logged.String())
 	}
 }
