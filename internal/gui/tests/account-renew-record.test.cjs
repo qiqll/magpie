@@ -107,8 +107,16 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       // the provider's plans are offered
       assert.deepEqual(await form.locator("datalist option").evaluateAll((os) => os.map((o) => o.value)), ["plus", "pro", "team"]);
       const state = form.locator(".acct-renew-state");
-      assert.equal(await state.inputValue(), "");
-      assert.deepEqual(await state.locator("option").evaluateAll((os) => os.map((o) => o.value)), ["", "renewed", "unrenewed", "expired"]);
+      assert.equal((await state.textContent()).trim(), x("Not told"));
+      const pickState = async (btn, name) => {
+        await btn.click();
+        const exact = new RegExp("^" + name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$");
+        await page.locator(".proto-menu .pm-item", { has: page.locator(".pm-name", { hasText: exact }) }).click();
+      };
+      await state.click();
+      await page.locator(".proto-menu .pm-item").first().waitFor();
+      assert.deepEqual(await page.locator(".proto-menu .pm-item .pm-name").allTextContents(), ["Not told", "Renewed", "Not renewed", "Expired"].map((v) => x(v)));
+      await page.keyboard.press("Escape");
 
       // the IP its proxy goes out through is read and offered too
       const ip = form.locator(".acct-renew-ip[data-ip]");
@@ -116,9 +124,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(await ip.getAttribute("data-ip"), "203.0.113.7");
 
       await plan.fill("Pro Team");
-      await state.selectOption("renewed");
+      await pickState(state, x("Renewed"));
       await form.locator(".acct-renew-at").fill("2026-12-01T10:30");
-      await ip.locator(".acct-renew-ip-state").selectOption("unrenewed");
+      await pickState(ip.locator(".acct-renew-ip-state"), x("Not renewed"));
       await ip.locator(".acct-renew-ip-at").fill("2026-12-02T09:00");
       await form.locator(".acct-renew-save").click();
       await page.waitForFunction(() => !document.querySelector(".acct-renew"));
@@ -141,7 +149,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const again = page.locator(".acct-renew");
       await again.waitFor();
       assert.equal(await again.locator(".acct-renew-plan").inputValue(), "Pro Team");
-      assert.equal(await again.locator(".acct-renew-state").inputValue(), "renewed");
+      assert.equal((await again.locator(".acct-renew-state").textContent()).trim(), x("Renewed"));
       assert.equal(await again.locator(".acct-renew-at").inputValue(), "2026-12-01T10:30");
       // a Save that leaves everything as it was posts nothing, and writes
       // no IP list: the server's time has no seconds of the client's
@@ -154,7 +162,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await row.locator(".acc-renew").click();
       const again2 = page.locator(".acct-renew");
       await again2.waitFor();
-      await again2.locator(".acct-renew-state").selectOption("");
+      await pickState(again2.locator(".acct-renew-state"), x("Not told"));
       await again2.locator(".acct-renew-at").fill("");
       await again2.locator(".acct-renew-save").click();
       await page.waitForFunction(() => !document.querySelector(".acct-renew"));

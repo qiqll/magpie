@@ -607,26 +607,28 @@ function growthSharesRow(s) {
     grid.append(name);
     // All plans, then each of the provider's plan types, and one an account
     // of it carries that none lists (a custom value)
-    const sel = el("select", "gs-plan");
-    sel.setAttribute("aria-label", t("Shares for {provider}: all its accounts, or one plan type", { provider: label }));
-    const all = el("option", "", t("All plans"));
-    all.value = "";
-    sel.append(all);
+    // the app's own menu (no native select): All plans, then each of the
+    // provider's plan types, and one an account of it carries that none
+    // lists (a custom value)
     const listed = [];
+    const opts = [{ v: "", name: t("All plans"), note: "", literalName: true }];
     for (const p of plans) {
       if (listed.some((x) => planKey(x) === planKey(p))) continue;
       listed.push(p);
-      const o = el("option", "", p);
-      o.value = p;
-      sel.append(o);
+      opts.push({ v: p, name: p, note: "", literalName: true });
     }
-    if (plan && !listed.some((x) => planKey(x) === planKey(plan))) {
-      const o = el("option", "", plan);
-      o.value = plan;
-      sel.append(o);
-    }
-    sel.value = plan;
-    sel.onchange = () => { chosen[id] = sel.value; redraw(); };
+    if (plan && !listed.some((x) => planKey(x) === planKey(plan))) opts.push({ v: plan, name: plan, note: "", literalName: true });
+    const sel = el("button", "gs-plan");
+    sel.type = "button";
+    sel.setAttribute("aria-haspopup", "menu");
+    sel.setAttribute("aria-expanded", "false");
+    sel.setAttribute("aria-label", t("Shares for {provider}: all its accounts, or one plan type", { provider: label }));
+    sel.append(el("span", "", plan || t("All plans")));
+    sel.onclick = (e) => {
+      e.stopPropagation();
+      if (sel.classList.contains("open")) return closeProtoMenu();
+      openProtoMenu(sel, opts, plan, (v) => { chosen[id] = v; redraw(); }, t("Shares for {provider}: all its accounts, or one plan type", { provider: label }), "sess-menu");
+    };
     const planCell = cell("gs-cell gs-plan-cell");
     planCell.append(sel);
     grid.append(planCell);

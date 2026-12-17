@@ -176,9 +176,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // a plan type's shares are its own (T-362): Pro's shown apart from
         // the provider's, saved with its plan, and followed by its accounts
         const plan = page.locator("#growthList .growth-shares-grid .gs-plan").first();
-        assert.deepEqual(await plan.locator("option").allTextContents(), [x("All plans"), "pro", "free"]);
         await reach(page, plan);
-        await plan.selectOption("pro");
+        await plan.click();
+        await page.locator(".proto-menu .pm-item").first().waitFor();
+        assert.deepEqual(await page.locator(".proto-menu .pm-item .pm-name").allTextContents(), [x("All plans"), "pro", "free"]);
+        await page.locator(".proto-menu .pm-item", { hasText: /^pro$/ }).click();
         await page.waitForFunction(() => document.querySelector("#growthList .gs-share[data-tier=\"free\"]")?.value === "1");
         assert.deepEqual(await rows(page), ["Codex free=1 plus=(2) pro=(1) max=(1)"]);
         const plusP = page.locator('#growthList .gs-share[data-tier="plus"]').first();
@@ -189,7 +191,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.deepEqual(seen.posts[3], { provider: "codex", plan: "pro", shares: { free: 1, plus: 2 } });
         await page.waitForFunction((said) => document.querySelector("#status.ok")?.textContent === said, x("Saved"));
         // and back to every account of the provider, as it was
-        await plan.selectOption("");
+        await plan.click();
+        await page.locator(".proto-menu .pm-item").first().waitFor();
+        await page.locator(".proto-menu .pm-item", { hasText: x("All plans") }).click();
         await page.waitForFunction(() => document.querySelector("#growthList .gs-share[data-tier=\"free\"]")?.value === "10");
         assert.deepEqual(await rows(page), ["Codex free=10 plus=2 pro=(1) max=(1)"]);
         // users of different tiers may share one account only when told

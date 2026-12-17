@@ -88,16 +88,25 @@ window.acctRenewFill = function (box, p, l, done) {
   plan.setAttribute("list", list.id);
   box.append(acctRenewField("Plan type", plan), list);
 
-  // the renewal the user recorded: one of three states and a time
-  const st = el("select", "acct-renew-state");
+  // the renewal the user recorded: one of three states and a time. The
+  // state is the app's own menu (no native select)
+  const stOpts = ACCT_RENEW_STATES.map((x) => ({ v: x, name: t(x ? ACCT_RENEW_SAID[x] : "Not told"), note: "", literalName: true }));
+  const stSaid = () => { const v = typed.state ?? (rec.state || ""); return t(v ? ACCT_RENEW_SAID[v] : "Not told"); };
+  const st = el("button", "acct-renew-state");
+  st.type = "button";
+  st.setAttribute("aria-haspopup", "menu");
+  st.setAttribute("aria-expanded", "false");
   st.setAttribute("aria-label", t("Renewal state"));
-  for (const x of ACCT_RENEW_STATES) {
-    const o = el("option", "", t(x ? ACCT_RENEW_SAID[x] : "Not told"));
-    o.value = x;
-    st.append(o);
-  }
   st.value = typed.state ?? (rec.state || "");
-  st.onchange = () => { typed.state = st.value; };
+  st.append(el("span", "", stSaid()));
+  st.onclick = (e) => {
+    e.stopPropagation();
+    if (st.classList.contains("open")) return closeProtoMenu();
+    openProtoMenu(st, stOpts, st.value, (v) => {
+      typed.state = st.value = v;
+      st.firstChild.textContent = stSaid();
+    }, t("Renewal state"), "sess-menu");
+  };
   const at = el("input", "acct-renew-at");
   at.type = "datetime-local";
   at.step = "60";
@@ -124,15 +133,22 @@ window.acctRenewFill = function (box, p, l, done) {
       const ip = ipRec.x, renew = ip.renew || {};
       said.dataset.ip = ip.ip;
       said.append(el("b", "", t("Its IP {ip}", { ip: ip.ip })), el("span", "acct-renew-who", ip.name || ""));
-      ipSt = el("select", "acct-renew-ip-state");
+      const ipSaid = () => { const v = typed.ipState ?? (renew.state || ""); return t(v ? ACCT_RENEW_SAID[v] : "Not told"); };
+      ipSt = el("button", "acct-renew-ip-state");
+      ipSt.type = "button";
+      ipSt.setAttribute("aria-haspopup", "menu");
+      ipSt.setAttribute("aria-expanded", "false");
       ipSt.setAttribute("aria-label", t("The IP's renewal state"));
-      for (const x of ACCT_RENEW_STATES) {
-        const o = el("option", "", t(x ? ACCT_RENEW_SAID[x] : "Not told"));
-        o.value = x;
-        ipSt.append(o);
-      }
       ipSt.value = typed.ipState ?? (renew.state || "");
-      ipSt.onchange = () => { typed.ipState = ipSt.value; };
+      ipSt.append(el("span", "", ipSaid()));
+      ipSt.onclick = (e) => {
+        e.stopPropagation();
+        if (ipSt.classList.contains("open")) return closeProtoMenu();
+        openProtoMenu(ipSt, stOpts, ipSt.value, (v) => {
+          typed.ipState = ipSt.value = v;
+          ipSt.firstChild.textContent = ipSaid();
+        }, t("The IP's renewal state"), "sess-menu");
+      };
       ipAt = el("input", "acct-renew-ip-at");
       ipAt.type = "datetime-local";
       ipAt.step = "60";
