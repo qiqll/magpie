@@ -811,6 +811,12 @@ func writeClaudeCredential(loc claudeCredentialLocation, c claudeCredentials) er
 // (claudecode.Find); a var so tests can fake it.
 var claudeExecutable = claudecode.Find
 
+// claudeStatusTTL is how long `claude auth status`'s answer is served before
+// it is asked again behind a stale look (需求方 2026-12-17: 5 minutes; the
+// cache is dropped at once on any sign-in, switch or sign-out, so a change
+// by magpie shows at once, and a change by Claude Code itself within 5m).
+var claudeStatusTTL = 5 * time.Minute
+
 // claudeIdentity asks Claude Code itself which account is active. Its credential
 // blob intentionally contains tokens and plan metadata but no display identity;
 // `claude auth status --json` is the authoritative, non-secret view shown by the
@@ -832,7 +838,7 @@ func claudeIdentity() (user, plan string, signedOut bool) {
 		if u, p, out, ok := askClaudeStatus(); ok {
 			claudeStatusUser, claudeStatusPlan, claudeStatusOut = u, p, out
 		}
-	case time.Since(claudeStatusAt) >= 30*time.Second && !claudeStatusBusy:
+	case time.Since(claudeStatusAt) >= claudeStatusTTL && !claudeStatusBusy:
 		// the CLI takes up to seconds and the accounts are read by every page
 		// and request: the last answer is served while it is asked again (#123)
 		claudeStatusBusy = true

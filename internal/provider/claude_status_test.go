@@ -94,7 +94,7 @@ func TestClaudeIdentityServedWhileAsked(t *testing.T) {
 		}
 	})
 	claudeStatusMu.Lock()
-	claudeStatusAt = time.Now().Add(-time.Minute)
+	claudeStatusAt = time.Now().Add(-claudeStatusTTL - time.Second)
 	claudeStatusMu.Unlock()
 	looked := make(chan string, 1)
 	go func() { u, _, _ := claudeIdentity(); looked <- u }()
