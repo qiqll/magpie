@@ -48,21 +48,21 @@ var claudeLapseStatusWait = 5 * time.Second
 // of the Claude account user, just marked lapsed, in config directory
 // dir: "" for Claude Code's own. Called after loginsMu, as logLapsed is.
 func logClaudeLapseFacts(user, dir string) {
-	log.Printf("sign-in: claude account %s credentials at lapse: %s", logName(user), claudeCredentialsFacts(dir))
+	log.Printf("sign-in: claude account %s credentials at lapse: %s", logClaudeAccount(user), claudeCredentialsFacts(dir))
 	// what the background ask goes by is read here, on the caller's
 	// goroutine: a test's fakes are its own until it ends
 	ask, said := claudeAuthStatusAsk(user, dir)
 	if ask == nil {
-		log.Printf("sign-in: claude account %s auth status at lapse%s", logName(user), said)
+		log.Printf("sign-in: claude account %s auth status at lapse%s", logClaudeAccount(user), said)
 		return
 	}
 	goRead(func() {
-		log.Printf("sign-in: claude account %s auth status at lapse%s", logName(user), ask())
+		log.Printf("sign-in: claude account %s auth status at lapse%s", logClaudeAccount(user), ask())
 		// T-381: what the credentials file holds after the ask, beside
 		// what it held before: an expiry or a written time that moved,
 		// or a sign-in that appeared or went, says whether the ask itself
 		// renewed or changed it
-		log.Printf("sign-in: claude account %s credentials after auth status: %s", logName(user), claudeCredentialsFacts(dir))
+		log.Printf("sign-in: claude account %s credentials after auth status: %s", logClaudeAccount(user), claudeCredentialsFacts(dir))
 	})
 }
 

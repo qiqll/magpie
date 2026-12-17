@@ -682,6 +682,11 @@ func normalSessionsByPlan(m map[string]int) map[string]int {
 	}
 	out := make(map[string]int, len(m))
 	for key, n := range m {
+		// a key with "/" and no provider ("/pro") is copied as it came, for
+		// the check to refuse, never turned into the legacy plan alone
+		if p, _, scoped := strings.Cut(key, "/"); scoped && strings.TrimSpace(p) == "" {
+			return cloneSessionsByPlan(m)
+		}
 		provider, plan := planCapParts(key)
 		k := planCapKey(provider, plan)
 		if _, twice := out[k]; k == "" || twice {

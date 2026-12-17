@@ -173,6 +173,24 @@ func TestPlanSharesByProviderSaved(t *testing.T) {
 	if code, _ := post(`{"provider":"own","plan":"pro","shares":null}`); code != 200 || settings.Load().ProviderPlanShares != nil || !maps.Equal(settings.Load().ProviderShares["own"], map[string]int{"free": 4}) {
 		t.Fatalf("cleared: %d %v %v", code, settings.Load().ProviderPlanShares, settings.Load().ProviderShares)
 	}
+	// a hand-written spelling of a plan is cleared by its PlanKey too, and
+	// folded into one key when set (T-362 review)
+	st := settings.Load()
+	st.ProviderPlanShares = map[string]map[string]map[string]int{"own": {"Pro": {"free": 1}}}
+	if err := settings.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := post(`{"provider":"own","plan":"pro","shares":null}`); code != 200 || settings.Load().ProviderPlanShares != nil {
+		t.Fatalf("a hand-written spelling not cleared: %d %v", code, settings.Load().ProviderPlanShares)
+	}
+	st = settings.Load()
+	st.ProviderPlanShares = map[string]map[string]map[string]int{"own": {"Pro": {"free": 1}}}
+	if err := settings.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := post(`{"provider":"own","plan":"pro","shares":{"free":2}}`); code != 200 || !reflect.DeepEqual(settings.Load().ProviderPlanShares["own"], map[string]map[string]int{"pro": {"free": 2}}) {
+		t.Fatalf("a hand-written spelling not folded: %d %v", code, settings.Load().ProviderPlanShares)
+	}
 	// a provider's shares by tier removed take its plans with them
 	if code, _ := post(`{"provider":"own","plan":"free","shares":{"free":2}}`); code != 200 || settings.Load().ProviderPlanShares == nil {
 		t.Fatalf("a plan: %d %v", code, settings.Load().ProviderPlanShares)

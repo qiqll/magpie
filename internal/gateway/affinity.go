@@ -1729,10 +1729,10 @@ func lastBehind(order []Weighed, i int) bool {
 }
 
 func heldLeadOnLocked(key string, now time.Time) bool {
-	st, ok := sticks.m[key]
-	if !ok {
-		st, ok = sticks.opening[key]
+	if st, ok := sticks.m[key]; ok && now.Sub(st.at) <= heldFor {
+		return true
 	}
+	st, ok := sticks.opening[key]
 	return ok && now.Sub(st.at) <= heldFor
 }
 

@@ -482,3 +482,24 @@ func TestClaudeAffinityPutsBackConversationsTheCapsDontHold(t *testing.T) {
 		t.Fatalf("a new conversation started on the account at its cap: %+v", aff)
 	}
 }
+
+// A planned order shorter than the candidates doesn't lose the account a
+// Claude conversation is kept on (T-360 / T-375 review).
+func TestClaudeStaysWithAShortPlannedOrder(t *testing.T) {
+	conv := "t-review-short-order"
+	claudeAffinity.Lock()
+	claudeAffinity.m[conv] = claudeAffinityEntry{Provider: "claude", Account: "b@example.com", At: time.Now()}
+	claudeAffinity.Unlock()
+	t.Cleanup(func() {
+		claudeAffinity.Lock()
+		delete(claudeAffinity.m, conv)
+		claudeAffinity.Unlock()
+	})
+	a := provider.Provider{ID: "claude", Account: &provider.Account{Agent: "claude", User: "a@example.com"}}
+	b := provider.Provider{ID: "claude", Account: &provider.Account{Agent: "claude", User: "b@example.com"}}
+	cs := []candidate{{p: a, model: "claude-opus-5-5"}, {p: b, model: "claude-opus-5-5"}}
+	out, _, moved := claudeStays(conv, cs, planned{})
+	if !moved || out[0].p.Account.User != "b@example.com" {
+		t.Fatalf("kept account not put first: moved %v, first %v", moved, out[0].p.Account.User)
+	}
+}

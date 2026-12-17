@@ -340,3 +340,23 @@ func TestGrowthSessionsCapIsTheLeastOfThePolicysAndTheHardOne(t *testing.T) {
 		})
 	}
 }
+
+// A lead's fresh opening counts while an old, ended stick of the same
+// conversation is still in sticks.m (T-335 review).
+func TestHeldLeadSeesAFreshOpeningBesideAnOldEndedStick(t *testing.T) {
+	key := "t-review|lead"
+	now := time.Now()
+	sticks.Lock()
+	sticks.m[key] = stick{at: now.Add(-2 * heldFor)}
+	sticks.opening[key] = stick{at: now}
+	sticks.Unlock()
+	t.Cleanup(func() {
+		sticks.Lock()
+		delete(sticks.m, key)
+		delete(sticks.opening, key)
+		sticks.Unlock()
+	})
+	if !heldLeadOnLocked(key, now) {
+		t.Fatal("a fresh opening beside an expired stick was not held")
+	}
+}

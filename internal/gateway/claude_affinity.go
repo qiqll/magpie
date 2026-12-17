@@ -220,7 +220,17 @@ func claudeStays(conv string, cs []candidate, pl planned) ([]candidate, planned,
 		at = i
 		break
 	}
-	if at < 0 || at >= len(pl.order) {
+	if at < 0 {
+		return cs, pl, false
+	}
+	if len(pl.order) < len(cs) {
+		// a planned order shorter than the candidates (T-375): the missing
+		// ones have no weight of their own, never lose the account kept
+		order := make([]Weighed, len(cs))
+		copy(order, pl.order)
+		pl.order = order
+	}
+	if at >= len(pl.order) {
 		return cs, pl, false
 	}
 	w := pl.order[at]

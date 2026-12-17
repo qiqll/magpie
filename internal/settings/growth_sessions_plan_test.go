@@ -212,3 +212,14 @@ func TestGrowthSessionsForProvider(t *testing.T) {
 		t.Errorf("two spellings of codex/pro: %v, want sessions_plan_twice", err)
 	}
 }
+
+// A key with "/" and no provider ("/pro") is refused by a save, never
+// normalized into the legacy plan-alone key that holds for every provider
+// (T-377 review).
+func TestGrowthSessionsPlanEmptyProviderRefused(t *testing.T) {
+	ps := NormalGrowthPolicies([]GrowthPolicy{{ID: "r", Name: "R", Kind: GrowthRamp, Start: 50, Days: 14, SessionsByPlan: map[string]int{"/pro": 1}}})
+	err := CheckGrowthShape(ps[0])
+	if ge, _ := err.(*GrowthError); ge == nil || ge.Code != "sessions_plan_name" {
+		t.Fatalf("a key with no provider: %v, want sessions_plan_name", err)
+	}
+}

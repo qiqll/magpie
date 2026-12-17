@@ -2274,22 +2274,39 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 				return
 			}
 			if len(shares) == 0 {
-				delete(s.ProviderPlanShares[in.Provider], plan)
+				// every spelling of that plan written by hand goes, not
+				// only the lower-cased key
+				for k := range s.ProviderPlanShares[in.Provider] {
+					if settings.PlanKey(k) == plan {
+						delete(s.ProviderPlanShares[in.Provider], k)
+					}
+				}
 				if len(s.ProviderPlanShares[in.Provider]) == 0 {
 					delete(s.ProviderPlanShares, in.Provider)
 				}
 			} else {
-				if _, kept := s.ProviderPlanShares[in.Provider][plan]; !kept && len(s.ProviderPlanShares[in.Provider]) >= settings.ProviderPlansMost {
-					fail(rw, fmt.Errorf("a provider has shares for at most %d plans", settings.ProviderPlansMost))
-					return
-				}
 				if s.ProviderPlanShares == nil {
 					s.ProviderPlanShares = map[string]map[string]map[string]int{}
 				}
 				if s.ProviderPlanShares[in.Provider] == nil {
 					s.ProviderPlanShares[in.Provider] = map[string]map[string]int{}
 				}
-				s.ProviderPlanShares[in.Provider][plan] = shares
+				// one plan under one key: a hand-written spelling is folded
+				// in, and the count is of plans, not of spellings
+				kept := map[string]map[string]int{}
+				for k, v := range s.ProviderPlanShares[in.Provider] {
+					if pk := settings.PlanKey(k); pk != "" {
+						if _, twice := kept[pk]; !twice || k == pk {
+							kept[pk] = v
+						}
+					}
+				}
+				if _, ok := kept[plan]; !ok && len(kept) >= settings.ProviderPlansMost {
+					fail(rw, fmt.Errorf("a provider has shares for at most %d plans", settings.ProviderPlansMost))
+					return
+				}
+				kept[plan] = shares
+				s.ProviderPlanShares[in.Provider] = kept
 			}
 			if len(s.ProviderPlanShares) == 0 {
 				s.ProviderPlanShares = nil
