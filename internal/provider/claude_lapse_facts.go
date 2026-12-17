@@ -5,6 +5,7 @@ package provider
 //
 //	sign-in: claude account <account> credentials at lapse: <path> modified <time> size <n> bytes, <what it holds>
 //	sign-in: claude account <account> auth status at lapse (exit <n>): "<what it printed>"
+//	sign-in: claude account <account> credentials after auth status: <the same, read again>
 //
 // A file not there or not read, or a Claude Code not asked, is said as
 // unknown with why. Neither line holds a token: the file is stat'd and
@@ -57,6 +58,11 @@ func logClaudeLapseFacts(user, dir string) {
 	}
 	goRead(func() {
 		log.Printf("sign-in: claude account %s auth status at lapse%s", logName(user), ask())
+		// T-381: what the credentials file holds after the ask, beside
+		// what it held before: an expiry or a written time that moved,
+		// or a sign-in that appeared or went, says whether the ask itself
+		// renewed or changed it
+		log.Printf("sign-in: claude account %s credentials after auth status: %s", logName(user), claudeCredentialsFacts(dir))
 	})
 }
 

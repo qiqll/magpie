@@ -52,6 +52,7 @@ func TestClaudeLapseLogsCredentialsAndAuthStatus(t *testing.T) {
 		`\"email\": \"side@example.com\",`,
 		"(a line left out: it may hold a secret)",
 		"dir: "+filepath.Base(dir),
+		"sign-in: claude account side@example.com credentials after auth status: "+filepath.Join(dir, ".credentials.json")+" modified ",
 	)
 	for _, secret := range []string{"dirsecret", "printedsecret", "old-access", "old-refresh"} {
 		if strings.Contains(buf.String(), secret) {
