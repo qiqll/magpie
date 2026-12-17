@@ -1678,8 +1678,10 @@ the compressed history as one message through `toldAs`, without `--resume`.
   before them become plain text (`conversationText`: the user's and the
   assistant's words, a tool's calls and its answers, the latter to 2,000
   characters; its middle past the model's room is left out,
-  `compressBudget`: the model's own window less 24K for its answer and
-  system prompt, at most 120K runes, a CJK rune about a token);
+  `compressBudget`: the model's own window less 12K for its system prompt
+  and overhead and 8,192 for its answer, at most 120K runes, a CJK rune
+  about a token; 0 when the window is unknown or too small, and the turn
+  is refused);
 - asks `settings.CompressModel` — an API key provider's model, never a
   subscription's or one turned off (`provider.CheckAPIModel`) — for a summary
   under the headings Claude Code's own `/compact` leaves (`compressSystem`),
@@ -1702,11 +1704,16 @@ the compressed history as one message through `toldAs`, without `--resume`.
 A summary that fails refuses the turn with a 502 (`req.compressed` keeps
 `start` from telling the account the conversation whole), and so does a
 run that can't go on from the session: nothing in this path sends the
-history it began with to an account. A turn going the `-p` way
+history it began with to an account. Before compressing or starting Claude
+Code, an account that has lapsed or is resting is passed over with a 502
+and another account asked; a caller held by `auth_hold` (T-369) gets its
+hold's 429 and no other account is asked, and an unreadable hold file is
+503 `auth_holds_unread`. A turn going the `-p` way
 (`claudePrintWhy`: the interactive mode off or unable to run here, a
 refusal of the agent's prompt, an image known by its URL) can't resume a
 session, and neither can one where no session can be written (a
-conversation whose every reply calls a tool): the compressed conversation
+conversation whose last calls have no results yet, or whose calls can't
+be written as Anthropic's): the compressed conversation
 is told as one message (`req.toldAs`), which `renderClaudePrompt` renders
 in place of the client's messages, kept as they are for the
 conversation's keys — the next turn still finds this run rather than

@@ -292,9 +292,9 @@ func conversationText(msgs []Message) string {
 	return b.String()
 }
 
-// compressInput is how much of a conversation the summarizer is sent, in
-// runes, when its model's window isn't known: a cheap model's window is
-// not the subscription's, and a CJK rune is about one token.
+// compressInput is the most of a conversation the summarizer is sent, in
+// runes: a cheap model's window is not the subscription's, and a CJK rune
+// is about one token.
 const compressInput = 120_000
 
 // compressRoom is what the summarizer's answer and its system prompt are
@@ -305,9 +305,10 @@ const (
 )
 
 // compressBudget is how much of a conversation the summarizer at ref is
-// sent, in runes: its model's window less compressRoom, and at most
-// compressInput when the window is known to be larger. ContextOf is the
-// vendor's own where it says, else the catalog's; 0 leaves compressInput.
+// sent, in runes: its model's window less compressRoom and compressOutput,
+// and at most compressInput when the window is larger. ContextOf is the
+// vendor's own where it says, else the catalog's; 0 when the window is
+// unknown or too small, and the turn is refused.
 func compressBudget(ref string) int {
 	p, model, ok := provider.Resolve(ref)
 	if !ok {
