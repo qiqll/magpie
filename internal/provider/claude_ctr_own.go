@@ -75,7 +75,9 @@ func ClaudeAccountHere(user string) (own, saved, known bool) {
 		return false, false, false
 	}
 	for _, l := range readLogins() {
-		if l.Agent == "claude" && sameClaudeUser(l.User, user) {
+		// the whole name: a seat ("me@x.io · Acme") and the personal
+		// account of its email are two accounts (T-383 review)
+		if l.Agent == "claude" && strings.EqualFold(strings.TrimSpace(l.User), strings.TrimSpace(user)) {
 			return false, true, true
 		}
 	}

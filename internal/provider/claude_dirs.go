@@ -899,7 +899,8 @@ func claudeCodeNames(named bool, on, user string) bool {
 	if named {
 		return strings.EqualFold(strings.TrimSpace(on), strings.TrimSpace(user))
 	}
-	return sameClaudeUser(on, user)
+	// an email alone names no seat: "me@x.io · Acme" isn't known to be it
+	return strings.EqualFold(strings.TrimSpace(on), strings.TrimSpace(user))
 }
 
 // claudeCodeNow is the account Claude Code itself is signed in to now, as

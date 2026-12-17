@@ -1457,7 +1457,10 @@ func addLoginWith(l savedLogin, magpieOnly bool, claim func(user string) error) 
 	}
 	next := upsertLogin(ls, l)
 	took := false
-	if l.Agent == "claude" && !using && slices.ContainsFunc(next, func(x savedLogin) bool { return sameLogin(x, l) }) {
+	// an area's import (claim set) never touches the owner's
+	// claude-containers.json: the account is the area's, and its name is
+	// never in an error handed back (T-388 review)
+	if l.Agent == "claude" && claim == nil && !using && slices.ContainsFunc(next, func(x savedLogin) bool { return sameLogin(x, l) }) {
 		// magpie's own, not Claude Code's: its container is on, and this
 		// is before the account is saved, so a file that can't be
 		// written leaves no account to run on this machine instead

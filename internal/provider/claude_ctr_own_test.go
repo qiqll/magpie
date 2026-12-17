@@ -7,6 +7,7 @@ package provider
 // is Claude Code's own as before.
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -509,5 +510,51 @@ func TestClaudeCtrAccountDead(t *testing.T) {
 		if ClaudeCtrAccountDead(u) {
 			t.Errorf("an unread logins.json said %s can serve nothing", u)
 		}
+	}
+}
+
+// An area's import never touches the owner's claude-containers.json, and
+// its error never carries the account's name (T-388 review): with the file
+// unreadable, the import still saves the account as the area's.
+func TestClaudeAreaImportLeavesTheOwnersContainersFile(t *testing.T) {
+	claudeHome(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	noAnthropic(t)
+	const bad = `{"enabled": tru`
+	ctrContainers(t, bad)
+	auth, err := json.Marshal(map[string]any{"claudeAiOauth": map[string]any{
+		"accessToken": "tok-area", "refreshToken": "r-area",
+		"expiresAt": time.Now().Add(time.Hour).UnixMilli(), "subscriptionType": "max",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := savedLogin{Agent: "claude", User: "area@example.com", Plan: "max", Auth: auth}
+	if _, _, err := addLoginWith(l, true, func(string) error { return nil }); err != nil {
+		t.Fatalf("area import: %v", err)
+	}
+	if b, err := os.ReadFile(claudectr.Path()); err != nil || string(b) != bad {
+		t.Fatalf("the owner's file changed: %q, %v", b, err)
+	}
+}
+
+// A Team seat ("me@x.io · Acme") and the personal account of its email are
+// two accounts: an entry naming the seat is not told it is the personal
+// one (T-383 review).
+func TestClaudeAccountHereKeepsSeatAndPersonalApart(t *testing.T) {
+	claudeHome(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	far := time.Now().Add(24 * time.Hour).UnixMilli()
+	writeFile(t, loginsPath(), []map[string]any{
+		{"agent": "claude", "user": "me@x.io", "plan": "max", "on": true, "seen": time.Now().Add(-time.Hour).UTC(),
+			"profile": map[string]any{"emailAddress": "me@x.io"},
+			"auth":    map[string]any{"claudeAiOauth": map[string]any{"accessToken": "tok-me", "refreshToken": "r-me", "expiresAt": far}}},
+	})
+	ForgetAccounts()
+	if own, saved, known := ClaudeAccountHere("me@x.io · Acme"); own || saved || !known {
+		t.Errorf("a seat entry matched the personal account: own %v, saved %v, known %v", own, saved, known)
+	}
+	if own, saved, known := ClaudeAccountHere("me@x.io"); own || !saved || !known {
+		t.Errorf("the personal account: own %v, saved %v, known %v", own, saved, known)
 	}
 }
