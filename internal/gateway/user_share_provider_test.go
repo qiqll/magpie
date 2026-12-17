@@ -357,6 +357,18 @@ func TestInfoSaysTierSharesByProvider(t *testing.T) {
 	if err := json.Unmarshal(out["provider_shares"], &shares); err != nil || len(shares) != 2 || !maps.Equal(shares["codex"], map[string]int{"free": 3, "plus": 0}) || !maps.Equal(shares["kimi"], map[string]int{"plus": 1}) {
 		t.Fatalf("their own: %s", mustJSON(out))
 	}
+	// each plan type's own shares go too (T-364)
+	providerPlanShares(t, map[string]map[string]map[string]int{"codex": {"pro": {"free": 1, "plus": 2}}})
+	out = info(byUser(New()))
+	var planShares map[string]map[string]map[string]int
+	wantPlans := map[string]map[string]map[string]int{"codex": {"pro": {"free": 1, "plus": 2}}}
+	if err := json.Unmarshal(out["plan_tier_shares"], &planShares); err != nil || fmt.Sprint(planShares) != fmt.Sprint(wantPlans) {
+		t.Fatalf("by plan: %s", mustJSON(out))
+	}
+	providerPlanShares(t, nil)
+	if out := info(byUser(New())); out["plan_tier_shares"] != nil {
+		t.Fatalf("no plan shares: %s", mustJSON(out))
+	}
 	// the shares never read and settings.json not reading: unknown
 	was := allProviderShares
 	allProviderShares = func() (map[string]map[string]int, error) { return nil, errors.New("could not read settings") }
@@ -392,12 +404,12 @@ func TestInfoSaysTierSharesByProvider(t *testing.T) {
 // and one tier to an account, for another magpie's Gateway page (T-246).
 func TestServedByTellsTierSharesByProvider(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"name":"magpie","version":"t","bind":"user","tiers":{"default":"free","tiers":[{"name":"free","max_accounts":2,"share":2}]},"provider_shares":{"codex":{"free":10}},"provider_shares_unknown":true,"one_tier":true}`))
+		w.Write([]byte(`{"name":"magpie","version":"t","bind":"user","tiers":{"default":"free","tiers":[{"name":"free","max_accounts":2,"share":2}]},"provider_shares":{"codex":{"free":10}},"provider_shares_unknown":true,"plan_tier_shares":{"codex":{"pro":{"free":1}}},"one_tier":true}`))
 	}))
 	defer srv.Close()
 	t.Setenv("MAGPIE_ADDR", strings.TrimPrefix(srv.URL, "http://"))
 	o := ServedBy()
-	if !o.Running || o.Tiers == nil || o.ProviderShares["codex"]["free"] != 10 || !o.SharesUnknown || !o.OneTier {
+	if !o.Running || o.Tiers == nil || o.ProviderShares["codex"]["free"] != 10 || !o.SharesUnknown || o.PlanShares["codex"]["pro"]["free"] != 1 || !o.OneTier {
 		t.Fatalf("%+v", o)
 	}
 }

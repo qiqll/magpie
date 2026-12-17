@@ -432,6 +432,10 @@ type Served struct {
 	// say. SharesUnknown: it says they can't be read.
 	ProviderShares map[string]map[string]int
 	SharesUnknown  bool
+	// PlanShares: bound by user, each provider's shares by its accounts'
+	// plan type (T-362, T-364), provider → plan → tier → share; nil for
+	// none or when it doesn't say.
+	PlanShares map[string]map[string]map[string]int
 	// OneTier: bound by user, an account is shared by users of one tier
 	// alone; false from one that doesn't say (a magpie before T-243)
 	OneTier bool
@@ -458,23 +462,24 @@ func ServedAt(base string) Served {
 	defer res.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
 	var info struct {
-		Name    string                    `json:"name"`
-		Version string                    `json:"version"`
-		Window  bool                      `json:"window"`
-		Pid     int                       `json:"pid"`
-		Serves  string                    `json:"serves"`
-		Bind    string                    `json:"bind"`
-		Tiers   *Tiers                    `json:"tiers"`
-		Idle    int                       `json:"idle_hours"`
-		Shares  map[string]map[string]int `json:"provider_shares"`
-		Unknown bool                      `json:"provider_shares_unknown"`
-		OneTier bool                      `json:"one_tier"`
+		Name       string                               `json:"name"`
+		Version    string                               `json:"version"`
+		Window     bool                                 `json:"window"`
+		Pid        int                                  `json:"pid"`
+		Serves     string                               `json:"serves"`
+		Bind       string                               `json:"bind"`
+		Tiers      *Tiers                               `json:"tiers"`
+		Idle       int                                  `json:"idle_hours"`
+		Shares     map[string]map[string]int            `json:"provider_shares"`
+		Unknown    bool                                 `json:"provider_shares_unknown"`
+		PlanShares map[string]map[string]map[string]int `json:"plan_tier_shares"`
+		OneTier    bool                                 `json:"one_tier"`
 	}
 	if decodeJSON(b, &info) != nil || info.Name != "magpie" {
 		return Served{Running: bodyHas(b, `"magpie"`), Window: bodyHas(b, `"window":true`)}
 	}
 	return Served{Running: true, Window: info.Window, Version: info.Version, Pid: info.Pid, Serves: info.Serves, Bind: info.Bind, Tiers: info.Tiers, IdleHours: info.Idle,
-		ProviderShares: info.Shares, SharesUnknown: info.Unknown, OneTier: info.OneTier}
+		ProviderShares: info.Shares, SharesUnknown: info.Unknown, PlanShares: info.PlanShares, OneTier: info.OneTier}
 }
 
 // ServedBusy is what the magpie serving the gateway has in flight, as its
@@ -1469,9 +1474,14 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 			// an account is shared by users of one tier alone (T-243),
 			// unless the user lets different tiers share one (T-362); a
 			// magpie before that doesn't say, nor one whose settings can't
-			// be read
-			if _, mix, err := allPlanShares(); err == nil && !mix {
-				out["one_tier"] = true
+			// be read. The shares by plan type go with them (T-364)
+			if plans, mix, err := allPlanShares(); err == nil {
+				if !mix {
+					out["one_tier"] = true
+				}
+				if len(plans) > 0 {
+					out["plan_tier_shares"] = plans
+				}
 			}
 			// how long a user may send nothing before its accounts are let
 			// go; an older magpie, which lets nobody go, doesn't say

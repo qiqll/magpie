@@ -28,14 +28,14 @@ func TestGrowthSessionsFor(t *testing.T) {
 		{"", 3},     // no plan known: the policy's
 		{"custom", 3},
 	} {
-		if got := p.SessionsFor(c.plan); got != c.want {
+		if got := p.SessionsFor("codex", c.plan); got != c.want {
 			t.Errorf("%q at once: %d, want %d", c.plan, got, c.want)
 		}
 	}
 	// a number a hand-written settings.json holds outside 1 to 100 is no
 	// number of its own: the account follows Sessions, never no cap
 	for _, bad := range []int{0, -1, GrowthSessionsMost + 1} {
-		if got := (GrowthPolicy{Sessions: &three, SessionsByPlan: map[string]int{"pro": bad}}).SessionsFor("pro"); got != 3 {
+		if got := (GrowthPolicy{Sessions: &three, SessionsByPlan: map[string]int{"pro": bad}}).SessionsFor("codex", "pro"); got != 3 {
 			t.Errorf("pro at %d read as %d, want the policy's 3", bad, got)
 		}
 	}
@@ -43,16 +43,16 @@ func TestGrowthSessionsFor(t *testing.T) {
 	// the least key's
 	twice := GrowthPolicy{SessionsByPlan: map[string]int{"Pro": 1, "PRO": 5}}
 	for range 20 {
-		if got := twice.SessionsFor("pro"); got != 5 {
+		if got := twice.SessionsFor("codex", "pro"); got != 5 {
 			t.Fatalf("Pro and PRO read %d, want PRO's 5", got)
 		}
 	}
 	// a plan named alone holds while Sessions is none
 	byPlan := GrowthPolicy{SessionsByPlan: map[string]int{"pro": 2}}
-	if got := byPlan.SessionsFor("pro"); got != 2 {
+	if got := byPlan.SessionsFor("codex", "pro"); got != 2 {
 		t.Fatalf("a plan alone: %d, want 2", got)
 	}
-	if got := byPlan.SessionsFor("free"); got != 0 {
+	if got := byPlan.SessionsFor("codex", "free"); got != 0 {
 		t.Fatalf("a plan it doesn't name, no Sessions: %d, want none", got)
 	}
 	if !byPlan.HoldsSessions() {
@@ -112,7 +112,7 @@ func TestGrowthSessionsByPlanSaved(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := Load().GrowthInEffect()
-	if g.SessionsFor("pro") != 1 || g.SessionsFor("max") != 2 {
+	if g.SessionsFor("codex", "pro") != 1 || g.SessionsFor("codex", "max") != 2 {
 		t.Fatalf("saved and read back %+v", g)
 	}
 	b, err := os.ReadFile(Path())
@@ -126,7 +126,7 @@ func TestGrowthSessionsByPlanSaved(t *testing.T) {
 			p.SessionsByPlan["pro"] = 9
 		}
 	}
-	if g := Load().GrowthInEffect(); g.SessionsFor("pro") != 1 {
+	if g := Load().GrowthInEffect(); g.SessionsFor("codex", "pro") != 1 {
 		t.Fatalf("a copy changed what is saved: %+v", g.SessionsByPlan)
 	}
 	// a save with 0 at once is refused, not kept as no cap
@@ -136,7 +136,7 @@ func TestGrowthSessionsByPlanSaved(t *testing.T) {
 	if ge, _ := err.(*GrowthError); ge == nil || ge.Code != "sessions_plan" || ge.Vals["plan"] != "pro" {
 		t.Fatalf("0 at once saved as %v", err)
 	}
-	if g := Load().GrowthInEffect(); g.SessionsFor("pro") != 1 {
+	if g := Load().GrowthInEffect(); g.SessionsFor("codex", "pro") != 1 {
 		t.Fatalf("a refused save changed what is kept: %+v", g.SessionsByPlan)
 	}
 	// two spellings of one plan are refused too, not merged into one
@@ -152,10 +152,63 @@ func TestGrowthSessionsByPlanSaved(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if g := Load().GrowthInEffect(); g.SessionsByPlan != nil || g.SessionsFor("pro") != 0 {
+	if g := Load().GrowthInEffect(); g.SessionsByPlan != nil || g.SessionsFor("codex", "pro") != 0 {
 		t.Fatalf("removed, read back %+v", g)
 	}
 	if b, err := os.ReadFile(Path()); err != nil || strings.Contains(string(b), `"sessionsByPlan"`) {
 		t.Fatalf("settings.json: %s %v", b, err)
+	}
+}
+
+// T-377: a limit by plan names its provider too, so Claude's pro and
+// Codex's pro are apart; one the policy names for no provider (the
+// spelling before T-377) holds for every provider until that provider's
+// plan names one.
+func TestGrowthSessionsForProvider(t *testing.T) {
+	three := 3
+	p := GrowthPolicy{Sessions: &three, SessionsByPlan: map[string]int{
+		"claude/pro": 1, "codex/pro": 2,
+	}}
+	for _, c := range []struct {
+		provider, plan string
+		want           int
+	}{
+		{"claude", "pro", 1},
+		{"claude", "Pro", 1},
+		{"codex", "pro", 2},
+		{"claude", "max", 3}, // not named: the policy's
+		{"codex", "max", 3},
+		{"gemini", "pro", 3}, // no limit of its own: the policy's
+		{"", "pro", 3},       // no provider named: none of the provider keys
+	} {
+		if got := p.SessionsFor(c.provider, c.plan); got != c.want {
+			t.Errorf("%s/%s at once: %d, want %d", c.provider, c.plan, got, c.want)
+		}
+	}
+	// the spelling before T-377 holds for every provider, and a provider's
+	// own limit takes its place there and nowhere else
+	legacy := GrowthPolicy{SessionsByPlan: map[string]int{"pro": 4, "codex/pro": 1}}
+	if got := legacy.SessionsFor("claude", "pro"); got != 4 {
+		t.Errorf("claude pro with the plan alone named: %d, want 4", got)
+	}
+	if got := legacy.SessionsFor("codex", "pro"); got != 1 {
+		t.Errorf("codex pro with its own limit: %d, want 1", got)
+	}
+	// written in other spellings, read the same
+	mixed := GrowthPolicy{SessionsByPlan: map[string]int{"Codex/Pro": 2}}
+	if got := mixed.SessionsFor("codex", "pro"); got != 2 {
+		t.Errorf("Codex/Pro read as %d, want 2", got)
+	}
+	// a provider key with no plan, or a plan with no provider after "/"
+	for _, bad := range []map[string]int{{"codex/": 1}, {"/pro": 1}} {
+		err := CheckGrowthShape(GrowthPolicy{ID: "r", Name: "R", Kind: GrowthRamp, Start: 50, Days: 14, SessionsByPlan: bad})
+		if ge, _ := err.(*GrowthError); ge == nil || ge.Code != "sessions_plan_name" {
+			t.Errorf("%v: %v, want sessions_plan_name", bad, err)
+		}
+	}
+	// two spellings of one provider's plan are one plan named twice
+	err := CheckGrowthShape(GrowthPolicy{ID: "r", Name: "R", Kind: GrowthRamp, Start: 50, Days: 14, SessionsByPlan: map[string]int{"Codex/Pro": 1, "codex/pro": 2}})
+	if ge, _ := err.(*GrowthError); ge == nil || ge.Code != "sessions_plan_twice" {
+		t.Errorf("two spellings of codex/pro: %v, want sessions_plan_twice", err)
 	}
 }

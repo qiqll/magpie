@@ -226,7 +226,7 @@ func (p Provider) SessionsCap(user string, now time.Time) int {
 	if plan == "" && p.Account != nil && accountKey(p.Account.User) == k {
 		plan = p.Account.Plan
 	}
-	n := pol.SessionsFor(plan)
+	n := pol.SessionsFor(p.ID, plan)
 	if n <= 0 {
 		return 0
 	}

@@ -49,7 +49,7 @@ async function loadUserBinds() {
   userShownFor = q;
   if (out?.accounts) {
     userAccounts = out.accounts;
-    userBindMode = { mode: out.mode || "", tiers: out.tiers || null, idleHours: out.idleHours || 0, providerShares: out.providerShares || [], sharesUnknown: !!out.sharesUnknown, oneTier: !!out.oneTier };
+    userBindMode = { mode: out.mode || "", tiers: out.tiers || null, idleHours: out.idleHours || 0, providerShares: out.providerShares || [], planShares: out.planShares || [], sharesUnknown: !!out.sharesUnknown, oneTier: !!out.oneTier };
   }
   renderUserBinds();
 }
@@ -170,6 +170,17 @@ function userModeSays(m) {
     for (const p of m.providerShares || []) {
       const own = tiers.filter((x) => Object.hasOwn(p.shares || {}, x.name)).map((x) => t("{label}: {value}", { label: x.name, value: userShareSays({ share: p.shares[x.name] }) }));
       if (own.length) says += " " + t("{provider}, from Settings › Growth policy: {tiers}.", { provider: p.providerName || p.provider, tiers: own.join(" · ") });
+    }
+    // shares by the account's plan type (Settings › Growth policy,
+    // T-362, T-364): each plan it sets, its tiers' shares in place of the
+    // provider's
+    for (const p of m.planShares || []) {
+      const plans = [];
+      for (const [plan, share] of Object.entries(p.plans || {})) {
+        const own = tiers.filter((x) => Object.hasOwn(share || {}, x.name)).map((x) => t("{label}: {value}", { label: x.name, value: userShareSays({ share: share[x.name] }) }));
+        if (own.length) plans.push(t("{plan}: {shares}", { plan, shares: own.join(" · ") }));
+      }
+      if (plans.length) says += " " + t("{provider}, from Settings › Growth policy, by plan type: {plans}.", { provider: p.providerName || p.provider, plans: plans.join(" · ") });
     }
     if (m.sharesUnknown) says += " " + t("Settings' users per account by provider can't be read, so a provider may hold to other shares than these.");
   }

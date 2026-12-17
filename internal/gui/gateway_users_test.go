@@ -30,6 +30,7 @@ type gatewayUsersOut struct {
 	// account (T-246)
 	ProviderShares []providerSharesJSON `json:"providerShares"`
 	SharesUnknown  bool                 `json:"sharesUnknown"`
+	PlanShares     []planSharesJSON     `json:"planShares"`
 	OneTier        bool                 `json:"oneTier"`
 }
 
@@ -640,5 +641,47 @@ func TestGatewayUsersTierSharesByProvider(t *testing.T) {
 	servingAt(t, gw.Handler().ServeHTTP)
 	if _, out := gatewayUsers(t, ""); out.Mode == nil || *out.Mode != "user" || !out.OneTier || out.SharesUnknown || fmt.Sprint(out.ProviderShares) != fmt.Sprint(want) {
 		t.Fatalf("a real gateway serving: %+v", out)
+	}
+}
+
+// The Gateway page is told each provider's shares by its accounts' plan
+// type, under the provider's name (T-364), from the magpie serving or,
+// with none, from Settings as this process reads them.
+func TestGatewayUsersPlanShares(t *testing.T) {
+	sandboxHome(t)
+	if err := provider.Save(provider.Provider{ID: "relay", Name: "Relay", Chat: "http://127.0.0.1:1/v1", Key: "sk-1"}); err != nil {
+		t.Fatal(err)
+	}
+	tiers := &gateway.Tiers{Default: "free", Tiers: []gateway.Tier{{Name: "free", MaxAccounts: 2, Share: 2}, {Name: "plus", MaxAccounts: 3, Share: 1}}}
+	says := map[string]any{"name": "magpie", "version": "test", "bind": "user", "tiers": tiers,
+		"plan_tier_shares": map[string]map[string]map[string]int{"relay": {"pro": {"free": 1}}, "gone": {"pro": {"plus": 2}}}}
+	servingAt(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			writeJSON(w, says)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	_, out := gatewayUsers(t, "")
+	want := []planSharesJSON{{"relay", "Relay", map[string]map[string]int{"pro": {"free": 1}}}, {"gone", "gone", map[string]map[string]int{"pro": {"plus": 2}}}}
+	if fmt.Sprint(out.PlanShares) != fmt.Sprint(want) {
+		t.Fatalf("as the serving magpie says: %+v", out)
+	}
+	delete(says, "plan_tier_shares")
+	if _, out := gatewayUsers(t, ""); out.PlanShares != nil {
+		t.Fatalf("none: %+v", out)
+	}
+	// with no gateway, Settings' own from this process
+	noGateway(t)
+	t.Setenv(gateway.BindEnv, "user")
+	s := settings.Load()
+	s.ProviderPlanShares = map[string]map[string]map[string]int{"relay": {"PRO": {"free": 1}}}
+	if err := settings.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	_, out = gatewayUsers(t, "")
+	want = []planSharesJSON{{"relay", "Relay", map[string]map[string]int{"pro": {"free": 1}}}}
+	if fmt.Sprint(out.PlanShares) != fmt.Sprint(want) {
+		t.Fatalf("no gateway, by user: %+v", out)
 	}
 }

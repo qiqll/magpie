@@ -198,8 +198,32 @@ func (p GrowthPolicy) SessionsCap() int {
 	return *p.Sessions
 }
 
-// SessionsFor is the most conversations of each account of plan type plan
-// the policy holds at once: its SessionsByPlan for that plan, else its
+// planCapKey is SessionsByPlan's key for provider and plan (T-377): the
+// provider id in lower case, "/", and the plan's PlanKey; a key with no
+// provider ("pro") is the one written before T-377 and holds for every
+// provider. Provider ids hold no "/", so the first one splits the two.
+func planCapKey(provider, plan string) string {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	k := PlanKey(plan)
+	if p == "" || k == "" {
+		return k
+	}
+	return p + "/" + k
+}
+
+// planCapParts is key as SessionsByPlan holds it, split into provider
+// (lower case, "" for a key written before T-377) and plan (PlanKey).
+func planCapParts(key string) (provider, plan string) {
+	if p, pl, ok := strings.Cut(key, "/"); ok {
+		return strings.ToLower(strings.TrimSpace(p)), PlanKey(pl)
+	}
+	return "", PlanKey(key)
+}
+
+// SessionsFor is the most conversations of each account of provider's
+// plan type plan the policy holds at once: its SessionsByPlan for that
+// provider and plan (T-377), else one written for the plan alone (the
+// spelling before T-377, which holds for every provider), else its
 // Sessions (T-366), 0 for no cap. A plan type is compared as PlanKey has
 // it, so "Pro" is named by "pro" too. An account whose plan is unknown
 // ("") follows Sessions, as every account did before. A plan's number
@@ -207,24 +231,39 @@ func (p GrowthPolicy) SessionsCap() int {
 // is read and never refused) is no number of its own: the account follows
 // Sessions, never no cap. The gateway asks it on every start, so a map
 // kept as EditGrowth keeps it (by PlanKey) is read with one lookup.
-func (p GrowthPolicy) SessionsFor(plan string) int {
+func (p GrowthPolicy) SessionsFor(provider, plan string) int {
 	if k := PlanKey(plan); k != "" && len(p.SessionsByPlan) > 0 {
-		n, ok := p.SessionsByPlan[k]
-		if !ok {
-			// a key not kept by PlanKey: the least of its spellings' keys,
-			// so two of them read the same on every request
-			least := ""
-			for named, v := range p.SessionsByPlan {
-				if named != k && PlanKey(named) == k && (least == "" || named < least) {
-					least, n, ok = named, v, true
-				}
-			}
+		if n, ok := p.sessionCapFor(provider, k); ok && n >= 1 && n <= GrowthSessionsMost {
+			return n
 		}
-		if ok && n >= 1 && n <= GrowthSessionsMost {
+		// a policy saved before T-377 names no provider: its plan alone
+		// holds for every provider
+		if n, ok := p.sessionCapFor("", k); ok && n >= 1 && n <= GrowthSessionsMost {
 			return n
 		}
 	}
 	return p.SessionsCap()
+}
+
+// sessionCapFor is the number SessionsByPlan holds for provider ("" for
+// a key with no provider) and plan k (PlanKey), ok false for none. A key
+// not kept in that spelling (written by hand in another case) is read
+// the same, the least of its spellings' keys, so two of them read the same
+// on every request.
+func (p GrowthPolicy) sessionCapFor(provider, k string) (int, bool) {
+	want := planCapKey(provider, k)
+	best, least := 0, ""
+	ok := false
+	for named, v := range p.SessionsByPlan {
+		pr, pl := planCapParts(named)
+		if planCapKey(pr, pl) != want {
+			continue
+		}
+		if !ok || named < least {
+			least, best, ok = named, v, true
+		}
+	}
+	return best, ok
 }
 
 // HoldsSessions is whether the policy holds some account to a number of
@@ -597,15 +636,29 @@ func CheckGrowthShape(p GrowthPolicy) error {
 // refused: a save can't mean "no cap" by a number a typo makes.
 func checkSessionsByPlan(m map[string]int) error {
 	seen := map[string]string{}
-	for plan, n := range m {
-		name := cleanPlanName(plan)
-		if name == "" {
+	for key, n := range m {
+		p, pl, scoped := strings.Cut(key, "/")
+		if !scoped {
+			p, pl = "", p
+		}
+		provider, plan := cleanPlanName(p), cleanPlanName(pl)
+		if scoped && provider == "" {
 			return growthRefused("sessions_plan_name", nil, "a plan type with its own limit needs a name")
 		}
-		if utf8.RuneCountInString(name) > ProviderPlanMost {
+		if provider != "" && utf8.RuneCountInString(provider) > ProviderPlanMost {
+			return growthRefused("sessions_plan_long", vals{"plan": provider}, "a provider id is up to %d characters, not %q", ProviderPlanMost, provider)
+		}
+		name := plan
+		if scoped {
+			name = provider + "/" + plan
+		}
+		if plan == "" {
+			return growthRefused("sessions_plan_name", nil, "a plan type with its own limit needs a name")
+		}
+		if utf8.RuneCountInString(plan) > ProviderPlanMost {
 			return growthRefused("sessions_plan_long", vals{"plan": name}, "a plan type is up to %d characters, not %q", ProviderPlanMost, name)
 		}
-		if k := PlanKey(name); seen[k] != "" {
+		if k := planCapKey(provider, plan); seen[k] != "" {
 			return growthRefused("sessions_plan_twice", vals{"plan": name, "first": seen[k]}, "the plan type %q has two limits, as %q and %q", name, seen[k], name)
 		} else {
 			seen[k] = name
@@ -628,8 +681,9 @@ func normalSessionsByPlan(m map[string]int) map[string]int {
 		return nil
 	}
 	out := make(map[string]int, len(m))
-	for plan, n := range m {
-		k := PlanKey(plan)
+	for key, n := range m {
+		provider, plan := planCapParts(key)
+		k := planCapKey(provider, plan)
 		if _, twice := out[k]; k == "" || twice {
 			return cloneSessionsByPlan(m)
 		}

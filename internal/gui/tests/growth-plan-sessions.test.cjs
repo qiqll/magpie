@@ -25,7 +25,7 @@ const BUILTINS = [
   { id: "off", name: "Off", kind: "off", builtin: true },
 ];
 
-function server(lang, saves) {
+function server(lang, saves, planSaves) {
   let cur = {
     theme: "light", lang, tray: "panel", currency: "usd", textSize: 100, proxy: "", version: "test", dir: "/test",
     lanURLs: [], redactWords: [], visionModels: [], imageGenModels: [],
@@ -48,6 +48,17 @@ function server(lang, saves) {
       cur = { ...cur, growthPolicyList: [...BUILTINS, ...body.policies], growthInEffect: body.default };
       return json(cur);
     }
+    if (url.pathname === "/api/settings/provider-plans") {
+      const body = req.postDataJSON();
+      planSaves.push(body);
+      const providerPlans = { ...(cur.providerPlans || {}) };
+      if (body.plans && body.plans.length) providerPlans[body.provider] = body.plans;
+      else delete providerPlans[body.provider];
+      const sharePlans = { ...cur.sharePlans };
+      sharePlans[body.provider] = body.plans && body.plans.length ? body.plans : ["free", "pro"];
+      cur = { ...cur, providerPlans, sharePlans };
+      return json(cur);
+    }
     if (url.pathname === "/api/settings") return json(cur);
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
     if (url.pathname === "/api/usage/quotas" || url.pathname === "/api/usage" || url.pathname === "/api/accounts/keys") return json({});
@@ -65,7 +76,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     const x = (s, a) => tr(lang, s, a);
     for (const width of [420, 1000]) {
       test(`${engine} ${lang} ${width}: conversations at once by plan type are set, saved and refused`, async (t) => {
-        const saves = [];
+        const saves = [], planSaves = [];
         const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
         t.after(() => browser.close());
         const page = await (await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: "reduce" })).newPage();
@@ -73,7 +84,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         page.setDefaultNavigationTimeout(60000);
         const errors = [];
         page.on("pageerror", (e) => errors.push(e.message));
-        await page.route("**/*", server(lang, saves));
+        await page.route("**/*", server(lang, saves, planSaves));
         await watchSettingsReads(page);
 
         await page.goto("http://magpie.test/?view=settings&tab=growth");
@@ -81,8 +92,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const box = page.locator("#growthList .gp-plan-caps");
         await box.waitFor();
         assert.equal((await box.locator(".gp-lab").first().textContent()).trim(), x("By plan type"));
-        const pro = page.locator('#growthList .growth-sessions-plan[data-plan="pro"]');
-        const free = page.locator('#growthList .growth-sessions-plan[data-plan="free"]');
+        const pro = page.locator('#growthList .growth-sessions-plan[data-plan="codex/pro"]');
+        const free = page.locator('#growthList .growth-sessions-plan[data-plan="codex/free"]');
         await pro.waitFor();
         await free.waitFor();
         // the row doesn't reach past the window
@@ -93,7 +104,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await free.fill("1");
         await page.locator("#growthList .growth-save").click();
         await until(() => saves.length === 1);
-        assert.deepEqual(saves[0].policies[0].sessionsByPlan, { pro: 2, free: 1 });
+        assert.deepEqual(saves[0].policies[0].sessionsByPlan, { "codex/pro": 2, "codex/free": 1 });
         assert.equal(saves[0].policies[0].sessions, undefined);
         // read back from the save's answer: the draft is gone (Save is shut
         // again) and the policy the page shows is the one saved
@@ -105,8 +116,24 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await pro.fill("0");
         await page.locator("#growthList .growth-save").click();
         await page.locator("#growthList .growth-head .sub.err").waitFor();
-        assert.equal((await page.locator("#growthList .growth-head .sub.err").textContent()).trim(), `Mine: ${x("{plan}: conversations at once are 1 to 100, or empty to follow the policy's", { plan: "pro" })}`);
+        assert.equal((await page.locator("#growthList .growth-head .sub.err").textContent()).trim(), `Mine: ${x("{plan}: conversations at once are 1 to 100, or empty to follow the policy's", { plan: "codex/pro" })}`);
         assert.equal(saves.length, 1);
+        // the provider's plan types are edited here too (T-365): a list
+        // saved and read back after a reload, and its plans offered by
+        // plan type
+        const plansIn = page.locator('.growth-plans-input').first();
+        await plansIn.waitFor();
+        await plansIn.fill("free, pro, team");
+        await plansIn.evaluate((el) => el.dispatchEvent(new Event("change", { bubbles: true })));
+        await until(() => planSaves.length === 1);
+        assert.deepEqual(planSaves[0], { provider: "codex", plans: ["free", "pro", "team"] });
+        await page.reload();
+        await settingsDrawn(page);
+        const again = page.locator('.growth-plans-input').first();
+        await again.waitFor();
+        assert.equal(await again.inputValue(), "free, pro, team");
+        await page.locator('#growthList .gp-plan-caps').waitFor();
+        assert.equal(await page.locator('#growthList .growth-sessions-plan[data-plan="codex/team"]').count(), 1);
         assert.deepEqual(errors, []);
       });
     }

@@ -179,7 +179,7 @@ function renderGrowth(s) {
     el("div", "sub" + (growthErr ? " err" : ""), growthErr || t(GROWTH_SAYS)));
   head.append(who);
   box.append(head);
-  if (!cur) return box.append(growthIdleRow(s), growthSharesRow(s), growthMixRow(s));
+  if (!cur) return box.append(growthIdleRow(s), growthPlansRow(s), growthSharesRow(s), growthMixRow(s));
   // the saved policies' chart is asked again on each draw: its accounts'
   // days move on while the page stays open (review L4)
   if (!growthDraft) growthChart.key = "";
@@ -258,7 +258,7 @@ function renderGrowth(s) {
   discard.onclick = () => { growthDraft = null; growthErr = ""; redraw(); };
   fv.append(save, discard);
   foot.append(fw, fv);
-  box.append(foot, growthIdleRow(s), growthSessionsHardRow(s), growthWarmupRow(s), growthCompressRow(s), growthSharesRow(s), growthMixRow(s));
+  box.append(foot, growthIdleRow(s), growthSessionsHardRow(s), growthWarmupRow(s), growthCompressRow(s), growthPlansRow(s), growthSharesRow(s), growthMixRow(s));
 }
 
 // growthIdleRow is how long a user bound to a provider's accounts (the
@@ -467,6 +467,47 @@ function growthCompressRow(s) {
   const seg = segs([["off", t("Off")], ["on", t("On")]], s.compressForeign ? "on" : "off", (v) => save(v === "on"));
   val.append(from, sizes, seg, sel);
   row.append(who, val);
+  return row;
+}
+
+// growthPlansRow is the plan types each provider lists (T-362, T-365):
+// what its accounts can be set to in the account editor and what the
+// shares above by plan type offer. Each provider is a comma-separated
+// list; empty follows magpie's own (settings.ProviderPlans), saved at
+// once (settings/provider-plans) apart from the policies' draft.
+function growthPlansRow(s) {
+  const row = el("div", "row pref growth-plans");
+  const who = el("div", "who");
+  who.append(el("div", "name", t("Plan types by provider")),
+    el("div", "sub", t("The plan types each provider offers for its accounts, separate them with commas. They are what an account's plan type can be set to, and what the shares and conversations at once by plan type list. Empty follows magpie's own list.")));
+  row.append(who);
+  const val = el("div", "val");
+  const box = el("div", "growth-plans-box");
+  const providers = s.shareProviders || [];
+  const redraw = () => row.replaceWith(growthPlansRow(prefs || s));
+  for (const p of providers) {
+    const line = el("label", "growth-plans-line");
+    line.append(el("span", "growth-plans-name", p.name));
+    const own = s.providerPlans?.[p.id];
+    const i = input(Array.isArray(own) ? own.join(", ") : "", t("Default list"));
+    i.className = "words growth-plans-input";
+    i.setAttribute("aria-label", t("Plan types for {provider}", { provider: p.name }));
+    let sent = i.value;
+    i.onchange = () => {
+      const v = i.value.trim();
+      if (v === sent) return;
+      const plans = v === "" ? [] : v.split(",").map((x) => x.trim()).filter((x) => x !== "");
+      const was = sent;
+      sent = v;
+      writingPrefs(api("settings/provider-plans", { provider: p.id, plans }))
+        .then((ns) => { prefs = state.settings = ns; status(t("Saved"), "ok", 1500); redraw(); },
+          (e) => { if (sent === v) { sent = was; i.value = was; } statusErr(e); });
+    };
+    line.append(i);
+    box.append(line);
+  }
+  val.append(box);
+  row.append(val);
   return row;
 }
 
@@ -866,20 +907,28 @@ function growthCountLine(p, edit, redraw) {
 }
 
 // growthPlanTypes are the plan types the providers list (state.sharePlans,
-// T-362), each once by its PlanKey, then any a saved policy names that none
-// lists now (an account's custom value), as [{key, name}].
+// T-362), each provider's apart (T-377: Claude's pro and Codex's pro have
+// limits of their own), then any a saved policy names that none lists now
+// (an account's custom value, or a key written before T-377 for a plan
+// alone), as [{key, name}]. A provider's key is "provider/plan"; one with
+// no provider (a key written before T-377) keeps its plan as key.
 function growthPlanTypes(named = {}) {
   const s = prefs || state.settings || {};
   const out = [], seen = new Set();
-  const add = (plan) => {
-    const name = String(plan).trim().replace(/\s+/g, " ");
-    const key = growthPlanKey(name);
+  const add = (key, name) => {
     if (!key || seen.has(key)) return;
     seen.add(key);
     out.push({ key, name });
   };
-  for (const p of s.shareProviders || []) for (const plan of s.sharePlans?.[p.id] || []) add(plan);
-  for (const plan of Object.keys(named || {})) add(plan);
+  for (const p of s.shareProviders || []) for (const plan of s.sharePlans?.[p.id] || []) {
+    const k = growthPlanKey(plan);
+    add(`${p.id}/${k}`, `${p.name} · ${plan}`);
+  }
+  for (const plan of Object.keys(named || {})) {
+    const key = growthPlanKey(plan);
+    const name = String(plan).trim().replace(/\s+/g, " ");
+    add(key, key.includes("/") ? name : t("{plan} (any provider)", { plan: name }));
+  }
   return out;
 }
 

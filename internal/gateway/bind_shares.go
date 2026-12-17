@@ -121,6 +121,15 @@ func stricter(a, b Tiers) Tiers {
 	return out
 }
 
+// PlanShares is every provider's shares by its accounts' plan type
+// (settings.ProviderPlanShares), for the Users page to say what an
+// account of each plan takes (T-364): provider → plan → tier → share.
+// nil for none, and an error when settings.json can't be read.
+func PlanShares() (map[string]map[string]map[string]int, error) {
+	plans, _, err := allPlanShares()
+	return plans, err
+}
+
 // allPlanShares is every provider's shares by account plan
 // (settings.ProviderPlanShares) and whether users of different tiers
 // share an account (settings.ProviderSharesMixTiers), as settings.json

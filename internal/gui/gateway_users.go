@@ -454,6 +454,9 @@ func gatewayUserRoutes(mux *http.ServeMux) {
 			if len(bind.shares) > 0 {
 				out["providerShares"] = providerSharesShown(bind.shares, nameOf)
 			}
+			if len(bind.planShares) > 0 {
+				out["planShares"] = planSharesShown(bind.planShares, nameOf)
+			}
 			accounts := userAccounts(merged, byID, seats, bind.rests, nameOf, providerGone, keyNames, keyGone)
 			for i := range accounts {
 				if d := today.seats[accounts[i].Seat]; d != nil {
@@ -619,6 +622,9 @@ type gatewayBinding struct {
 	// not known. sharesUnknown: they can't be read.
 	shares        map[string]map[string]int
 	sharesUnknown bool
+	// planShares: bound by user, each provider's shares by its accounts'
+	// plan type (Settings', T-362, T-364); nil for none or not known.
+	planShares map[string]map[string]map[string]int
 	// oneTier: bound by user, an account is shared by users of one tier
 	// alone; false when the magpie serving doesn't say (an older one)
 	oneTier bool
@@ -630,6 +636,37 @@ type providerSharesJSON struct {
 	Provider     string         `json:"provider"`
 	ProviderName string         `json:"providerName"`
 	Shares       map[string]int `json:"shares"`
+}
+
+// planSharesJSON is one provider's own shares by its accounts' plan
+// type, as the Gateway page says them: plan → tier → share (1 alone, 0
+// any number).
+type planSharesJSON struct {
+	Provider     string                    `json:"provider"`
+	ProviderName string                    `json:"providerName"`
+	Plans        map[string]map[string]int `json:"plans"`
+}
+
+// planSharesShown is planShares in the order of their providers' names.
+func planSharesShown(shares map[string]map[string]map[string]int, nameOf func(string) providerShown) []planSharesJSON {
+	out := make([]planSharesJSON, 0, len(shares))
+	for id, plans := range shares {
+		// a plan as it is looked up (settings.PlanKey): two spellings of
+		// one plan written by hand are one plan
+		kept := map[string]map[string]int{}
+		for plan, byTier := range plans {
+			if k := settings.PlanKey(plan); k != "" && len(byTier) > 0 {
+				kept[k] = byTier
+			}
+		}
+		if len(kept) > 0 {
+			out = append(out, planSharesJSON{id, nameOf(id).name, kept})
+		}
+	}
+	slices.SortFunc(out, func(a, b planSharesJSON) int {
+		return cmp.Or(strings.Compare(a.ProviderName, b.ProviderName), strings.Compare(a.Provider, b.Provider))
+	})
+	return out
 }
 
 // providerSharesShown is shares in the order of their providers' names.
@@ -655,6 +692,9 @@ func ownBinding(b gateway.Binding, rests map[string]gateway.Rest) gatewayBinding
 		} else {
 			g.shares = shares
 		}
+	}
+	if plans, err := gateway.PlanShares(); err == nil {
+		g.planShares = plans
 	}
 	return g
 }
@@ -699,7 +739,7 @@ func servingBinding() gatewayBinding {
 		}
 		g := gatewayBinding{mode: o.Bind, tiers: o.Tiers, rests: rests, idleHours: idle}
 		if o.Bind == gateway.BindUser {
-			g.shares, g.sharesUnknown, g.oneTier = o.ProviderShares, o.SharesUnknown, o.OneTier
+			g.shares, g.sharesUnknown, g.planShares, g.oneTier = o.ProviderShares, o.SharesUnknown, o.PlanShares, o.OneTier
 		}
 		return g
 	}

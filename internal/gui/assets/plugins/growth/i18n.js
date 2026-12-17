@@ -2,6 +2,11 @@
 // the kernel adds them to i18n.js's (magpie.strings).
 magpie.strings({
   zh: {
+    "Plan types by provider": "按供应商的套餐类型",
+    "The plan types each provider offers for its accounts, separate them with commas. They are what an account's plan type can be set to, and what the shares and conversations at once by plan type list. Empty follows magpie's own list.": "每个供应商为其账号提供的套餐类型，用逗号分隔。它们就是账号的套餐类型可选项，也是按套餐类型的份额和同时会话数所依据的列表。留空沿用 magpie 自带的列表。",
+    "Plan types for {provider}": "{provider} 的套餐类型",
+    "Default list": "默认列表",
+    "{plan} (any provider)": "{plan}（所有供应商）",
     "{name} is the default: a subscription that picked no policy follows it": "默认策略是「{name}」：没选策略的订阅都跟随它",
     "{name} picked it · {n} ramping up": "{name} 选用了它 · {n} 个账号在爬坡",
     "{name} follows the default · {n} ramping up": "{name} 跟随默认 · {n} 个账号在爬坡",
@@ -141,6 +146,11 @@ magpie.strings({
     "Ramping up: {policy} holds this account at {five}% of its 5 hours and {week}% of its week for now, and more as its days go by. A cap set here holds in its place. Click to change": "暖号中：{policy} 目前把这个账号限在 5 小时窗口的 {five}%、每周窗口的 {week}%，随天数推移逐步放开。在这里设的上限会取而代之。点击修改",
   },
   "zh-TW": {
+    "Plan types by provider": "依供應商的方案類型",
+    "The plan types each provider offers for its accounts, separate them with commas. They are what an account's plan type can be set to, and what the shares and conversations at once by plan type list. Empty follows magpie's own list.": "每個供應商為其帳號提供的方案類型，用逗號分隔。它們就是帳號的方案類型可選項，也是依方案類型的份額和同時工作階段數所依據的清單。留空沿用 magpie 自帶的清單。",
+    "Plan types for {provider}": "{provider} 的方案類型",
+    "Default list": "預設清單",
+    "{plan} (any provider)": "{plan}（所有供應商）",
     "{name} is the default: a subscription that picked no policy follows it": "預設策略是「{name}」：沒選策略的訂閱都跟隨它",
     "{name} picked it · {n} ramping up": "{name} 選用了它 · {n} 個帳號在爬坡",
     "{name} follows the default · {n} ramping up": "{name} 跟隨預設 · {n} 個帳號在爬坡",
@@ -280,6 +290,11 @@ magpie.strings({
     "Ramping up: {policy} holds this account at {five}% of its 5 hours and {week}% of its week for now, and more as its days go by. A cap set here holds in its place. Click to change": "暖號中：{policy} 目前把這個帳號限在 5 小時時段的 {five}%、每週時段的 {week}%，隨天數推移逐步放開。在這裡設的上限會取而代之。點選修改",
   },
   ja: {
+    "Plan types by provider": "プロバイダー別のプランの種類",
+    "The plan types each provider offers for its accounts, separate them with commas. They are what an account's plan type can be set to, and what the shares and conversations at once by plan type list. Empty follows magpie's own list.": "各プロバイダーが提供するプランの種類をカンマ区切りで入力します。アカウントのプランの種類として選べるもの、およびプラン別の共有人数と同時セッション数の一覧になります。空欄なら magpie の既定の一覧に従います。",
+    "Plan types for {provider}": "{provider} のプランの種類",
+    "Default list": "既定の一覧",
+    "{plan} (any provider)": "{plan}（すべてのプロバイダー）",
     "{name} is the default: a subscription that picked no policy follows it": "既定は「{name}」：ポリシーを選んでいないサブスクリプションはこれに従います",
     "{name} picked it · {n} ramping up": "{name} が選択 · {n} 件が立ち上げ中",
     "{name} follows the default · {n} ramping up": "{name} は既定に従う · {n} 件が立ち上げ中",
@@ -419,6 +434,11 @@ magpie.strings({
     "Ramping up: {policy} holds this account at {five}% of its 5 hours and {week}% of its week for now, and more as its days go by. A cap set here holds in its place. Click to change": "慣らし中：{policy} がこのアカウントを今は 5 時間の {five}%、週の {week}% までに抑えており、日が進むにつれて広げます。ここで設定した上限はその代わりに適用されます。クリックして変更",
   },
   de: {
+    "Plan types by provider": "Plantypen je Anbieter",
+    "The plan types each provider offers for its accounts, separate them with commas. They are what an account's plan type can be set to, and what the shares and conversations at once by plan type list. Empty follows magpie's own list.": "Die Plantypen, die jeder Anbieter für seine Konten anbietet, durch Kommas getrennt. Sie sind die wählbaren Plantypen eines Kontos und die Liste, nach der die Teilungen und gleichzeitigen Unterhaltungen je Plantyp gehen. Leer folgt magpies eigener Liste.",
+    "Plan types for {provider}": "Plantypen für {provider}",
+    "Default list": "Standardliste",
+    "{plan} (any provider)": "{plan} (alle Anbieter)",
     "{name} is the default: a subscription that picked no policy follows it": "{name} ist der Standard: ein Abo ohne gewählte Regel folgt ihm",
     "{name} picked it · {n} ramping up": "{name} hat sie gewählt · {n} im Hochlauf",
     "{name} follows the default · {n} ramping up": "{name} folgt dem Standard · {n} im Hochlauf",

@@ -48,7 +48,7 @@ func TestGrowthSessionsByPlanRoutes(t *testing.T) {
 	if kept == nil || kept.SessionsByPlan["pro"] != 1 || kept.SessionsByPlan["max"] != 2 || kept.SessionsCap() != 0 {
 		t.Fatalf("read back %+v", kept)
 	}
-	if kept.SessionsFor("pro") != 1 || kept.SessionsFor("free") != 0 {
+	if kept.SessionsFor("codex", "pro") != 1 || kept.SessionsFor("codex", "free") != 0 {
 		t.Fatalf("a plan it names, and one it doesn't: %+v", kept.SessionsByPlan)
 	}
 	// a value a typo makes is refused, the plan named, and nothing saved
@@ -66,7 +66,7 @@ func TestGrowthSessionsByPlanRoutes(t *testing.T) {
 			t.Errorf("took %s: %d %s", c.body, rec.Code, rec.Body.String())
 		}
 	}
-	if g := settings.Load().GrowthInEffect(); g.SessionsFor("pro") != 1 {
+	if g := settings.Load().GrowthInEffect(); g.SessionsFor("codex", "pro") != 1 {
 		t.Fatalf("a refused save changed what is kept: %+v", g.SessionsByPlan)
 	}
 	// the page's preview takes a policy with caps by plan as it sends it
