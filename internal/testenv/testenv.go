@@ -205,7 +205,44 @@ func SetHome(t testing.TB, dir string) {
 // test on Windows listed the real distro's Codex sessions beside its
 // fixtures (#4177). A test of the real WSL puts System32 before the
 // stand-in itself.
-var tools = []string{"security", "secret-tool", "claude", "codex", "cursor-agent", "devin", "grok", "kiro-cli", "wsl.exe"}
+var tools = []string{"security", "secret-tool", "claude", "codex", "cursor-agent", "devin", "grok", "kiro-cli", "opencode", "hermes", "wsl.exe"}
+
+// agentTools are the machine's own agent CLIs among tools: a test reaches
+// them only as its own fake or as the failing stand-in. Their folders are
+// taken off PATH behind the stand-ins, so a test on a machine with a real
+// Claude Code installed never has it listed beside its fake (process
+// discovery asks each candidate its version, running it: T-295, T-379).
+var agentTools = []string{"claude", "codex", "cursor-agent", "devin", "grok", "kiro-cli", "opencode", "hermes"}
+
+// DropRealTools takes off PATH every folder after bin that holds one of
+// the machine's own agent CLIs: a test's own fake (put first by the test)
+// and the failing stand-ins stay the only ones found.
+func DropRealTools(bin string) error {
+	dirs := filepath.SplitList(os.Getenv("PATH"))
+	kept := make([]string, 0, len(dirs))
+	for _, d := range dirs {
+		if d == "" {
+			continue
+		}
+		if d != bin && dirHasAgentTool(d) {
+			continue
+		}
+		kept = append(kept, d)
+	}
+	return os.Setenv("PATH", strings.Join(kept, string(os.PathListSeparator)))
+}
+
+// dirHasAgentTool is whether dir holds one of agentTools.
+func dirHasAgentTool(dir string) bool {
+	for _, name := range agentTools {
+		for _, n := range []string{name, name + ".exe", name + ".cmd"} {
+			if fi, err := os.Stat(filepath.Join(dir, n)); err == nil && !fi.IsDir() {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // inertTools puts a failing stand-in for each of tools first on PATH, in
 // home/bin. Tests can still put their own fakes before it.
@@ -217,7 +254,10 @@ func inertTools(home string) error {
 	if err := StandIns(bin, tools); err != nil {
 		return err
 	}
-	return os.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := os.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH")); err != nil {
+		return err
+	}
+	return DropRealTools(bin)
 }
 
 // dropWindowsPath takes Windows' folders off PATH in WSL. WSL's interop

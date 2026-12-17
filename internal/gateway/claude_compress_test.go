@@ -660,10 +660,9 @@ func TestClaudeCompressCallerHeldMeanwhileAsksNoOtherAccount(t *testing.T) {
 		t.Fatal(holdErr)
 	}
 	heldAnswer(t, rec, until, now)
-	// "own" alone: the version compressForeign asks Claude Code
-	// (claudePrintWhy), which the fake logs as the own account's; a run
-	// on it would log it again, one on the spare "tok-spare"
-	if runs := runsOf(t, log); runs != "own" {
+	// no run at all: a run on the first account would log "own", one on
+	// the spare "tok-spare"
+	if runs := runsOf(t, log); runs != "" {
 		t.Fatalf("Claude Code ran for a caller held: %q", runs)
 	}
 	if sent := u.sent(); len(sent) != 1 {
@@ -712,7 +711,7 @@ func TestClaudeCompressHoldsUnreadMeanwhileAsksNoOtherAccount(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "auth-holds.json") || rec.Header().Get("X-Should-Retry") != "false" {
 		t.Fatalf("unreadable holds: %d %v %s", rec.Code, rec.Header(), rec.Body.String())
 	}
-	if runs := runsOf(t, log); runs != "own" { // the version alone, as above
+	if runs := runsOf(t, log); runs != "" { // no run at all
 		t.Fatalf("Claude Code ran with the holds unread: %q", runs)
 	}
 	if tries := turnTries(s); len(tries) != 1 {
@@ -757,9 +756,8 @@ func TestClaudeCompressAccountRestingMeanwhileMovesToTheNext(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "pong") {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
-	// the version asked first (logged "own", as above), then the spare's
-	// run alone
-	if runs := runsOf(t, log); runs != "own,tok-spare" {
+	// the spare's run alone: the first resting never runs
+	if runs := runsOf(t, log); runs != "tok-spare" {
 		t.Fatalf("runs %q, want the spare's alone", runs)
 	}
 }

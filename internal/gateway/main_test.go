@@ -122,6 +122,12 @@ func isolatedTests(m *testing.M) (int, error) {
 	if err := os.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH")); err != nil {
 		return 1, err
 	}
+	// and the machine's own agent CLIs behind them off PATH: a real Claude
+	// Code listed beside a test's fake was asked its version, and its fake
+	// ran a run for a request that never left (T-379, T-295)
+	if err := testenv.DropRealTools(bin); err != nil {
+		return 1, err
+	}
 	// no route is written to disk behind a test's back; the history's own
 	// tests call saveRoute themselves
 	keepRoutes = false
