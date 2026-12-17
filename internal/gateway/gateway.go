@@ -4301,6 +4301,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	// take the turn now are no preference; one affinity already keeps is
 	// kept there.
 	conv := ""
+	keptWho := ""
 	if !isGroup && p.Account != nil && p.Account.Agent == "claude" {
 		conv = claudeAffinityKey(model, r.Header, plain)
 		if pin == "" && userBound == nil && checkpoint == nil && !rotate && mode != provider.AffinityTurn && !aff.Kept &&
@@ -4308,6 +4309,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			if cs, ppl, moved := claudeStays(conv, cands, pl); moved {
 				cands, pl = cs, ppl
 				aff.Kept, aff.Why = true, "account"
+				keptWho = cands[0].who()
 				if holdsConversations(provider.HardSessionsCap()) {
 					// counted where it starts, as hardCapLeft counts one:
 					// a conversation beginning beside it sees it there
@@ -4454,6 +4456,31 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// begins; within it, whoever answered last stays while it is of
 		// the rule's member, the member's others behind it (#1946)
 		cands, pl = ruleOver(hit, ms, cands, pl, aff)
+	}
+	// a rule that moved a conversation claude-affinity kept off its account
+	// runs it on the rule's: its opening is counted there, and that account
+	// is held to the cap the kept one was let past (T-360 review)
+	if keptWho != "" && len(cands) > 0 && cands[0].who() != keptWho {
+		if hard := provider.HardSessionsCap(); holdsConversations(hard) {
+			var left []candidate
+			left, pl, capped = hardCapLeft(stuck, cands, pl, hard)
+			if len(left) == 0 {
+				opened(stuck)
+				said := fmt.Sprintf("every account that serves %s already runs as many conversations at once as it may: try again when one ends", call.Model)
+				call.Status, call.Error = http.StatusTooManyRequests, said
+				w.Header().Set("Retry-After", "60")
+				writeError(w, from, http.StatusTooManyRequests, saidToUser(limitedUser, http.StatusTooManyRequests, said))
+				turnedAway()
+				return
+			}
+			cands = left
+		} else {
+			sticks.Lock()
+			if _, ok := sticks.opening[stuck]; ok {
+				sticks.opening[stuck] = stick{rest: cands[0].rest, who: cands[0].who(), model: cands[0].model, effort: cands[0].effort, at: time.Now()}
+			}
+			sticks.Unlock()
+		}
 	}
 	// the groups in the group as the rule's has them: a model it shares
 	// with a group ahead of it is its, for its rules (#2361)
