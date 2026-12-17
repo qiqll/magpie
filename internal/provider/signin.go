@@ -1350,7 +1350,9 @@ func addLoginWith(l savedLogin, magpieOnly bool, claim func(user string) error) 
 		}
 	}()
 	defer func() { // once loginsMu is let go: where a Claude account just added runs
-		if err == nil && l.Agent == "claude" && saved != "" {
+		// an area's import (claim set) says nothing of whose account it is:
+		// its log names no email (admin_import_test)
+		if err == nil && l.Agent == "claude" && saved != "" && claim == nil {
 			logClaudeSignIn(saved)
 		}
 	}()
