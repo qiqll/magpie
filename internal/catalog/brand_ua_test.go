@@ -50,3 +50,43 @@ func TestBrandModelListsAskAsUserAgent(t *testing.T) {
 		}
 	}
 }
+
+// The public catalog fetches (models.dev's provider catalog, its labs and
+// embedding catalogs) are asked with UserAgent too (T-315): never magpie's
+// name written in.
+func TestBrandPublicCatalogsAskAsUserAgent(t *testing.T) {
+	useCatalogs(t, "", "")
+	var mu sync.Mutex
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got = append(got, r.URL.Path+" "+r.Header.Get("User-Agent"))
+		mu.Unlock()
+		w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	wasURL := modelsDevURL
+	modelsDevURL = srv.URL + "/api.json"
+	t.Cleanup(func() { modelsDevURL = wasURL; labsTried.Store(false); embeddingsTried.Store(false) })
+	wasUA := UserAgent
+	UserAgent = func() string { return "tools" }
+	t.Cleanup(func() { UserAgent = wasUA })
+	ctx := context.Background()
+	_ = Sync(ctx)
+	_, _ = syncLabs(ctx)
+	_, _ = syncEmbeddings(ctx)
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"/api.json tools", "/models.json tools", "/experimental/v2.0/api.json tools"}
+	for _, w := range want {
+		found := false
+		for _, g := range got {
+			if g == w {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("never asked %q: %q", w, got)
+		}
+	}
+}

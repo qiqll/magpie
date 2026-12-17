@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/ghtoken"
 	"github.com/yetone/magpie/internal/source"
 )
@@ -171,7 +172,7 @@ var errOverCap = errors.New("over the most magpie reads")
 // a cut-off body handed to a caller, and no answer over cacheBody is kept.
 func apiGet(u string, max int64) ([]byte, int, bool, error) {
 	req, _ := http.NewRequest("GET", u, nil)
-	req.Header.Set("User-Agent", "magpie")
+	req.Header.Set("User-Agent", brand.Say("magpie"))
 	req.Header.Set("Accept", "application/vnd.github+json")
 	etags.Lock()
 	had, cached := etags.m[u]

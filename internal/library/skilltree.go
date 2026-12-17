@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/source"
 )
 
@@ -272,7 +273,7 @@ func fetchBlob(c *http.Client, src Source, path, sha, dst string, exec bool) err
 	token := false
 	get := func(u, accept string) (*http.Response, error) {
 		req, _ := http.NewRequest("GET", u, nil)
-		req.Header.Set("User-Agent", "magpie")
+		req.Header.Set("User-Agent", brand.Say("magpie"))
 		if accept != "" {
 			req.Header.Set("Accept", accept)
 		}

@@ -28,6 +28,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/brand"
 	"github.com/yetone/magpie/internal/desktopdir"
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/gateway"
@@ -714,7 +715,7 @@ var npmRegistry = "https://registry.npmjs.org/"
 func npmLatest(pkg string) (string, error) {
 	c := &http.Client{Timeout: 8 * time.Second}
 	req, _ := http.NewRequest("GET", npmRegistry+pkg+"/latest", nil)
-	req.Header.Set("User-Agent", "magpie")
+	req.Header.Set("User-Agent", brand.Say("magpie"))
 	req.Header.Set("Accept", "application/json")
 	resp, err := source.Do(c, req)
 	if err != nil {
@@ -767,7 +768,7 @@ func grokLatest() string {
 func channelVersion(url string) (string, error) {
 	c := &http.Client{Timeout: 8 * time.Second}
 	req, _ := http.NewRequest("GET", url, nil)
-	req.Header.Set("User-Agent", "magpie")
+	req.Header.Set("User-Agent", brand.Say("magpie"))
 	resp, err := source.Do(c, req)
 	if err != nil {
 		return "", err
