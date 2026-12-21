@@ -139,11 +139,12 @@ var ifaceV6 = func(name string) bool {
 }
 
 // isBridge is whether interface name here is a bridge (a network's, not
-// eth0 or lo: the helper is handed the name); a var for tests.
-var isBridge = func(name string) bool {
-	_, err := os.Stat("/sys/class/net/" + name + "/bridge")
-	return err == nil
-}
+// eth0 or lo: the helper is handed the name); a var for tests. The kind
+// is asked over netlink (bridgeHere), not by /sys/class/net/<name>/bridge:
+// sysfs answers for the network namespace its mount belongs to, so in
+// RootlessKit's namespace, where a rootless daemon's helper runs, the
+// host's /sys made every rootless bridge no bridge.
+var isBridge = bridgeHere
 
 // iptables runs bin (iptables or ip6tables) with args, waiting for the
 // table's lock; its output, or what it said as its error. A var for tests.
