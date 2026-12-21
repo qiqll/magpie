@@ -54,3 +54,36 @@ func TestClaudeCtrContainersRoute(t *testing.T) {
 	}
 	_ = os.Remove(filepath.Clean(claudectr.Path()))
 }
+
+// /api/claude/mode says a new Claude account signs in in a container where
+// one runs here, with the time zone and language its container takes from
+// the file's defaults (the sign-in page shows them and names its own).
+func TestClaudeCtrModeSaysTheSignInsDefaults(t *testing.T) {
+	sandboxHome(t)
+	was := claudectr.HostOK
+	claudectr.HostOK = true
+	t.Cleanup(func() { claudectr.HostOK = was })
+	mode := func() (signInCtr bool, tz, lang string) {
+		var m struct {
+			SignInCtr bool   `json:"signInCtr"`
+			CtrTZ     string `json:"ctrTZ"`
+			CtrLang   string `json:"ctrLang"`
+		}
+		b, _ := json.Marshal(claudeModeJSON())
+		_ = json.Unmarshal(b, &m)
+		return m.SignInCtr, m.CtrTZ, m.CtrLang
+	}
+	if err := claudectr.Save(claudectr.Config{Enabled: true, Defaults: claudectr.Spec{Env: map[string]string{"TZ": "Asia/Tokyo", "LANG": "de_DE.UTF-8"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if on, tz, lang := mode(); !on || tz != "Asia/Tokyo" || lang != "de_DE.UTF-8" {
+		t.Fatalf("on: %v %q %q", on, tz, lang)
+	}
+	if err := claudectr.Save(claudectr.Config{Enabled: false}); err != nil {
+		t.Fatal(err)
+	}
+	if on, _, _ := mode(); on {
+		t.Fatal("the feature off says a sign-in runs in a container")
+	}
+	_ = os.Remove(filepath.Clean(claudectr.Path()))
+}

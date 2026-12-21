@@ -43,12 +43,27 @@ var ctrLoginShim = ""
 // ctrSignInCLI is the Claude Code a sign-in runs in a container, ok false
 // when sign-ins run on this machine. A claude-containers.json that can't be
 // read is the sign-in's error: where it runs is unknown.
-func ctrSignInCLI() (claudeCLI, bool) {
+//
+// user is the account signed in to again: its accounts.<email> entry, if
+// the file has one, gives the sign-in container the settings its own has.
+// env are the ones a sign-in of an account not known yet names (its time
+// zone and language, from the page): the same the entry gets once it is
+// signed in.
+func ctrSignInCLI(user string, env map[string]string) (claudeCLI, bool) {
 	c, err := claudectr.Load()
 	if err != nil {
 		return claudeCLI{ctr: &claudeSignInCtr{err: err}}, true
 	}
-	l, err := claudectr.NewSignIn(c)
+	over := claudectr.Spec{Env: env}
+	if user != "" {
+		if k, ok := c.ExactEntry(user); ok {
+			// its entry's own settings (not defaults merged in: a uid the
+			// file doesn't name is rootless's own 0)
+			over = c.Accounts[k]
+			over.Enabled = nil
+		}
+	}
+	l, err := claudectr.NewSignIn(c, over)
 	if err != nil {
 		return claudeCLI{ctr: &claudeSignInCtr{err: err}}, true
 	}

@@ -17,6 +17,7 @@ package provider
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -156,11 +157,15 @@ func ClaudeAccountsSaved(word string) (name string, seats []string, known bool) 
 // claude-ctr enable <email>` does, and is the sign-in's error when it
 // can't: the account isn't saved then, rather than saved and run on this
 // machine with nothing said. An account the file already names keeps its
-// entry, on or off: that is the user's own setting. The account's own name
-// only: a seat of its email is another account. With the containers off,
-// nothing is written. added says the entry is this call's to take back
-// (claudeCtrDrop), should the account not be saved after all.
-func claudeCtrTake(user string) (added bool, err error) {
+// entry, on or off: that is the user's own setting. env are the settings
+// the sign-in in a container named for the account (TZ, LANG from the
+// page): the account's container's as the sign-in's was, written into its
+// entry (merged into one the file already names, the rest of it kept).
+// The account's own name only: a seat of its email is another account.
+// With the containers off, nothing is written. added says the entry is
+// this call's to take back (claudeCtrDrop), should the account not be
+// saved after all.
+func claudeCtrTake(user string, env map[string]string) (added bool, err error) {
 	if !claudectr.HostOK || strings.TrimSpace(user) == "" {
 		return false, nil
 	}
@@ -176,6 +181,21 @@ func claudeCtrTake(user string) (added bool, err error) {
 		key := claudectr.AccountKey(user)
 		for k := range c.Accounts {
 			if claudectr.AccountKey(k) == key {
+				if len(env) == 0 {
+					return nil
+				}
+				s := c.Accounts[k]
+				merged := maps.Clone(s.Env)
+				if merged == nil {
+					merged = map[string]string{}
+				}
+				for ek, ev := range env {
+					if ev = strings.TrimSpace(ev); ev != "" {
+						merged[ek] = ev
+					}
+				}
+				s.Env = merged
+				c.Accounts[k] = s
 				return nil
 			}
 		}
@@ -183,7 +203,16 @@ func claudeCtrTake(user string) (added bool, err error) {
 		if c.Accounts == nil {
 			c.Accounts = map[string]claudectr.Spec{}
 		}
-		c.Accounts[user] = claudectr.Spec{Enabled: &on}
+		kept := map[string]string{}
+		for ek, ev := range env {
+			if ev = strings.TrimSpace(ev); ev != "" {
+				kept[ek] = ev
+			}
+		}
+		if len(kept) == 0 {
+			kept = nil
+		}
+		c.Accounts[user] = claudectr.Spec{Enabled: &on, Env: kept}
 		added = true
 		return nil
 	})

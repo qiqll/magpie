@@ -280,7 +280,7 @@ func TestClaudeCtrTakeWritesNothingOnAFileThatCantBeRead(t *testing.T) {
 	claudeHome(t)
 	const bad = `{"enabled": tru`
 	ctrContainers(t, bad)
-	if _, err := claudeCtrTake("x@example.com"); err == nil || !strings.Contains(err.Error(), "claude-containers.json") {
+	if _, err := claudeCtrTake("x@example.com", nil); err == nil || !strings.Contains(err.Error(), "claude-containers.json") {
 		t.Fatalf("an unreadable file: %v", err)
 	}
 	if b, err := os.ReadFile(claudectr.Path()); err != nil || string(b) != bad {
@@ -530,7 +530,7 @@ func TestClaudeAreaImportLeavesTheOwnersContainersFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := savedLogin{Agent: "claude", User: "area@example.com", Plan: "max", Auth: auth}
-	if _, _, err := addLoginWith(l, true, func(string) error { return nil }); err != nil {
+	if _, _, err := addLoginWith(l, true, func(string) error { return nil }, nil); err != nil {
 		t.Fatalf("area import: %v", err)
 	}
 	if b, err := os.ReadFile(claudectr.Path()); err != nil || string(b) != bad {
@@ -556,5 +556,31 @@ func TestClaudeAccountHereKeepsSeatAndPersonalApart(t *testing.T) {
 	}
 	if own, saved, known := ClaudeAccountHere("me@x.io"); own || !saved || !known {
 		t.Errorf("the personal account: own %v, saved %v, known %v", own, saved, known)
+	}
+}
+
+// claudeCtrTake writes the settings a sign-in in a container named for the
+// account into its entry, and merges them into one the file already names,
+// the rest of that entry kept.
+func TestClaudeCtrTakeKeepsTheSignInsEnv(t *testing.T) {
+	ctrContainers(t, `{"enabled": true, "accounts": {"kept@example.com": {"enabled": true, "hostname": "mbp"}}}`)
+	if _, err := claudeCtrTake("new@example.com", map[string]string{"TZ": "Asia/Tokyo", "LANG": "ja_JP.UTF-8"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claudeCtrTake("kept@example.com", map[string]string{"TZ": "Europe/Berlin"}); err != nil {
+		t.Fatal(err)
+	}
+	c := mustConfig(t)
+	if s := c.Accounts["new@example.com"]; s.Enabled == nil || !*s.Enabled || s.Env["TZ"] != "Asia/Tokyo" || s.Env["LANG"] != "ja_JP.UTF-8" {
+		t.Fatalf("new account's entry %+v", s)
+	}
+	if s := c.Accounts["kept@example.com"]; s.Hostname != "mbp" || s.Env["TZ"] != "Europe/Berlin" {
+		t.Fatalf("kept account's entry %+v", s)
+	}
+	if _, err := claudeCtrTake("plain@example.com", nil); err != nil {
+		t.Fatal(err)
+	}
+	if s := mustConfig(t).Accounts["plain@example.com"]; s.Enabled == nil || len(s.Env) != 0 {
+		t.Fatalf("an account with no env named: %+v", s)
 	}
 }

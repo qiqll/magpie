@@ -112,7 +112,7 @@ func (o ImportOptions) saved(user, plan, name string, err error) ImportedAccount
 // sign-in keeps one: magpie's alone, the agent here left as it is.
 func (o ImportOptions) save(l savedLogin, name string) ImportedAccount {
 	claim, undo := o.claimer(l.Agent)
-	_, user, err := addLoginWith(l, true, claim)
+	_, user, err := addLoginWith(l, true, claim, nil)
 	if err != nil && !errors.Is(err, ErrKnownAccount) {
 		undo()
 	}

@@ -633,7 +633,7 @@ iptables -I INPUT -i $BR -p tcp -m multiport --dports 22,3430 -j DROP   # 端口
 
 ### 再加一个账号
 
-1. 在页面里登录新账号（或配置写了 `"signIn": "container"` 时在容器里登录）。
+1. 在页面里登录新账号（或配置写了 `"signIn": "container"` 时在容器里登录）。容器模式下登录页多出「时区」「语言」两栏，默认显示 `defaults.env` 的 TZ/LANG；改了的随登录容器一起用，登录成功后写进 `accounts.<新账号>.env`，之后它的常驻容器用同样的值。重新登录已有账号时，登录容器直接用该账号条目的设置。新语言（镜像里没有的）要重跑 `claude-ctr image build`。
 2. 要单独设置的，在 `accounts` 下加一段，可以在登录之前先写好。
 3. `$M claude-ctr enable <新账号>`。不用重启 magpie，每次请求都会读这个文件。
 4. 发一轮请求，它会有自己的容器和网络，和别的账号隔开。别忘了按上一节给新网络

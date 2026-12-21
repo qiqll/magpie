@@ -167,6 +167,10 @@ type signInFlow struct {
 	// the account's once it is done (#1663)
 	proxy  string
 	chosen bool
+	// ctrEnv are the settings a Claude account's sign-in in a container
+	// names for it (TZ, LANG from the page), kept with the account once it
+	// is signed in (claudeCtrTake), so its container has the same
+	ctrEnv map[string]string
 	// repicked is a proxy picked as the address or code was pasted
 	// (repick), after the sign-in started through another
 	repicked bool
@@ -220,6 +224,10 @@ type SignInOptions struct {
 	Proxy *string
 	// User is the account signed in to again, for the proxy it goes through
 	User string
+	// CtrEnv are the settings a Claude account's sign-in in a container
+	// names for it (TZ, LANG): its container's, and kept with its
+	// accounts.<email> entry when the sign-in is done
+	CtrEnv map[string]string
 	// PublicOnly holds the picked Proxy to public addresses on every
 	// connection the sign-in makes through it, whatever ips.json says
 	// then (netproxy.WithPublicOnly): an area's own proxy, which the area
@@ -353,6 +361,7 @@ func (s *signInFlow) keep(store func() error) error {
 // accounts it has listed already.
 func (s *signInFlow) pickProxy(agent string, o SignInOptions) error {
 	s.user = strings.TrimSpace(o.User)
+	s.ctrEnv = o.CtrEnv
 	s.proxy, s.proxyFrom = proxyOfLoginFrom(agent, s.user)
 	for _, l := range Logins(agent) {
 		s.listed = append(s.listed, accountKey(l.User))
@@ -1336,14 +1345,21 @@ func addLogin(l savedLogin) (using bool, err error) {
 // (the proxy picked for it, @zzstar101 on X) is done to it, not to the
 // first workspace.
 func addLoginOf(l savedLogin, magpieOnly bool) (using bool, saved string, err error) {
-	return addLoginWith(l, magpieOnly, nil)
+	return addLoginWith(l, magpieOnly, nil, nil)
+}
+
+// addLoginOfCtr is addLoginOf for a Claude sign-in in a container, with
+// the time zone and language it named (ctrEnv): kept with the account's
+// accounts.<email> entry, so its container has the same as the sign-in's.
+func addLoginOfCtr(l savedLogin, magpieOnly bool, ctrEnv map[string]string) (using bool, saved string, err error) {
+	return addLoginWith(l, magpieOnly, nil, ctrEnv)
 }
 
 // addLoginWith is addLoginOf that, with claim set, keeps a new account
 // alone (an area's import, T-220): one magpie has, signed in here or
 // saved, is ErrKnownAccount with nothing written, and claim is asked to
 // take the new one by the name it is kept by before anything is.
-func addLoginWith(l savedLogin, magpieOnly bool, claim func(user string) error) (using bool, saved string, err error) {
+func addLoginWith(l savedLogin, magpieOnly bool, claim func(user string) error, ctrEnv map[string]string) (using bool, saved string, err error) {
 	defer func() { // under the name it is kept by (codexName), once loginsMu is let go
 		if err == nil {
 			StaleAllowance(l.Agent, l.User)
@@ -1465,7 +1481,7 @@ func addLoginWith(l savedLogin, magpieOnly bool, claim func(user string) error) 
 		// is before the account is saved, so a file that can't be
 		// written leaves no account to run on this machine instead
 		var err error
-		if took, err = claudeCtrTake(l.User); err != nil { // flyingfish: claudectr
+		if took, err = claudeCtrTake(l.User, ctrEnv); err != nil { // flyingfish: claudectr
 			return false, "", err
 		}
 	}

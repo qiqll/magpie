@@ -27,11 +27,21 @@ func claudeCtrRoutes(mux *http.ServeMux) {
 
 // claudeModeJSON is /api/claude/mode's answer: with ctr when
 // claude-containers.json turns the containers on (or can't be read), so
-// the editor asks for their state only then.
+// the editor asks for their state only then; and, when a new Claude
+// account signs in in a container here, the time zone and language its
+// container takes from the file unless the sign-in names others.
 func claudeModeJSON() any {
 	c, err := claudectr.Load()
-	return struct {
+	m := struct {
 		gateway.ClaudeMode
-		Ctr bool `json:"ctr,omitempty"`
-	}{gateway.ClaudeModeNow(), err != nil || c.Enabled}
+		Ctr       bool   `json:"ctr,omitempty"`
+		SignInCtr bool   `json:"signInCtr,omitempty"`
+		CtrTZ     string `json:"ctrTZ,omitempty"`
+		CtrLang   string `json:"ctrLang,omitempty"`
+	}{ClaudeMode: gateway.ClaudeModeNow(), Ctr: err != nil || c.Enabled}
+	if err == nil && c.SignInInContainer() {
+		m.SignInCtr = true
+		m.CtrTZ, m.CtrLang = claudectr.SignInDefaults(c)
+	}
+	return m
 }

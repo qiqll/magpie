@@ -4091,12 +4091,15 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// LinkOnly keeps this sign-in to its link: the page is not opened
 			// here, to be copied to a browser on another computer
 			LinkOnly bool
+			// CtrEnv are the settings a Claude account's sign-in in a
+			// container names for it (TZ, LANG): its container's
+			CtrEnv map[string]string
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 64<<10)).Decode(&in); err != nil {
 			fail(rw, err)
 			return
 		}
-		st, err := provider.StartSignInWith(in.Agent, provider.SignInOptions{Site: in.Site, Proxy: in.Proxy, User: in.User})
+		st, err := provider.StartSignInWith(in.Agent, provider.SignInOptions{Site: in.Site, Proxy: in.Proxy, User: in.User, CtrEnv: in.CtrEnv})
 		if err != nil {
 			failSignIn(rw, err, proxySecret(in.Proxy))
 			return

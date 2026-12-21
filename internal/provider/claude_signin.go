@@ -107,8 +107,13 @@ type claudeCLI struct {
 	ctr  *claudeSignInCtr // flyingfish: claudectr
 }
 
-func findClaudeCLI() (claudeCLI, bool) {
-	if c, ok := ctrSignInCLI(); ok { // flyingfish: claudectr
+func findClaudeCLI() (claudeCLI, bool) { return findClaudeSignInCLI("", nil) }
+
+// findClaudeSignInCLI is findClaudeCLI for a sign-in: user, the account
+// signed in to again (its container's settings from the file), and env,
+// the ones a new account's sign-in names (its container's).
+func findClaudeSignInCLI(user string, env map[string]string) (claudeCLI, bool) {
+	if c, ok := ctrSignInCLI(user, env); ok { // flyingfish: claudectr
 		return c, true
 	}
 	if p := claudeExecutable(); p != "" {
@@ -189,7 +194,7 @@ func (c claudeCLI) proxied(choice string, env []string) ([]string, error) {
 // this machine, or, when it opened none, the one it prints, whose page
 // shows a code to paste.
 func startClaudeSignIn(s *signInFlow) error {
-	cli, ok := findClaudeCLI()
+	cli, ok := findClaudeSignInCLI(s.user, s.ctrEnv)
 	if !ok {
 		return errors.New("install Claude Code first, the `claude` command line (the Claude desktop app is not it): magpie signs in to Claude through it; " + claudecode.InstallHint)
 	}
@@ -281,7 +286,7 @@ func startClaudeSignIn(s *signInFlow) error {
 			l, lerr := claudeSignedIn(cli, dir, s.proxy)
 			if lerr == nil {
 				var using bool
-				if lerr = s.keep(func() (err error) { using, l.User, err = addLoginOf(l, s.area); return err }); lerr == nil {
+				if lerr = s.keep(func() (err error) { using, l.User, err = addLoginOfCtr(l, s.area, s.ctrEnv); return err }); lerr == nil {
 					cleanup()
 					s.finish(SignInState{State: "done", User: l.User, Plan: l.Plan, Using: using})
 					return

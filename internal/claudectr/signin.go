@@ -50,7 +50,12 @@ func (c Config) SignInInContainer() bool {
 // (T-385), the sign-in among them. A value that is neither is an error,
 // never a sign-in on this machine. The container is made only as a sign-in
 // runs (Prepare, then the login shim).
-func NewSignIn(c Config) (*LoginSpec, error) {
+//
+// over is what the sign-in's account has of its own, the time zone and
+// language it is signed in with (the page's): the account isn't known yet,
+// so its accounts.<email> entry is applied to the sign-in only once it is
+// (the sign-in keeps what it was given, the same as that entry).
+func NewSignIn(c Config, over Spec) (*LoginSpec, error) {
 	if !c.Enabled {
 		return nil, nil
 	}
@@ -65,17 +70,18 @@ func NewSignIn(c Config) (*LoginSpec, error) {
 	if c.SignIn != "" && c.SignIn != "container" {
 		return nil, fmt.Errorf("%s: signIn is \"container\" (or unset, which is the same), not %q", Path(), c.SignIn)
 	}
-	spec := builtin().over(c.Defaults)
-	spec.uidSet, spec.gidSet = c.Defaults.UID != nil, c.Defaults.GID != nil
+	spec := builtin().over(c.Defaults).over(over)
+	spec.uidSet, spec.gidSet = c.Defaults.UID != nil || over.UID != nil, c.Defaults.GID != nil || over.GID != nil
 	if err := spec.check(); err != nil {
 		return nil, fmt.Errorf("%s, defaults: %w", Path(), err)
 	}
-	if _, err := c.Locales(); err != nil {
+	locales, err := c.localesWith(&over)
+	if err != nil {
 		return nil, err
 	}
 	l := &LoginSpec{Docker: c.Docker, Image: c.Image, Network: c.Network, Spec: spec, Tools: ToolsDir()}
 	if l.Image == "" {
-		l.Image = c.DefaultImage()
+		l.Image = imageFor(locales)
 	}
 	if l.Network == "" {
 		l.Network = DefaultNetwork()
@@ -97,15 +103,20 @@ func NewSignIn(c Config) (*LoginSpec, error) {
 	return l, nil
 }
 
-// Prepare checks docker is one containers may run on and has the
-// containers' network made, as Ensure does for an account's.
+// Prepare checks docker is one containers may run on, its image is built,
+// and it has the containers' network made, as Ensure does for an account's.
 func (l *LoginSpec) Prepare(ctx context.Context) error {
-	t := &Target{Name: Prefix() + "signin", Docker: l.Docker, Network: l.Network}
+	t := &Target{Name: Prefix() + "signin", Docker: l.Docker, Network: l.Network, Image: l.Image}
 	if err := t.daemonOK(ctx); err != nil {
 		return err
 	}
 	if err := doodOK(ctx, t.Docker); err != nil {
 		return err
+	}
+	// a language the sign-in names that the image wasn't made with is an
+	// image of its own (imageFor): not built, the sign-in doesn't run in C
+	if _, err := t.Docker.out(ctx, "image", "inspect", "-f", "{{.Id}}", l.Image); err != nil {
+		return fmt.Errorf("the sign-in's image %s isn't built: `magpie claude-ctr image build` makes it", l.Image)
 	}
 	if _, err := t.hostAddr(ctx); err != nil {
 		return err
@@ -115,6 +126,21 @@ func (l *LoginSpec) Prepare(ctx context.Context) error {
 		l.Spec = l.Spec.rootless()
 	}
 	return nil
+}
+
+// SignInDefaults are the time zone and language a new account's sign-in
+// container takes when the sign-in names none: defaults' TZ (the host's
+// zone when it names none) and defaults' LANG (en_US.UTF-8 when it names
+// none). The sign-in page shows them.
+func SignInDefaults(c Config) (tz, lang string) {
+	env := builtin().over(c.Defaults).Env
+	if lang = env["LANG"]; lang == "" {
+		lang = baseLocale
+	}
+	if tz = env["TZ"]; tz == "" {
+		tz = hostZone()
+	}
+	return tz, lang
 }
 
 // EnvValue is LoginEnv's entry for the login shim.

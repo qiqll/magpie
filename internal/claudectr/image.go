@@ -40,7 +40,12 @@ var localeName = lazyre.New(`^([a-z]{2,3}_[A-Z]{2})(\.(?i:utf-?8))?(@[a-z]+)?$`)
 // bare name with no modifier (de_DE: ISO-8859-1), is an error naming
 // where it is; accounts and variables are read in order, so the first
 // such is the one named.
-func (c Config) Locales() ([]string, error) {
+func (c Config) Locales() ([]string, error) { return c.localesWith(nil) }
+
+// localesWith is Locales with over's, a sign-in's own settings (NewSignIn),
+// when given: the account it signs in to isn't known yet, so what the page
+// names for it is a locale of the image the same way.
+func (c Config) localesWith(over *Spec) ([]string, error) {
 	out := []string{baseLocale}
 	add := func(where string, s Spec) error {
 		for _, k := range slices.Sorted(maps.Keys(s.Env)) {
@@ -48,17 +53,12 @@ func (c Config) Locales() ([]string, error) {
 			if k != "LANG" && !strings.HasPrefix(k, "LC_") {
 				continue
 			}
-			switch v {
-			case "", "C", "POSIX", "C.UTF-8", "C.utf8":
-				continue
-			}
-			m := localeName.FindStringSubmatch(v)
-			if m == nil || m[2] == "" && m[3] == "" {
+			l, ok := localeNameOf(v)
+			if !ok {
 				return fmt.Errorf("%s, %s: env %s %q is not a UTF-8 locale like de_DE.UTF-8", Path(), where, k, v)
 			}
-			l := m[1] + m[3]
-			if m[2] != "" {
-				l = m[1] + ".UTF-8" + m[3]
+			if l == "" {
+				continue
 			}
 			if !slices.Contains(out, l) {
 				out = append(out, l)
@@ -74,8 +74,31 @@ func (c Config) Locales() ([]string, error) {
 			return nil, err
 		}
 	}
+	if over != nil {
+		if err := add("the sign-in", *over); err != nil {
+			return nil, err
+		}
+	}
 	slices.Sort(out)
 	return out, nil
+}
+
+// localeNameOf is a LANG or LC_* value as the locale the image makes:
+// "" for one glibc has as it is (C, POSIX, C.UTF-8), and ok false when
+// it isn't a UTF-8 locale such a variable may name.
+func localeNameOf(v string) (name string, ok bool) {
+	switch v {
+	case "", "C", "POSIX", "C.UTF-8", "C.utf8":
+		return "", true
+	}
+	m := localeName.FindStringSubmatch(v)
+	if m == nil || m[2] == "" && m[3] == "" {
+		return "", false
+	}
+	if m[2] != "" {
+		return m[1] + ".UTF-8" + m[3], true
+	}
+	return m[1] + m[3], true
 }
 
 // imageSum names the default image's tag: the Dockerfile and the locales
@@ -102,6 +125,11 @@ func (c Config) DefaultImage() string {
 	if err != nil {
 		locales = []string{baseLocale}
 	}
+	return imageFor(locales)
+}
+
+// imageFor is the image that makes locales (imageSum's tag).
+func imageFor(locales []string) string {
 	return brand.Name() + "-claude-base:" + imageSum(locales)
 }
 

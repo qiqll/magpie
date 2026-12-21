@@ -641,7 +641,7 @@ echo "Login successful."
 func loginSpec(t *testing.T, c Config) *LoginSpec {
 	t.Helper()
 	ctrToolsHere(t, "1.2.3")
-	l, err := NewSignIn(c)
+	l, err := NewSignIn(c, Spec{})
 	if err != nil || l == nil {
 		t.Fatalf("%v %v", l, err)
 	}
@@ -661,7 +661,7 @@ func TestCtrNewSignInWithTheFeatureOnOrDefaultsToAContainer(t *testing.T) {
 	ctrDocker(t)
 	ctrToolsHere(t, "1.2.3")
 	for _, c := range []Config{{Enabled: true, SignIn: "container"}, {Enabled: true}} {
-		l, err := NewSignIn(c)
+		l, err := NewSignIn(c, Spec{})
 		if err != nil || l == nil {
 			t.Fatalf("signIn %q: %v %v", c.SignIn, l, err)
 		}
@@ -672,10 +672,10 @@ func TestCtrNewSignInWithTheFeatureOnOrDefaultsToAContainer(t *testing.T) {
 			t.Fatalf("signIn %q: status doesn't say the sign-in is in a container", c.SignIn)
 		}
 	}
-	if l, err := NewSignIn(Config{SignIn: "container"}); l != nil || err != nil {
+	if l, err := NewSignIn(Config{SignIn: "container"}, Spec{}); l != nil || err != nil {
 		t.Fatalf("the feature off: %v %v", l, err)
 	}
-	if l, err := NewSignIn(Config{Enabled: true, SignIn: "host"}); l != nil || err == nil {
+	if l, err := NewSignIn(Config{Enabled: true, SignIn: "host"}, Spec{}); l != nil || err == nil {
 		t.Fatalf("an unknown signIn: %v %v", l, err)
 	}
 	for _, c := range []Config{{SignIn: "container"}, {Enabled: true, SignIn: "host"}} {
@@ -687,14 +687,14 @@ func TestCtrNewSignInWithTheFeatureOnOrDefaultsToAContainer(t *testing.T) {
 	HostOK = false
 	t.Cleanup(func() { HostOK = was })
 	for _, s := range []string{"", "host"} {
-		if l, err := NewSignIn(Config{Enabled: true, SignIn: s}); l != nil || err != nil {
+		if l, err := NewSignIn(Config{Enabled: true, SignIn: s}, Spec{}); l != nil || err != nil {
 			t.Fatalf("signIn %q where no container runs: %v %v", s, l, err)
 		}
 		if (Config{Enabled: true, SignIn: s}).SignInInContainer() {
 			t.Fatalf("signIn %q where no container runs: status says one", s)
 		}
 	}
-	if l, err := NewSignIn(Config{Enabled: true, SignIn: "container"}); l != nil || err == nil {
+	if l, err := NewSignIn(Config{Enabled: true, SignIn: "container"}, Spec{}); l != nil || err == nil {
 		t.Fatalf("a container asked for where none runs: %v %v", l, err)
 	}
 }

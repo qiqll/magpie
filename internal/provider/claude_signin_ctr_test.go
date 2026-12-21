@@ -121,13 +121,13 @@ func TestCtrSignInUnreadableFileIsAnError(t *testing.T) {
 	if _, err := os.Stat(ranHere); err == nil {
 		t.Fatal("this machine's Claude Code ran")
 	}
-	if c, ok := ctrSignInCLI(); !ok || c.ctr == nil {
+	if c, ok := ctrSignInCLI("", nil); !ok || c.ctr == nil {
 		t.Fatal("an unreadable file let the sign-in run here")
 	}
 	if err := os.WriteFile(claudectr.Path(), []byte(`{"enabled": false}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := ctrSignInCLI(); ok {
+	if _, ok := ctrSignInCLI("", nil); ok {
 		t.Fatal("the feature off ran the sign-in in a container")
 	}
 }
@@ -146,7 +146,51 @@ func TestCtrSignInUnknownValueIsAnError(t *testing.T) {
 	if _, err := os.Stat(ranHere); err == nil {
 		t.Fatal("this machine's Claude Code ran")
 	}
-	if c, ok := ctrSignInCLI(); !ok || c.ctr == nil {
+	if c, ok := ctrSignInCLI("", nil); !ok || c.ctr == nil {
 		t.Fatal("an unknown signIn let the sign-in run here")
+	}
+}
+
+// A Claude sign-in in a container keeps the time zone and language named
+// for it (the page's) with the account: its accounts.<email> entry has
+// them, so the account's container runs with the same as the sign-in's.
+func TestCtrSignInKeepsItsEnvWithTheAccount(t *testing.T) {
+	claudeHome(t)
+	noAnthropic(t)
+	forgetAccountCaches()
+	ctrSignInBox(t, `{"enabled": true}`, fakeClaudeAccount{email: "env@example.com", plan: "max", refresh: "sk-ant-ort01-env"})
+	st, err := StartSignInWith("claude", SignInOptions{CtrEnv: map[string]string{"TZ": "Asia/Tokyo", "LANG": "ja_JP.UTF-8"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SubmitSignInCallback(st.ID, "the-code#st"); err != nil {
+		t.Fatal(err)
+	}
+	if st = waitDone(t, st.ID); st.State != "done" || st.User != "env@example.com" {
+		t.Fatalf("state %+v", st)
+	}
+	s, ok := mustConfig(t).Accounts["env@example.com"]
+	if !ok || s.Env["TZ"] != "Asia/Tokyo" || s.Env["LANG"] != "ja_JP.UTF-8" {
+		t.Fatalf("entry %+v (ok %v)", s, ok)
+	}
+}
+
+// Signed in to again, an account's sign-in container has the settings its
+// entry names (its time zone and language), as its own container will.
+func TestCtrSignInOfAnAccountUsesItsEntry(t *testing.T) {
+	ctrSignInBox(t, `{"enabled": true, "signIn": "container", "accounts": {"kept@example.com": {"enabled": true, "env": {"TZ": "Asia/Tokyo", "LANG": "en_US.UTF-8"}}}}`, fakeClaudeAccount{email: "kept@example.com", plan: "max", refresh: "sk-ant-ort01-kept"})
+	c, ok := ctrSignInCLI("kept@example.com", nil)
+	if !ok || c.ctr == nil || c.ctr.spec == nil {
+		t.Fatalf("a known account's sign-in: %v", c)
+	}
+	if got := c.ctr.spec.Spec.Env["TZ"]; got != "Asia/Tokyo" {
+		t.Fatalf("TZ %q, want the entry's Asia/Tokyo", got)
+	}
+	anon, ok := ctrSignInCLI("", nil)
+	if !ok || anon.ctr == nil || anon.ctr.spec == nil {
+		t.Fatal("a new account's sign-in")
+	}
+	if got := anon.ctr.spec.Spec.Env["TZ"]; got == "Asia/Tokyo" {
+		t.Fatalf("a new account's sign-in took another account's TZ: %q", got)
 	}
 }

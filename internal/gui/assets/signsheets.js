@@ -145,9 +145,10 @@ window.readySheet = function (sub) {
   if (sub.agent === "codex" && !sub.plugin) acts.append(codexWay(sub, false, o));
   tt.append(acts);
   if (signing.askProxy) tt.append(signInProxyForm(sub));
+  if (sub.agent === "claude" && !sub.plugin) tt.append(signInCtrFields(signing));
   box.append(tt);
   const go = el("button", "text primary sign-start", t("Start sign-in"));
-  go.onclick = () => startSignIn(sub.agent, false, undefined, o);
+  go.onclick = () => startSignIn(sub.agent, false, undefined, { ...o, ctrEnv: signing.ctrEnv });
   const close = el("button", "text", t("Cancel"));
   close.onclick = cancelSignIn;
   if (sub.importable) {
@@ -158,3 +159,31 @@ window.readySheet = function (sub) {
   } else box.append(close, go);
   return box;
 };
+
+// signInCtrFields: the time zone and language a new Claude account's
+// sign-in in a container runs with (claudectr), the file's defaults shown:
+// ones changed here go with the sign-in and are kept with the account
+// (accounts.<email>.env), so its container has the same. Drawn only where
+// /api/claude/mode says a sign-in runs in a container (signInCtr).
+function signInCtrFields(flow) {
+  const box = el("span", "ctr-signin");
+  api("claude/mode").then((m) => {
+    if (signing !== flow || !m.signInCtr) return;
+    const made = {};
+    const row = (key, label, hint, def) => {
+      const inp = input(def || "", def || "");
+      inp.setAttribute("aria-label", t(label));
+      inp.autocomplete = "off";
+      inp.onkeydown = (e) => e.stopPropagation();
+      inp.oninput = () => {
+        const v = inp.value.trim();
+        if (v && v !== (def || "")) made[key] = v; else delete made[key];
+        flow.ctrEnv = Object.keys(made).length ? made : undefined;
+      };
+      return field(t(label), inp, t(hint));
+    };
+    box.append(...row("TZ", "Time zone", "IANA name, like Asia/Singapore", m.ctrTZ),
+      ...row("LANG", "Language", "UTF-8 locale, like de_DE.UTF-8", m.ctrLang));
+  }, () => {});
+  return box;
+}

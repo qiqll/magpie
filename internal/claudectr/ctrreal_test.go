@@ -239,7 +239,7 @@ func TestCtrRealGuardAndNoWayOut(t *testing.T) {
 func TestCtrRealSignInThroughTheGuard(t *testing.T) {
 	realTarget(t) // the tools, and HostOK and desktopOK
 	net0 := fmt.Sprintf("magpie-ctrreal-%d", time.Now().UnixNano())
-	l, err := NewSignIn(Config{Enabled: true, SignIn: "container", Image: "debian:trixie-slim", Network: net0})
+	l, err := NewSignIn(Config{Enabled: true, SignIn: "container", Image: "debian:trixie-slim", Network: net0}, Spec{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -369,8 +369,11 @@ has its say on what is let through.
   IPv6 address needs none), or with the bridge in no namespace here (a
   remote daemon, magpie in a container of its own network), the run is
   refused, never one whose network reaches more. The helper refuses a name
-  that is no bridge (`/sys/class/net/<name>/bridge`), so magpie's own
-  binary isn't a way to drop a physical interface's traffic.
+  that is no bridge, asked over netlink (RTM_GETLINK's IFLA_INFO_KIND),
+  not from `/sys/class/net/<name>/bridge`: sysfs answers for the network
+  namespace its mount belongs to, and in RootlessKit's namespace (below)
+  `/sys` is the host's, where no rootless network's bridge is. So magpie's
+  own binary isn't a way to drop a physical interface's traffic.
 - Reconcile's look ends with a sweep (`sweepFences`): every
   `CLAUDECTR-` chain whose bridge is gone (a network the same look
   removed, an account turned off by `disable` among them, or one removed
@@ -514,7 +517,8 @@ proxy also need the containers' gateway to be one of its addresses
 A new account's `claude auth login`, and the `auth status` after it, run in
 a one-off container (`claudectr.NewSignIn`, the `claude-ctr-login` shim,
 `internal/provider/claude_signin_ctr.go`): `docker run --rm -i`, made as an
-account's container is from `defaults`, the same image, on the sign-ins' own
+account's container is from `defaults` (and the settings the page names,
+below), the same image, on the sign-ins' own
 internal network (`<network>-signin`) with magpie's proxy its way out, the
 sign-in's folder mounted as its config folder, the tools read-only,
 variables by name only. Nothing there opens the page, so Claude Code
@@ -527,6 +531,21 @@ takes a `signIn` other than `container` as this machine's Claude Code,
 where none can run one; on a Linux host a value that is neither `container`
 nor unset is refused. A container that can't be had, or a file that can't
 be read, is the sign-in's error, never a sign-in on this machine.
+
+The sign-in's container is the account's in the settings the page names
+for it: its time zone and language (TZ, LANG), shown from `defaults` and
+sent with the sign-in (`SignInOptions.CtrEnv` / `ctrEnv`), are the
+container's (`NewSignIn`'s `over`), and on a sign-in done they are written
+into the account's `accounts.<email>` entry (`claudeCtrTake`: a new entry
+is made with them; one already there keeps its other fields and takes
+these envs). The image is named with the sign-in's locales too
+(`Config.localesWith`), so a language the file doesn't name yet is asked
+to be built (`magpie claude-ctr image build`) rather than run in C. Signed
+in to again, an account the file names (`SignInOptions.User`) has its
+entry's settings in its sign-in container, as its own container will. The
+window's sign-in sheet shows the two fields where `/api/claude/mode` says
+`signInCtr` (a Linux host that signs in in a container), with `ctrTZ` and
+`ctrLang` its defaults (`SignInDefaults`).
 
 ### Signing in an account
 
