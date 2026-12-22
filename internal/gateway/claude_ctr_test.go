@@ -451,7 +451,7 @@ func TestCtrHooksPresent(t *testing.T) {
 		"claude_rss.go":                {"rss, ok := ctrRunRSS(r, t) " + mark, "budget, why := ctrRunBudget(r) " + mark},
 		"claude_runs.go":               {"c.Container, c.CtrPID = ctrRunOf(r) " + mark, "ctrRunRSS(r, tree); ok { " + mark},
 		"gateway.go":                   {`bg.Go("keepCtrsReconciled", func() { keepCtrsReconciled(ctx) }) ` + mark},
-		"../provider/claude_signin.go": {"if c, ok := ctrSignInCLI(); ok { " + mark},
+		"../provider/claude_signin.go": {"if c, ok := ctrSignInCLI(user, env); ok { " + mark},
 		"../cli/claude_code_cli.go":    {"tail = append(tail, ctrRunSaid(r)...) " + mark},
 		"../provider/install.go":       {"if ok && c.ctr != nil { " + mark},
 		// T-373: the loop stops a lapsed, banned or disabled account's container
