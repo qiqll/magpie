@@ -1476,7 +1476,7 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 			// magpie before that doesn't say, nor one whose settings can't
 			// be read. The shares by plan type go with them (T-364)
 			if plans, mix, err := allPlanShares(); err == nil {
-				if !mix {
+				if !mix.Any() {
 					out["one_tier"] = true
 				}
 				if len(plans) > 0 {

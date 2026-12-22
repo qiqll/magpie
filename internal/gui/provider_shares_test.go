@@ -2,6 +2,7 @@ package gui
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http/httptest"
 	"reflect"
@@ -200,11 +201,21 @@ func TestPlanSharesByProviderSaved(t *testing.T) {
 	}
 }
 
-// Users of different tiers may share one account only when the user turns
-// it on (T-362): POST /api/settings/provider-shares-mix-tiers keeps it,
-// and off is what every gateway did before.
+// Users of different tiers may share one account only of the providers
+// the user turns it on for (T-362): POST
+// /api/settings/provider-shares-mix-tiers keeps one provider's, and off is
+// what every gateway did before.
 func TestPlanSharesMixTiersSaved(t *testing.T) {
 	sandboxHome(t)
+	var ids []string
+	for _, id := range []string{"mixone", "mixtwo"} {
+		got, err := provider.Add(provider.Provider{ID: id, Name: id, Chat: "http://127.0.0.1:1/v1", Key: "sk-" + id, Models: []string{"m1"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, got)
+	}
+	a, b := ids[0], ids[1]
 	srv := Handler(nil, nil)
 	post := func(body string) (int, settingsJSON) {
 		t.Helper()
@@ -216,18 +227,34 @@ func TestPlanSharesMixTiersSaved(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		if rec.Code != 200 {
+			t.Logf("post %s: %d %s", body, rec.Code, rec.Body.String())
+		}
 		return rec.Code, s
 	}
-	if settings.Load().ProviderSharesMixTiers {
+	mix := func() settings.MixTiers { return settings.Load().ProviderSharesMixTiers }
+	if mix().Any() {
 		t.Fatal("mixing on before any is set")
 	}
-	if code, s := post(`{"on":true}`); code != 200 || !settings.Load().ProviderSharesMixTiers || !s.ProviderSharesMixTiers {
-		t.Fatalf("on: %d %v", code, settings.Load().ProviderSharesMixTiers)
+	if code, s := post(fmt.Sprintf(`{"provider":%q,"on":true}`, a)); code != 200 || !mix().For(a) || mix().For(b) || !s.ProviderSharesMixTiers[a] || s.ProviderSharesMixTiers[b] {
+		t.Fatalf("a on: %d %v", code, mix())
 	}
-	if code, s := post(`{"on":false}`); code != 200 || settings.Load().ProviderSharesMixTiers || s.ProviderSharesMixTiers {
-		t.Fatalf("off: %d %v", code, settings.Load().ProviderSharesMixTiers)
+	if code, _ := post(fmt.Sprintf(`{"provider":%q,"on":true}`, b)); code != 200 || !mix().For(b) {
+		t.Fatalf("b on: %d %v", code, mix())
 	}
-	if code, _ := post(`{"on":"yes"}`); code != 400 {
+	if code, _ := post(fmt.Sprintf(`{"provider":%q,"on":false}`, a)); code != 200 || mix().For(a) || !mix().For(b) {
+		t.Fatalf("a off: %d %v", code, mix())
+	}
+	if code, _ := post(fmt.Sprintf(`{"provider":%q,"on":false}`, b)); code != 200 || mix() != nil {
+		t.Fatalf("all off: %d %v", code, mix())
+	}
+	if code, _ := post(`{"on":true}`); code != 400 {
+		t.Fatalf("no provider: %d", code)
+	}
+	if code, _ := post(`{"provider":"nope","on":true}`); code != 400 {
+		t.Fatalf("a provider not in Providers: %d", code)
+	}
+	if code, _ := post(fmt.Sprintf(`{"provider":%q,"on":"yes"}`, a)); code != 400 {
 		t.Fatalf("words: %d", code)
 	}
 }

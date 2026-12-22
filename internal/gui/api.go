@@ -2341,14 +2341,24 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		writeJSON(rw, settingsState())
 	})
 	// whether users of different tiers may share one account of a
-	// provider (T-362), as Settings › Growth policy sets it: off, as by
-	// default, an account is shared by users of one tier only
+	// provider (T-362), as Settings › Growth policy sets it, by provider
+	// id: off, as by default, an account is shared by users of one tier
+	// only
 	mux.HandleFunc("POST /api/settings/provider-shares-mix-tiers", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
-			On bool `json:"on"`
+			Provider string `json:"provider"`
+			On       bool   `json:"on"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
+			return
+		}
+		if strings.TrimSpace(in.Provider) == "" {
+			fail(rw, fmt.Errorf("no provider named"))
+			return
+		}
+		if !providerInList(in.Provider) {
+			fail(rw, fmt.Errorf("%q isn't in Providers", in.Provider))
 			return
 		}
 		s, err := settings.LoadChecked()
@@ -2356,7 +2366,32 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		s.ProviderSharesMixTiers = in.On
+		was := s.ProviderSharesMixTiers
+		m := settings.MixTiers{}
+		if was["*"] {
+			// the one switch it was, read as every provider: each keeps its
+			// own from here
+			for _, p := range provider.All() {
+				if was.For(p.ID) {
+					m[p.ID] = true
+				}
+			}
+		} else {
+			for pid, on := range was {
+				if on {
+					m[pid] = true
+				}
+			}
+		}
+		if in.On {
+			m[in.Provider] = true
+		} else {
+			delete(m, in.Provider)
+		}
+		if len(m) == 0 {
+			m = nil
+		}
+		s.ProviderSharesMixTiers = m
 		if err := settings.Save(s); err != nil {
 			fail(rw, err)
 			return

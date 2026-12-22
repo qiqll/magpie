@@ -734,23 +734,36 @@ function growthSharesRow(s) {
   return row;
 }
 
-// growthMixRow is whether users of different tiers may share one account
-// of a provider (settings.ProviderSharesMixTiers, T-362), saved at once
-// (settings/provider-shares-mix-tiers): off, as by default, an account is
-// shared by users of one tier only, as it always was.
+// growthMixRow is which providers let users of different tiers share one
+// of their accounts (settings.ProviderSharesMixTiers, T-362), a switch
+// each, saved at once (settings/provider-shares-mix-tiers): off, as by
+// default, an account of the provider is shared by users of one tier
+// only, as it always was.
 function growthMixRow(s) {
   const row = el("div", "row pref growth-mix");
   const who = el("div", "who");
   who.append(el("div", "name", t("Users of different tiers on one account")),
     el("div", "sub", t("On, users of different tiers (free, plus…) may be bound to one account of a provider, each tier's share still holding; off, as by default, an account is shared by users of one tier only, as it always was. Users of several tiers bound to one before keep it.")));
   const val = el("div", "val");
-  const save = (want) => {
-    if (want === !!s.providerSharesMixTiers) return;
-    writingPrefs(api("settings/provider-shares-mix-tiers", { on: want }))
-      .then((ns) => { prefs = state.settings = ns; row.replaceWith(growthMixRow(ns)); status(t("Saved"), "ok", 1500); },
-        (e) => { statusErr(e); row.replaceWith(growthMixRow(prefs || s)); });
-  };
-  val.append(segs([["off", t("Off")], ["on", t("On")]], s.providerSharesMixTiers ? "on" : "off", (v) => save(v === "on")));
+  const box = el("div", "growth-plans-box growth-mix-box");
+  const mix = s.providerSharesMixTiers || {};
+  const on = (id) => (id in mix ? !!mix[id] : !!mix["*"]);
+  const redraw = () => row.replaceWith(growthMixRow(prefs || s));
+  for (const p of s.shareProviders || []) {
+    const line = el("label", "growth-plans-line growth-mix-line");
+    line.append(el("span", "growth-plans-name", p.name));
+    const save = (want) => {
+      if (want === on(p.id)) return;
+      writingPrefs(api("settings/provider-shares-mix-tiers", { provider: p.id, on: want }))
+        .then((ns) => { prefs = state.settings = ns; redraw(); status(t("Saved"), "ok", 1500); },
+          (e) => { statusErr(e); redraw(); });
+    };
+    const ctl = segs([["off", t("Off")], ["on", t("On")]], on(p.id) ? "on" : "off", (v) => save(v === "on"));
+    ctl.setAttribute("aria-label", t("Users of different tiers on {provider}'s accounts", { provider: p.name }));
+    line.append(ctl);
+    box.append(line);
+  }
+  val.append(box);
   row.append(who, val);
   return row;
 }

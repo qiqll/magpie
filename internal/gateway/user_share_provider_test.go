@@ -380,15 +380,15 @@ func TestInfoSaysTierSharesByProvider(t *testing.T) {
 	allProviderShares = was
 	// users of different tiers may share one account (T-362): one tier
 	// isn't what holds, so it isn't said
-	mixTiers(t, true)
+	mixTiers(t, "codex", true)
 	if out := info(byUser(New())); out["one_tier"] != nil {
 		t.Fatalf("mixing tiers: %s", mustJSON(out))
 	}
-	mixTiers(t, false)
+	mixTiers(t, "codex", false)
 	// and settings.json never read says neither
 	wasPlans := allPlanShares
-	allPlanShares = func() (map[string]map[string]map[string]int, bool, error) {
-		return nil, false, errors.New("could not read settings")
+	allPlanShares = func() (map[string]map[string]map[string]int, settings.MixTiers, error) {
+		return nil, nil, errors.New("could not read settings")
 	}
 	t.Cleanup(func() { allPlanShares = wasPlans })
 	if out := info(byUser(New())); out["one_tier"] != nil {

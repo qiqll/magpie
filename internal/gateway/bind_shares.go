@@ -10,8 +10,8 @@ package gateway
 // (Account.Plan); a plan with no shares of its own follows the provider's
 // shares by tier, so a provider that sets none binds every account as
 // before. The user may also let users of different tiers share one
-// account (settings.ProviderSharesMixTiers), which is off by default: as
-// before, an account is shared by users of one tier only.
+// account (settings.ProviderSharesMixTiers, by provider), which is off by
+// default: as before, an account is shared by users of one tier only.
 
 import (
 	"slices"
@@ -65,7 +65,7 @@ func bindSharesFor(p provider.Provider, tiers Tiers) (bindShares, error) {
 	if err != nil {
 		return bindShares{}, err
 	}
-	bs := bindShares{base: tiers, mix: mix}
+	bs := bindShares{base: tiers, mix: mix.For(p.ID)}
 	own := plans[p.ID]
 	if len(own) == 0 {
 		// no plan has shares of its own: every account follows the
@@ -131,23 +131,23 @@ func PlanShares() (map[string]map[string]map[string]int, error) {
 }
 
 // allPlanShares is every provider's shares by account plan
-// (settings.ProviderPlanShares) and whether users of different tiers
-// share an account (settings.ProviderSharesMixTiers), as settings.json
+// (settings.ProviderPlanShares) and which providers let users of different
+// tiers share an account (settings.ProviderSharesMixTiers), as settings.json
 // last read whole. A settings.json that doesn't read is unknown, never
 // "none": the values read before in this process still hold, and with
 // none read before it is the error. A test's to set.
-var allPlanShares = func() (map[string]map[string]map[string]int, bool, error) {
+var allPlanShares = func() (map[string]map[string]map[string]int, settings.MixTiers, error) {
 	s, err := settings.SharedChecked()
 	return planSharesFrom(s, err)
 }
 
 // planSharesFrom is allPlanShares of settings read as s, or err.
-func planSharesFrom(s settings.Settings, err error) (map[string]map[string]map[string]int, bool, error) {
+func planSharesFrom(s settings.Settings, err error) (map[string]map[string]map[string]int, settings.MixTiers, error) {
 	planSharesRead.Lock()
 	defer planSharesRead.Unlock()
 	if err != nil {
 		if !planSharesRead.ok {
-			return nil, false, err
+			return nil, nil, err
 		}
 		return planSharesRead.m, planSharesRead.mix, nil
 	}
@@ -160,6 +160,6 @@ func planSharesFrom(s settings.Settings, err error) (map[string]map[string]map[s
 var planSharesRead struct {
 	sync.Mutex
 	m   map[string]map[string]map[string]int
-	mix bool
+	mix settings.MixTiers
 	ok  bool
 }

@@ -263,7 +263,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	// different tiers share one account (T-362)
 	was.ProviderPlanShares = map[string]map[string]map[string]int{"codex": {"pro": {"free": 1}}}
 	was.ProviderPlans = map[string][]string{"codex": {"free", "pro"}}
-	was.ProviderSharesMixTiers = true
+	was.ProviderSharesMixTiers = settings.MixTiers{"codex": true}
 	was.ProviderLowUse = map[string]int{"codex": 10} // and its settings/provider-low-use (T-279)
 	was.MTLS = true                                  // Network and sharing's settings/mtls
 	was.Wallpaper = 1700000000000                    // Settings > General's Background image, appearance/wallpaper

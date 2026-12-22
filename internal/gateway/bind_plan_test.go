@@ -24,11 +24,26 @@ func providerPlanShares(t *testing.T, m map[string]map[string]map[string]int) {
 	}
 }
 
-// mixTiers saves whether users of different tiers share one account (T-362).
-func mixTiers(t *testing.T, on bool) {
+// mixTiers saves whether users of different tiers share one account of
+// provider pid (T-362).
+func mixTiers(t *testing.T, pid string, on bool) {
 	t.Helper()
 	s := settings.Load()
-	s.ProviderSharesMixTiers = on
+	m := settings.MixTiers{}
+	for k, v := range s.ProviderSharesMixTiers {
+		if v {
+			m[k] = true
+		}
+	}
+	if on {
+		m[pid] = true
+	} else {
+		delete(m, pid)
+	}
+	if len(m) == 0 {
+		m = nil
+	}
+	s.ProviderSharesMixTiers = m
 	if err := settings.Save(s); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +147,7 @@ func TestPlanUsersOfDifferentTiersShareAnAccountWhenLet(t *testing.T) {
 	if rec := tierPost(s, "bob", "plus", "hi"); rec.Code != 429 {
 		t.Fatalf("plus beside free, mixing off: %d %s", rec.Code, rec.Body.String())
 	}
-	mixTiers(t, true)
+	mixTiers(t, "codex", true)
 	if rec := tierPost(s, "bob", "plus", "hi"); rec.Code != 200 {
 		t.Fatalf("plus beside free, mixing on: %d %s", rec.Code, rec.Body.String())
 	}

@@ -68,6 +68,53 @@ const (
 	ContrastNormal = "normal"
 )
 
+// MixTiers is which providers let users of different tiers share one of
+// their accounts (Settings.ProviderSharesMixTiers): by provider id. A
+// provider not named is off; "*" names every provider, as the one switch
+// this setting was before it was per provider reads in an older file (a
+// true).
+type MixTiers map[string]bool
+
+// For is whether provider pid's accounts may be shared by users of
+// different tiers.
+func (m MixTiers) For(pid string) bool {
+	if v, ok := m[pid]; ok {
+		return v
+	}
+	return m["*"]
+}
+
+// Any is whether any provider lets users of different tiers share one of
+// its accounts.
+func (m MixTiers) Any() bool {
+	for _, on := range m {
+		if on {
+			return true
+		}
+	}
+	return false
+}
+
+// UnmarshalJSON reads the map, and the one switch it was before it was per
+// provider.
+func (m *MixTiers) UnmarshalJSON(b []byte) error {
+	var on bool
+	if err := json.Unmarshal(b, &on); err == nil {
+		if on {
+			*m = MixTiers{"*": true}
+		} else {
+			*m = nil
+		}
+		return nil
+	}
+	var mm map[string]bool
+	if err := json.Unmarshal(b, &mm); err != nil {
+		return err
+	}
+	*m = mm
+	return nil
+}
+
 // Settings is what the user chose. "" and "system" both mean "follow the OS".
 type Settings struct {
 	Theme string `json:"theme,omitempty"` // system | light | dark
@@ -682,11 +729,12 @@ type Settings struct {
 	// (settings/provider-plans) from Settings › Growth policy.
 	ProviderPlans map[string][]string `json:"providerPlans,omitempty"`
 	// ProviderSharesMixTiers lets users of different tiers share one
-	// account of a provider (T-362): off, as by default and as before, an
-	// account is shared by users of one tier only (user-tiers.json's, or
-	// ProviderShares'). Set on its own (settings/provider-shares-mix-tiers)
-	// from Settings › Growth policy.
-	ProviderSharesMixTiers bool `json:"providerSharesMixTiers,omitempty"`
+	// account of a provider (T-362), by provider id: a provider not named
+	// (or false), as by default and as before, has its accounts shared by
+	// users of one tier only (user-tiers.json's, or ProviderShares'). Set
+	// on its own (settings/provider-shares-mix-tiers) from Settings ›
+	// Growth policy.
+	ProviderSharesMixTiers MixTiers `json:"providerSharesMixTiers,omitempty"`
 	// ProviderLowUse is, by provider id, the daily share of an account's
 	// week below which it takes one free user more than its share
 	// (gateway --bind=user, T-279): in percent, 1 to LowUseMost, the

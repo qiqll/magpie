@@ -3191,9 +3191,11 @@ joins such an account, a `share` 2 (free) user neither, and its user
 joins none another is on: no setting beyond `share` is needed for that.
 
 An account is shared by users of one tier only (T-243), unless the user
-lets users of different tiers share one (`providerSharesMixTiers`, off by
-default; `POST /api/settings/provider-shares-mix-tiers` with `{"on":
-true}`, T-362, where each tier's share still holds): a user joins no
+lets users of different tiers share one of a provider's accounts
+(`providerSharesMixTiers`: provider id → true, off for every provider by
+default, a file that says `true` as the one switch it was reads as every
+provider; `POST /api/settings/provider-shares-mix-tiers` with `{"provider":
+id, "on": true}`, T-362, where each tier's share still holds): a user joins no
 account a user of another tier is on, whatever both tiers' `share`, the
 alias a binding keeps counted as its tier and a tier gone from the file
 as the default. Users of several tiers bound to one account before
@@ -3235,8 +3237,8 @@ A provider's plan types are its own setting (`providerPlans`, else the
 vendor's defaults magpie knows, `POST /api/settings/provider-plans` with
 `{"provider": id, "plans": [plan…]}`), and a plan one of its accounts
 carries that none lists is kept as it is, a custom value. The same
-settings.json's `providerSharesMixTiers` lets users of different tiers
-share one account, off as by default.
+settings.json's `providerSharesMixTiers` (provider id → true) lets users
+of different tiers share one account of that provider, off as by default.
 
 A provider can also give its accounts of low use one free user more
 (T-279): Settings › Growth policy's "free +1 under (% a day)" beside the
