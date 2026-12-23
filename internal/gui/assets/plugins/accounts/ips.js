@@ -518,6 +518,37 @@ async function ipsReadExit(b) {
   return !!exit;
 }
 
+// ipsProxyChecks: each proxy of an IP's form that was tested, by its
+// address: { busy, out } or { err }; kept over the page's redraws
+const ipsProxyChecks = {};
+// ipsProxyOK: whether a check's answer says the proxy took a request
+const ipsProxyOK = (ck) => !!ck?.out?.through?.ip;
+// ipsRegion: a trace page's country code in the reader's language
+function ipsRegion(loc) {
+  try { return new Intl.DisplayNames([intlLang()], { type: "region" }).of(loc) || loc; } catch { return loc || ""; }
+}
+// ipsProxySaid: a proxy chip's check as words: where it left from, its
+// region and latency, or why it failed
+function ipsProxySaid(ck) {
+  if (!ck) return "";
+  if (ck.busy) return t("Testing…");
+  if (ck.err) return t("Unreachable: {error}", { error: ck.err });
+  const th = ck.out?.through || {};
+  if (!th.ip) return th.error ? t("Unreachable: {error}", { error: th.error }) : t("Unreachable");
+  return [th.ip, th.loc && ipsRegion(th.loc), th.ms > 0 && t("Reachable, {ms} ms", { ms: th.ms })].filter(Boolean).join(" · ");
+}
+// ipsProxyTest asks the trace page through one proxy of the form (its
+// address and login as kept) and draws what it found on its chip
+function ipsProxyTest(p) {
+  if (ipsProxyChecks[p]?.busy) return;
+  ipsProxyChecks[p] = { busy: true };
+  ipsDraw();
+  api("proxy/check", { proxy: p })
+    .then((out) => { ipsProxyChecks[p] = { out }; })
+    .catch((e) => { ipsProxyChecks[p] = { err: t(e.message) }; })
+    .finally(ipsDraw);
+}
+
 // ipsForm: an IP's address and name, new (i -1) or the one at i; with
 // saved proxies, Read from a proxy fills the address with that proxy's
 // exit as Cloudflare sees it
@@ -604,12 +635,21 @@ function ipsForm(i) {
     for (const p of ipsDraft.proxies) {
       const chip = el("span", "ips-proxy");
       chip.dataset.proxy = p;
+      const ck = ipsProxyChecks[p];
+      const tst = el("button", "ips-proxy-test", ck?.busy ? t("Testing…") : t("Test"));
+      tst.type = "button";
+      tst.disabled = !!ck?.busy;
+      tst.title = t("Ask Cloudflare through each proxy for the address its requests leave from");
+      tst.onclick = () => ipsProxyTest(p);
+      const said = el("span", "ips-proxy-said", ipsProxySaid(ck));
+      said.hidden = !ck || !!ck.busy;
+      if (ck && !ck.busy && !ipsProxyOK(ck)) said.classList.add("err");
       const rm = el("button", "ips-proxy-rm", "×");
       rm.type = "button";
       rm.title = t("Unlink {proxy}", { proxy: ipsShown(p) });
       rm.setAttribute("aria-label", rm.title);
-      rm.onclick = () => { ipsDraft.proxies = ipsDraft.proxies.filter((q) => q !== p); ipsDraw(); };
-      chip.append(el("code", "", ipsShown(p)), rm);
+      rm.onclick = () => { ipsDraft.proxies = ipsDraft.proxies.filter((q) => q !== p); delete ipsProxyChecks[p]; ipsDraw(); };
+      chip.append(el("code", "", ipsShown(p)), tst, said, rm);
       box.append(chip);
     }
     form.append(box, moved);

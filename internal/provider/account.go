@@ -355,6 +355,9 @@ func (p Provider) Explain(msg string, status int, body []byte) string {
 // Prepare adjusts a request body the way the backend wants it.
 func (p Provider) Prepare(body []byte) []byte {
 	if p.Account != nil && p.Account.body != nil {
+		if p.Account.Agent == "codex" && p.AccountNoInject(p.Account.User) {
+			return codexBodyNoInject(body)
+		}
 		return p.Account.body(body)
 	}
 	return body

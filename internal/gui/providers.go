@@ -292,6 +292,10 @@ type providerJSON struct {
 	// lower case (provider.AccountPlans, T-362): unset, the plan its
 	// agent says
 	AccountPlans map[string]string `json:"accountPlans,omitempty"`
+	// the Codex accounts whose requests go without Codex's own
+	// instructions added (provider.AccountNoInjects), by account name in
+	// lower case
+	AccountNoInjects map[string]bool `json:"accountNoInject,omitempty"`
 	// the name a plugin's usage gives each account where it isn't the
 	// accountId the account is kept by (Provider.PluginUser, #4416): a
 	// masked phone for an IAM id, the name the account goes by until the
@@ -1100,7 +1104,7 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		ID: p.ID, Name: p.Name, Icon: p.Icon, IconFrom: p.IconFrom, Preset: p.Preset, Host: p.Host(),
 		Chat: p.Chat, Responses: p.Responses, Anthropic: p.Anthropic, Gemini: p.Gemini, Decide: p.Decide, BaseAPI: p.BaseAPI, ModelTest: p.ModelTest(), TestsAs: p.TestClients(), TestPicks: p.TestPicks(), DecideTest: p.AsksDecideModels(), MarksKinds: p.MarksKinds(),
 		Catalog: p.Catalog, Website: p.Website, KeysURL: p.KeysURL,
-		Proxy: p.Proxy, AccountProxies: p.AccountProxies, AccountModels: p.AccountModels, AccountCaps: p.AccountCaps, AccountWindowCaps: p.AccountWindowCaps, AccountWindowAmounts: p.AccountWindowAmounts, AccountNames: p.AccountNames, AccountPlans: p.AccountPlans, Headers: p.Headers, ExtraBody: p.ExtraBody, ReplyHeaders: p.ReplyHeaders, PassHeaders: p.PassHeaders, Searches: p.Searches, Cline: p.ClinePinnable(), PinUpstream: p.PinUpstream, Unredacted: p.Unredacted, CountFree: p.CountFree, Billing: p.Billing, BillingKind: p.BillingKind(), InsecureTLS: p.InsecureTLS, TakesInsecureTLS: p.TakesInsecureTLS(), HTTP1: p.HTTP1, ClientCert: tilde(p.ClientCert), ClientKey: tilde(p.ClientKey), ServerCA: tilde(p.ServerCA), TakesClientCert: p.TakesClientCert(), ServerPin: p.ServerPin, TakesServerPin: p.TakesServerPin(), Resolve: p.Resolve, TakesResolve: p.TakesResolve(), Addresses: p.Addresses, Socket: p.Socket, TakesSocket: p.TakesSocket(), LimitRestOff: p.LimitRestOff, UpstreamProviders: p.UpstreamProviders, ImageFilesOff: p.ImageFilesOff, TakesImageFiles: p.TakesImageFiles(), NativeCompaction: p.NativeCompaction, CarriesCompaction: p.CarriesCompaction(), PassUserAgent: !p.MagpieUserAgent, OwnClient: p.OwnClient(), PassErrors: p.PassErrors, TakesPassErrors: p.TakesPassErrors(), AuthHeader: p.AuthHeader, BothAuth: p.BothAuth(), BalanceURL: p.BalanceURL, BalancePath: p.BalancePath, BalanceMethod: p.BalanceMethod, NoBalanceProbe: p.NoBalanceProbe, ModelsURL: p.ModelsURL, ListOff: p.ListsOff(), TakesListOff: p.Account == nil && !p.IsPlugin() && !p.DecideOnly(), TakesModelHeaders: p.Account == nil, DecideAPIKind: p.DecideAPIKind(),
+		Proxy: p.Proxy, AccountProxies: p.AccountProxies, AccountModels: p.AccountModels, AccountCaps: p.AccountCaps, AccountWindowCaps: p.AccountWindowCaps, AccountWindowAmounts: p.AccountWindowAmounts, AccountNames: p.AccountNames, AccountPlans: p.AccountPlans, AccountNoInjects: p.AccountNoInjects, Headers: p.Headers, ExtraBody: p.ExtraBody, ReplyHeaders: p.ReplyHeaders, PassHeaders: p.PassHeaders, Searches: p.Searches, Cline: p.ClinePinnable(), PinUpstream: p.PinUpstream, Unredacted: p.Unredacted, CountFree: p.CountFree, Billing: p.Billing, BillingKind: p.BillingKind(), InsecureTLS: p.InsecureTLS, TakesInsecureTLS: p.TakesInsecureTLS(), HTTP1: p.HTTP1, ClientCert: tilde(p.ClientCert), ClientKey: tilde(p.ClientKey), ServerCA: tilde(p.ServerCA), TakesClientCert: p.TakesClientCert(), ServerPin: p.ServerPin, TakesServerPin: p.TakesServerPin(), Resolve: p.Resolve, TakesResolve: p.TakesResolve(), Addresses: p.Addresses, Socket: p.Socket, TakesSocket: p.TakesSocket(), LimitRestOff: p.LimitRestOff, UpstreamProviders: p.UpstreamProviders, ImageFilesOff: p.ImageFilesOff, TakesImageFiles: p.TakesImageFiles(), NativeCompaction: p.NativeCompaction, CarriesCompaction: p.CarriesCompaction(), PassUserAgent: !p.MagpieUserAgent, OwnClient: p.OwnClient(), PassErrors: p.PassErrors, TakesPassErrors: p.TakesPassErrors(), AuthHeader: p.AuthHeader, BothAuth: p.BothAuth(), BalanceURL: p.BalanceURL, BalancePath: p.BalancePath, BalanceMethod: p.BalanceMethod, NoBalanceProbe: p.NoBalanceProbe, ModelsURL: p.ModelsURL, ListOff: p.ListsOff(), TakesListOff: p.Account == nil && !p.IsPlugin() && !p.DecideOnly(), TakesModelHeaders: p.Account == nil, DecideAPIKind: p.DecideAPIKind(),
 		Ready: p.Ready(), Chosen: p.PicksOf(avail), Agents: make([]providerAgent, 0, len(agents)),
 		Fallback: p.Fallback, Routing: p.Routing, Sink: p.Sink, UseFirst: p.UseFirst, NoStandIn: p.NoStandIn, Affinity: p.Affinity, KeepLogin: p.KeepLogin, KeepLoginAs: p.KeepLoginAs, SwitchOnly: p.SwitchOnly, RestartApp: p.RestartApp, Self: p.SelfAnswered(), KeepSelf: p.KeepSelf, ThisDevice: p.ThisDevice, CapStop: p.CapStop, CapCareful: p.CapCareful, GrowthPolicy: p.GrowthPolicy, AccountGrowthPolicy: p.AccountGrowthPolicy, AccountBindIdle: p.AccountBindIdle, Unlisted: p.Unlisted, NoModels: p.ServesNone(), BestInFamily: p.BestInFamily && len(p.Models) == 0 && !p.NoModels, Off: p.Off, Contexts: p.Contexts,
 		MaxConcurrency: p.MaxConcurrency, PluginConcurrency: p.PluginConcurrency(), MaxAccounts: p.MaxAccounts, PluginAccounts: p.PluginAtOnce(), PriceRate: p.PriceRate, KeyPriceRates: p.KeyPriceRates, TopUpRate: p.TopUpRate, RateReadHours: p.RateReadHours, KeyGroupRates: keyGroupRatesOf(p), KeyRateFactors: p.KeyRateFactors, AgentAccounts: p.AgentAccounts,
@@ -2389,6 +2393,10 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// Weight, for accountweight: the account's share under By
 			// weight routing, 1 to provider.MaxKeyWeight (0 or 1: none)
 			Weight int `json:"weight"`
+			// NoInject, for accountnoinject: whether requests on the Codex
+			// account Account go without magpie adding Codex's own
+			// instructions (provider.SetAccountNoInject)
+			NoInject *bool `json:"noInject"`
 			// Spend, for keyspendcap: the spend cap set on the key Account
 			// (its id), in USD a day, a month or in all; none, or an
 			// amount of 0, takes it off
@@ -2923,12 +2931,13 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 					in.AccountCaps, in.AccountWindowCaps, in.AccountWindowAmounts = old.AccountCaps, old.AccountWindowCaps, old.AccountWindowAmounts
 					in.AccountConcurrency = old.AccountConcurrency
 					in.AccountWeights = old.AccountWeights
-					in.AccountNames = old.AccountNames     // with accountname
-					in.AccountPlans = old.AccountPlans     // with accountplan
-					in.AgentAccounts = old.AgentAccounts   // with agentaccount
-					in.KeySpendCaps = old.KeySpendCaps     // with keyspendcap
-					in.KeyOwnBalances = old.KeyOwnBalances // with keyownbalance
-					in.KeyBalanceAuth = old.KeyBalanceAuth // with keys/balance
+					in.AccountNames = old.AccountNames         // with accountname
+					in.AccountPlans = old.AccountPlans         // with accountplan
+					in.AccountNoInjects = old.AccountNoInjects // with accountnoinject
+					in.AgentAccounts = old.AgentAccounts       // with agentaccount
+					in.KeySpendCaps = old.KeySpendCaps         // with keyspendcap
+					in.KeyOwnBalances = old.KeyOwnBalances     // with keyownbalance
+					in.KeyBalanceAuth = old.KeyBalanceAuth     // with keys/balance
 				}
 				// the image models unticked in its editor likewise: []
 				// shows them all (321sssrt on X)
@@ -3402,6 +3411,15 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			}
 		case "accountweight":
 			if err := provider.SetAccountWeight(in.ID, req.Account, req.Weight); err != nil {
+				fail(rw, err)
+				return
+			}
+		case "accountnoinject":
+			if req.NoInject == nil {
+				fail(rw, errors.New("accountnoinject takes noInject (true or false)"))
+				return
+			}
+			if err := provider.SetAccountNoInject(in.ID, req.Account, *req.NoInject); err != nil {
 				fail(rw, err)
 				return
 			}

@@ -146,7 +146,7 @@ func TestCodexWarmGoesZstd(t *testing.T) {
 	CodexBase = fake.URL + "/backend-api/codex"
 	t.Cleanup(func() { CodexBase = was })
 
-	if err := warmCodex(context.Background(), func(context.Context, *http.Request, []byte) error { return nil }, "gpt-6-luna", ""); err != nil {
+	if err := warmCodex(context.Background(), func(context.Context, *http.Request, []byte) error { return nil }, "gpt-6-luna", "", false); err != nil {
 		t.Fatal(err)
 	}
 	if enc != "zstd" || got["model"] != "gpt-6-luna" || got["input"] == nil {

@@ -80,14 +80,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.goto("http://magpie.test/?view=providers");
       await page.locator(".row.provider", { hasText: name }).click();
       await unfold(page);
-      await page.locator(".editor .proxy-mode").waitFor();
+      await page.locator(".editor .proxy-pick .proxy-mode").waitFor();
       return { page, errors, posts };
     };
-    const mode = (page) => page.locator(".editor .proxy-mode .opt.on").textContent();
-    const addr = (page) => page.locator(".editor .proxy-url");
+    const mode = (page) => page.locator(".editor .proxy-pick .proxy-mode .opt.on").textContent();
+    const addr = (page) => page.locator(".editor .proxy-pick .proxy-url");
     // a click on one of the row's options, the page left where it was
     const pick = async (page, name) => {
-      const b = page.locator(".editor .proxy-mode .opt", { hasText: name });
+      const b = page.locator(".editor .proxy-pick .proxy-mode .opt", { hasText: name });
       await b.scrollIntoViewIfNeeded();
       await page.waitForTimeout(200);
       const before = await b.evaluate((e) => e.getBoundingClientRect().top);

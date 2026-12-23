@@ -160,7 +160,7 @@ func TestCodexBackendOwnRequestsOverHTTP1(t *testing.T) {
 		if _, err := codexModels(ctx, sign); err != nil {
 			t.Fatalf("models: %v", err)
 		}
-		if err := warmCodex(ctx, sign, "gpt-6.1-sol", "low"); err != nil {
+		if err := warmCodex(ctx, sign, "gpt-6.1-sol", "low", false); err != nil {
 			t.Fatalf("warm-up: %v", err)
 		}
 		if _, _, _, _, _, err := codexWindows(ctx, "t", "acct"); err != nil {

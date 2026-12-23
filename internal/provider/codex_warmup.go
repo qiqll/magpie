@@ -458,7 +458,7 @@ func warmCodexLogin(ctx context.Context, user string) error {
 	if err != nil {
 		return err
 	}
-	return warmCodex(ViaLogin(ctx, "codex", user), codexSign(token), model, effort)
+	return warmCodex(ViaLogin(ctx, "codex", user), codexSign(token), model, effort, AccountNoInjectOf("codex", l.User))
 }
 
 // warmModel is the model a warm-up asks, and at what effort: the account's
@@ -513,15 +513,15 @@ func warmPick(ms []catalog.Model, price func(id string) (catalog.Price, bool)) c
 }
 
 // warmCodex sends one "hi" to the ChatGPT backend as a Codex account's
-// requests go (codexBody: Codex's instructions, not stored), and reads the
-// reply to its end.
-func warmCodex(ctx context.Context, sign func(context.Context, *http.Request, []byte) error, model, effort string) error {
+// requests go (codexBody: Codex's instructions, not stored; noInject: none
+// added, AccountNoInject), and reads the reply to its end.
+func warmCodex(ctx context.Context, sign func(context.Context, *http.Request, []byte) error, model, effort string, noInject bool) error {
 	in := map[string]any{"model": model, "input": "hi"}
 	if effort != "" {
 		in["reasoning"] = map[string]any{"effort": effort}
 	}
 	b, _ := json.Marshal(in)
-	body := codexBody(b)
+	body := codexBodyAs(b, noInject)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, CodexBase+"/responses", bytes.NewReader(body))
 	if err != nil {
 		return err

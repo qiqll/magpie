@@ -8321,6 +8321,16 @@ function accountProxyPicker(a, p) {
   ls.sort((x, y) => (y.active ? 1 : 0) - (x.active ? 1 : 0));
   return proxyLines(ls.map((l) => ({ k: l.user.toLowerCase(), name: accountShownOf(p, l.user), user: l.user })), ACCOUNT_PROXY_HINT);
 }
+// accountOwnProxy: an account's proxy editor in its settings (⋯), the same
+// choice per account as the lines above: Provider's proxy, Direct, Custom
+// or a saved one, by its name in lower case
+function accountOwnProxy(l) {
+  draft.accountProxies = draft.accountProxies || {};
+  const line = proxyLine({ k: String(l.user).toLowerCase(), name: t("Proxy"), user: l.user });
+  line.classList.replace("acct-proxy", "acct-own-proxy");
+  line.querySelector(".who").title = t(ACCOUNT_PROXY_HINT);
+  return line;
+}
 // keyProxyPicker is accountProxyPicker for a provider's keys (Beyfish_Wang
 // on X: 不同 key 走不同的代理), each by its fingerprint, named as the
 // Accounts list names it. null for a provider with one key.
@@ -9925,9 +9935,15 @@ function drawEditor(p, presetID) {
       if (proxy === null) return proxyError(ed);
       const own = accountProxiesOfDraft();
       if (own.missing) {
-        const line = [...ed.querySelectorAll(".acct-proxy")].find((x) => x.dataset.user.toLowerCase() === own.missing);
+        // the line that shows its address: the account's own under ⋯ when
+        // that one is the Custom picked there, else Advanced's line
+        const all = [...ed.querySelectorAll(".acct-proxy, .acct-own-proxy")].filter((x) => x.dataset.user.toLowerCase() === own.missing);
+        const line = all.find((x) => !x.querySelector(".proxy-url")?.classList.contains("off")) || all[0];
+        const miss = line?.dataset.user || own.missing;
+        line?.closest(".acc")?.classList.add("tools-open");
+        editorError(t("Proxy of {user}: type its address, like http://127.0.0.1:7890", { user: miss }), "warn");
         shown(line?.querySelector(".proxy-url"))?.focus(NO_SCROLL);
-        return editorError(t("Proxy of {user}: type its address, like http://127.0.0.1:7890", { user: line?.dataset.user || own.missing }), "warn");
+        return;
       }
       const maxConcurrency = concurrencyOfDraft();
       if (maxConcurrency === undefined) return concurrencyError(ed);
@@ -13949,6 +13965,16 @@ function renderAccounts(a, p) {
       cb.onchange = () => accountAction("login/" + (cb.checked ? "access-only" : "renewed"), { agent: a.agent, user: l.user });
       (l.accessOnly ? line : tools).append(ao);
     }
+    // a Codex account's requests without the Codex instructions magpie
+    // adds (AccountNoInject): off, the model's are added as Codex CLI sends them
+    if (p && a.agent === "codex" && !sub?.plugin && !unusable(l)) {
+      const noInject = !!p.accountNoInject?.[String(l.user).toLowerCase()];
+      const [ni, ncb] = tick(t("Don't add Codex's instructions"), noInject);
+      ni.classList.add("acc-noinject");
+      ni.title = t("Requests on this account go without the Codex instructions magpie adds (about 4K input tokens a request); the client's own instructions and input stay as sent. Off, the model's Codex instructions are added as Codex CLI sends them.");
+      ncb.onchange = () => accountAction("provider/accountnoinject", { id: p.id, account: l.user, noInject: ncb.checked });
+      tools.append(ni);
+    }
     const held = capHeldOf(quota?.[l.user], capFor);
     if (held) line.append(capHeldNote(held, held.cap, several, direct, !p?.capStop && p?.fallback?.length));
     line.append(el("span", "grow"));
@@ -14066,6 +14092,13 @@ function renderAccounts(a, p) {
       row.append(tools);
     }
     if (amBox) row.append(amBox);
+    // the proxy this account's requests go through, in its settings (⋯),
+    // after the row's line so a pick on it moves nothing above it
+    if (p && subOf(a.agent) && !sub?.plugin && !unusable(l)) {
+      const own = el("div", "acc-own-proxy");
+      own.append(accountOwnProxy(l));
+      tools.append(own);
+    }
     list.append(row);
     if (p && acctRenewing === p.id + "/" + String(l.user).toLowerCase()) list.append(acctRenewBox(p, l));
   }

@@ -77,7 +77,7 @@ var adminProviderActions = []string{
 	"save", "delete", "on", "off", "name", "efforts", "images", "arrange",
 	"accountmodels", "agentaccount", "keylisted", "accountcap", "accountname", "windowcap",
 	"accountconcurrency", "keyspendcap", "keyownbalance", "keybalancerefill",
-	"keyexpiring", "accountweight", "route", "affinity", "sink", "usefirst",
+	"keyexpiring", "accountweight", "accountnoinject", "route", "affinity", "sink", "usefirst",
 	"test", "teststop", "detect", "balance", "models", "list",
 }
 

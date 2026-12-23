@@ -3947,6 +3947,10 @@ body:not(.side-nav) #addSheet > .row-head.stuck::before { opacity: 1; box-shadow
    over the same row as the provider's, in a quiet card, no stripes */
 .editor .acct-proxies { display: grid; gap: 8px; margin-top: 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
 .editor .acct-proxy { display: grid; gap: 4px; min-width: 0; }
+/* an account's proxy in its settings (⋯): the same row as the provider's */
+.editor .acct-own-proxy { display: grid; gap: 4px; min-width: 0; }
+.editor .acct-own-proxy .who { font-size: 12px; font-weight: 500; color: var(--fg-2); min-width: 0; }
+.acc .acc-tools > .acc-own-proxy { flex-basis: 100%; display: grid; gap: 4px; min-width: 0; margin-top: 2px; }
 /* a plugin's own switches (#2038): its words, then Off/On */
 .editor .plugin-options { gap: 10px; }
 .editor .plugin-option { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }

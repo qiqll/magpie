@@ -188,6 +188,7 @@ func moveAccountSettings(id string, moves map[string]string) error {
 			moved = moveKey(p.AccountWeights, from, to) || moved
 			moved = moveKey(p.AccountNames, from, to) || moved
 			moved = moveKey(p.AccountPlans, from, to) || moved
+			moved = moveKey(p.AccountNoInjects, from, to) || moved
 		}
 	}
 	if !moved {

@@ -307,7 +307,18 @@ func codexInstructions(model string) string {
 // instructions — the client's own riding first in the input — and rejects
 // the sampling knobs, explicit cache options and any service tier but
 // Fast's ("fast" sent as "priority") and Ultrafast's.
-func codexBody(body []byte) []byte {
+func codexBody(body []byte) []byte { return codexBodyAs(body, false) }
+
+// codexBodyNoInject is codexBody for an account the user set not to add
+// Codex's instructions to (AccountNoInject): the client's instructions and
+// input go as the client sent them, without the model's Codex instructions
+// added, and a GPT-6.2+ client's instructions are not moved into the input
+// (InstructionsAfterInput), which it pays for uncached; everything else is
+// shaped as codexBody shapes it.
+func codexBodyNoInject(body []byte) []byte { return codexBodyAs(body, true) }
+
+// codexBodyAs is codexBody, leaving Codex's instructions out when noInject.
+func codexBodyAs(body []byte, noInject bool) []byte {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	var m map[string]any
@@ -349,13 +360,15 @@ func codexBody(body []byte) []byte {
 	// in their place — unless they are Codex's, from Codex itself. A
 	// Responses Lite turn (Codex 0.165 on) carries its system prompt as
 	// developer items in input and no instructions at all; Codex's added
-	// to it sent the prompt twice, ~4K more input tokens a request
+	// to it sent the prompt twice, ~4K more input tokens a request. An
+	// account set not to inject (AccountNoInject) is sent the client's
+	// instructions as they came, nothing of Codex's added.
 	lite := strings.TrimSpace(own) == "" && codexLite(m, input)
 	codex := ""
-	if !lite {
+	if !lite && !noInject {
 		codex = codexInstructions(model)
 	}
-	if strings.TrimSpace(own) != "" {
+	if strings.TrimSpace(own) != "" && !noInject {
 		if firstLine(own) == firstLine(codex) {
 			codex = own
 		} else {

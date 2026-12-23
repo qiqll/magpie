@@ -2022,6 +2022,7 @@ func noteAdded(added []loginAccount, renamed map[loginAccount]loginAccount, left
 		opened, wasOpened := f.Providers[i].AccountOpened[old.user]
 		renew, wasRenew := f.Providers[i].AccountRenewals[old.user]
 		plan, hadPlan := f.Providers[i].AccountPlans[old.user]
+		noInject, hadNoInject := f.Providers[i].AccountNoInjects[old.user]
 		idle, hadIdle := f.Providers[i].AccountBindIdle[old.user]
 		delete(entry(old.id).AccountAdded, old.user)
 		entry(now.id).AccountAdded[now.user] = t
@@ -2096,6 +2097,18 @@ func noteAdded(added []loginAccount, renamed map[loginAccount]loginAccount, left
 				n.AccountPlans = map[string]string{}
 			}
 			n.AccountPlans[now.user] = plan
+		}
+		if hadNoInject {
+			// and Codex's instructions left out of it (AccountNoInjects)
+			o := entry(old.id)
+			o.AccountNoInjects = maps.Clone(o.AccountNoInjects)
+			delete(o.AccountNoInjects, old.user)
+			n := entry(now.id)
+			n.AccountNoInjects = maps.Clone(n.AccountNoInjects)
+			if n.AccountNoInjects == nil {
+				n.AccountNoInjects = map[string]bool{}
+			}
+			n.AccountNoInjects[now.user] = noInject
 		}
 		if hadIdle {
 			// and its bound users' idle time (T-242)
@@ -2214,6 +2227,16 @@ func forgetAdded(agent string, users ...string) {
 			delete(p.AccountBindIdle, accountKey(u))
 			if len(p.AccountBindIdle) == 0 {
 				p.AccountBindIdle = nil
+			}
+			changed = true
+		}
+		// and its Codex instructions left out (AccountNoInject): added
+		// again, it gets Codex's own as before
+		if _, ok := p.AccountNoInjects[accountKey(u)]; ok {
+			p.AccountNoInjects = maps.Clone(p.AccountNoInjects)
+			delete(p.AccountNoInjects, accountKey(u))
+			if len(p.AccountNoInjects) == 0 {
+				p.AccountNoInjects = nil
 			}
 			changed = true
 		}

@@ -40,7 +40,7 @@ var settingFields = []string{
 	// requests
 	"Headers", "ExtraBody", "ReplyHeaders", "PassHeaders", "Searches", "CodexAsSent", "ImageFilesOff",
 	"UpstreamProviders", "PromptAsWritten", "AdditionalTools", "AdditionalToolsOff", "PassErrors", "Patience",
-	"Socket", "NativeCompaction", "MagpieUserAgent", "PinUpstream", "Unredacted",
+	"Socket", "NativeCompaction", "MagpieUserAgent", "PinUpstream", "Unredacted", "AccountNoInjects",
 	// growth: the policy that holds each account and where each is on its
 	// ramp, which this computer's own use and caps are read by; a bound
 	// user's idle time beside them

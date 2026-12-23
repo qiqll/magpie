@@ -84,7 +84,7 @@ const keyWords = {
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   for (const lang of ["en", "zh"]) {
     const w = words[lang];
-    const open = async (t, name, wait = ".editor .proxy-mode") => {
+    const open = async (t, name, wait = ".editor .proxy-pick .proxy-mode") => {
       const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
       t.after(async () => {
         if (process.env.ARTIFACT_DIR) {

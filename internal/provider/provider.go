@@ -711,6 +711,16 @@ type Provider struct {
 	// an account follows its agent's plan (Account.Plan). See
 	// account_plans.go.
 	AccountPlans map[string]string `json:"accountPlans,omitempty"`
+	// AccountNoInjects is, for Codex's accounts, those whose requests
+	// magpie sends without adding Codex's own instructions (codexBody), by
+	// the account's name in lower case: the client's instructions go as
+	// it sent them. One not in it gets the model's own Codex instructions
+	// added as Codex CLI sends them. Set on its own
+	// (provider/accountnoinject, SetAccountNoInject); the editor's Save
+	// keeps what the file has. It moves with an account renamed
+	// (moveAccountSettings) and goes when the user removes the account
+	// (forgetAdded). See account_noinject.go.
+	AccountNoInjects map[string]bool `json:"accountNoInject,omitempty"`
 	// KeySpendCaps is, for a provider of API keys, how much each key the
 	// user capped may spend, in USD as the Usage page prices its calls,
 	// a day, a month or in all, by its KeyID: past it, routing takes the
@@ -1259,6 +1269,7 @@ func (p Provider) clone() Provider {
 	p.AccountBindIdle = maps.Clone(p.AccountBindIdle)
 	p.AccountNames = maps.Clone(p.AccountNames)
 	p.AccountPlans = maps.Clone(p.AccountPlans)
+	p.AccountNoInjects = maps.Clone(p.AccountNoInjects)
 	p.KeySpendCaps = maps.Clone(p.KeySpendCaps)
 	p.KeyOwnBalances = maps.Clone(p.KeyOwnBalances)
 	p.KeyPriceRates = maps.Clone(p.KeyPriceRates)
@@ -1413,6 +1424,7 @@ func accountSettings(a, pk Provider) Provider {
 	a.NoStandIn = pk.NoStandIn
 	a.AccountNames = pk.AccountNames
 	a.AccountPlans = pk.AccountPlans
+	a.AccountNoInjects = pk.AccountNoInjects
 	a.AgentAccounts = pk.AgentAccounts // the account each agent uses
 	a.MaxConcurrency, a.PinUpstream = pk.MaxConcurrency, pk.PinUpstream
 	a.MaxAccounts = pk.MaxAccounts
@@ -2436,6 +2448,7 @@ func normalize(p Provider) Provider {
 	p.AccountWindowAmounts = normalWindowAmounts(p.AccountWindowAmounts)
 	p.AccountNames = normalAccountNames(p.AccountNames)
 	p.AccountPlans = normalAccountPlans(p.AccountPlans)
+	p.AccountNoInjects = normalAccountNoInject(p.AccountNoInjects)
 	p.KeySpendCaps = normalKeySpendCaps(p.KeySpendCaps)
 	p.KeyOwnBalances = normalKeyOwnBalances(p.KeyOwnBalances)
 	p.KeyPriceRates = normalKeyPriceRates(p.KeyPriceRates)
