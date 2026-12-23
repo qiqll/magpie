@@ -5496,6 +5496,9 @@ func (u Usage) plus(v Usage, only bool) Usage {
 	if !only {
 		u.cacheCreationReported = u.cacheCreationReported || v.cacheCreationReported
 	}
+	if v.rawUsage != "" {
+		u.rawUsage = v.rawUsage
+	}
 	return u
 }
 

@@ -616,6 +616,12 @@ type Usage struct {
 	// a usage row of its own (advisorRows, #6977). A pointer, so Usage is
 	// still compared as a value; nil when the reply listed no iterations.
 	advised *advisedUse
+	// rawUsage is the upstream's own usage object as a Responses reply
+	// sent it, kept for the fields magpie doesn't model (attribution,
+	// input_tokens_details.cache_write_tokens_details): a Responses
+	// client is told them as the upstream wrote them, never rebuilt
+	// (Usage.responses). Unexported so Usage still compares as a value.
+	rawUsage string
 }
 
 // advisedUse is the advisor calls one reply reported, in the order its
@@ -706,6 +712,9 @@ func (p *promptCount) fit(u Usage, prompt int) Usage {
 func (u *Usage) add(v Usage) {
 	if v.restart {
 		u.Input, u.CacheRead, u.CacheWrite, u.CacheWrite1h = v.Input, v.CacheRead, v.CacheWrite, v.CacheWrite1h
+		// the counts before the restart are gone, and so is the upstream
+		// usage they came with
+		u.rawUsage = ""
 	}
 	if v.Input > 0 {
 		u.Input = v.Input
@@ -759,6 +768,9 @@ func (u *Usage) add(v Usage) {
 	// ones again: the latest list stands for the reply's
 	if v.advised != nil {
 		u.advised = v.advised
+	}
+	if v.rawUsage != "" {
+		u.rawUsage = v.rawUsage
 	}
 }
 

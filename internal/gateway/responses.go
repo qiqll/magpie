@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
@@ -1694,11 +1695,73 @@ func (u rUsage) usage() Usage {
 		CacheRead: d.CachedTokens, CacheWrite: d.CacheWriteTokens, Reasoning: u.OutputTokensDetails.ReasoningTokens}
 }
 
+// responsesUsage is a Responses reply's usage as an Event's Usage: its
+// counts, and the object as written for the fields Usage doesn't model
+// (attribution), so a translated reply can tell them back (Usage.responses).
+// A usage whose counts can't be read keeps the raw object alone: the counts
+// stay unknown (zero), and the fields magpie doesn't model still reach the
+// client.
+func responsesUsage(raw json.RawMessage) Usage {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || string(raw) == "null" {
+		return Usage{}
+	}
+	var ru rUsage
+	if decodeJSON(raw, &ru) != nil {
+		if raw[0] == '{' {
+			return Usage{rawUsage: string(raw)}
+		}
+		return Usage{}
+	}
+	u := ru.usage()
+	u.rawUsage = string(raw)
+	return u
+}
+
+// responses: the standard fields magpie rebuilds, and the upstream's own
+// fields it doesn't model (attribution, the cache write's TTL split) told
+// back as the upstream wrote them. attribution's item ids are the upstream
+// reply's; a translated reply's message items carry ids magpie made.
 func (u Usage) responses() map[string]any {
 	in := u.prompt()
-	return map[string]any{"input_tokens": in, "output_tokens": u.Output, "total_tokens": in + u.Output,
-		"input_tokens_details":  map[string]any{"cached_tokens": u.CacheRead, "cache_write_tokens": u.CacheWrite},
-		"output_tokens_details": map[string]any{"reasoning_tokens": u.Reasoning}}
+	inDetails := map[string]any{"cached_tokens": u.CacheRead, "cache_write_tokens": u.CacheWrite}
+	outDetails := map[string]any{"reasoning_tokens": u.Reasoning}
+	out := map[string]any{"input_tokens": in, "output_tokens": u.Output, "total_tokens": in + u.Output,
+		"input_tokens_details": inDetails, "output_tokens_details": outDetails}
+	if u.rawUsage == "" {
+		return out
+	}
+	var raw map[string]json.RawMessage
+	if decodeJSON([]byte(u.rawUsage), &raw) != nil {
+		return out
+	}
+	for k, v := range raw {
+		switch k {
+		case "input_tokens", "output_tokens", "total_tokens", "input_tokens_details", "output_tokens_details":
+		default:
+			out[k] = v
+		}
+	}
+	keepExtraDetails(raw["input_tokens_details"], inDetails, "cached_tokens", "cache_write_tokens")
+	keepExtraDetails(raw["output_tokens_details"], outDetails, "reasoning_tokens")
+	return out
+}
+
+// keepExtraDetails copies the fields of a raw details object that into
+// doesn't model (a cache write's TTL split) into it, as written.
+func keepExtraDetails(raw json.RawMessage, into map[string]any, known ...string) {
+	if len(raw) == 0 {
+		return
+	}
+	var m map[string]json.RawMessage
+	if decodeJSON(raw, &m) != nil {
+		return
+	}
+	for k, v := range m {
+		if !slices.Contains(known, k) {
+			into[k] = v
+		}
+	}
 }
 
 // responsesDecoder turns a Responses stream into events.
@@ -1901,10 +1964,10 @@ func (d *responsesDecoder) decode(data string, emit func(Event)) error {
 		// function_call_arguments.done's
 		Arguments string `json:"arguments"`
 		Response  struct {
-			ID                string `json:"id"`
-			Model             string `json:"model"`
-			Status            string `json:"status"`
-			Usage             rUsage `json:"usage"`
+			ID                string          `json:"id"`
+			Model             string          `json:"model"`
+			Status            string          `json:"status"`
+			Usage             json.RawMessage `json:"usage"`
 			IncompleteDetails *struct {
 				Reason string `json:"reason"`
 			} `json:"incomplete_details"`
@@ -2081,7 +2144,7 @@ func (d *responsesDecoder) decode(data string, emit func(Event)) error {
 			}
 		}
 		emit(Event{Kind: KStop, Stop: stop})
-		emit(Event{Kind: KUsage, Usage: ev.Response.Usage.usage()})
+		emit(Event{Kind: KUsage, Usage: responsesUsage(ev.Response.Usage)})
 	case "error":
 		d.endCall(emit)
 		msg := ev.Message
