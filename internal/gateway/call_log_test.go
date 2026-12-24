@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,15 +14,15 @@ import (
 // it counts, so one test's calls don't hold or count another's.
 func resetCallLogs(t *testing.T) {
 	t.Helper()
-	clear := func() {
+	reset := func() {
 		for _, l := range []*callLog{&failedLog, &answeredLog} {
 			l.Lock()
 			l.last = nil
 			l.Unlock()
 		}
 	}
-	clear()
-	t.Cleanup(clear)
+	reset()
+	t.Cleanup(reset)
 }
 
 // A successful call leaves one line in the log, as a failed one does: its
@@ -75,15 +76,37 @@ func TestFailedCallStillLogged(t *testing.T) {
 	}
 }
 
+// record writes one line for the first of two alike answers, and counts
+// the second into the next; with MAGPIE_DEBUG on it writes the raw debug
+// line alone, as before.
+func TestRecordAnsweredOncePerMinute(t *testing.T) {
+	fresh(t)
+	resetCallLogs(t)
+	logs := catchLog(t)
+	s := New()
+	c := Call{Agent: "logtest", Model: "answered-m", Provider: "logp", Status: 200, Millis: 12}
+	s.record(c)
+	s.record(c)
+	if n := strings.Count(logs.String(), "succeeded:"); n != 1 {
+		t.Fatalf("%d answered lines for two alike calls, want 1:\n%s", n, logs.String())
+	}
+	s.debug = true
+	logs2 := catchLog(t)
+	s.record(c)
+	if strings.Contains(logs2.String(), "succeeded:") || !strings.Contains(logs2.String(), "→") {
+		t.Fatalf("with debug on, the line should be the raw one alone: %q", logs2.String())
+	}
+}
+
 // The same answer over and over is logged once a minute, with how many
 // times it came in between, as a failure is, so a client asking in a loop
 // can't fill the log.
 func TestAnsweredCallLineOncePerMinute(t *testing.T) {
 	resetCallLogs(t)
-	c := Call{Agent: "codex", Model: "gpt-6.1-sol", Provider: "openai", Status: 200, Millis: 1200}
+	c := Call{Agent: "logtest", Model: "answered-m", Provider: "logp", Status: 200, Millis: 1200}
 	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
 	line, ok := answeredCallLine(c, now)
-	if !ok || !strings.Contains(line, "codex's call to gpt-6.1-sol on openai succeeded: 200 after 1.2s") {
+	if !ok || !strings.Contains(line, "logtest's call to answered-m on logp succeeded: 200 after 1.2s") {
 		t.Fatalf("first answer: %v %q", ok, line)
 	}
 	for i := range 3 {
@@ -103,10 +126,47 @@ func TestAnsweredCallLineOncePerMinute(t *testing.T) {
 	for _, bad := range []Call{
 		{Status: 502, Model: "x", Error: "upstream broke"},
 		{Status: 200, Model: "x", Error: "reply cut"},
+		{Status: 302, Model: "x"},
+		{Status: 199, Model: "x"},
 		{Model: "x"}, // no status: not a call the gateway answered
 	} {
 		if _, ok := answeredCallLine(bad, now); ok {
 			t.Fatalf("%+v was logged as answered", bad)
 		}
+	}
+}
+
+// A key whose repeats wait to be reported survives the map's cleanup, so
+// the next line still says how many came in between; and a new key beyond
+// callLogMost is held, so a client changing its key every request can't
+// grow the map or fill the log.
+func TestCallLogKeepsSkippedAndCapsKeys(t *testing.T) {
+	resetCallLogs(t)
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	c := Call{Agent: "logtest", Model: "answered-m", Provider: "logp", Status: 200, Millis: 10}
+	if _, ok := answeredCallLine(c, now); !ok {
+		t.Fatal("the first answer wasn't logged")
+	}
+	for i := range 5 {
+		answeredCallLine(c, now.Add(time.Duration(i+1)*time.Second))
+	}
+	at := now.Add(30 * time.Second)
+	for i := range callLogMost + 20 {
+		answeredCallLine(Call{Agent: "fill" + strconv.Itoa(i), Model: "m", Provider: "p", Status: 200}, at)
+	}
+	answeredLog.Lock()
+	n := len(answeredLog.last)
+	answeredLog.Unlock()
+	if n > callLogMost {
+		t.Fatalf("the log holds %d keys, over callLogMost %d", n, callLogMost)
+	}
+	line, ok := answeredCallLine(c, now.Add(time.Minute+time.Second))
+	if !ok || !strings.Contains(line, "and 5 times more like it") {
+		t.Fatalf("the waiting count was lost in cleanup: %v %q", ok, line)
+	}
+	// a clock that went back doesn't hold the key for good
+	before := now.Add(-time.Hour)
+	if _, ok := answeredCallLine(c, before); !ok {
+		t.Fatal("a time before the last line held the key")
 	}
 }

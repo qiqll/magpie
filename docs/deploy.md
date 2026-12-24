@@ -357,9 +357,10 @@ journalctl -u magpie2 -n 30 --no-pager
 - 经反向代理对外时加 `Environment=MAGPIE_WEB_URL=<外部地址>`，打印的链接才对。
 - `magpie daemon status/restart` 只管用户单元，管不到它；用
   `systemctl restart magpie2`、`journalctl -u magpie2 -f`。
-- `journalctl -u magpie2 -f` 里每个请求一行：成功的 `gateway: … succeeded: 200 after …`、
-  失败的 `gateway: … failed: …`；同一 agent、provider、模型、状态一分钟内只记一行，
-  期间的重复次数并到下一行。不需要 `MAGPIE_DEBUG`（它把每条请求的原始格式都打出来）。
+- `journalctl -u magpie2 -f` 里每次调用记一行：成功的 `gateway: … succeeded: 200 after …`、
+  失败的 `gateway: … failed: …`。同一 agent、provider、模型、状态的重复调用（失败另按错误
+  内容区分）一分钟内只记一行，期间的次数并到该 key 的下一行；一分钟内超过 256 个 key 时，
+  新 key 不再记。不需要 `MAGPIE_DEBUG`（它把每条请求的原始格式都打出来）。
 
 页面打开后按第 2 节准备：供应商、控制台密钥都要在**这一套**的页面里重新做，
 第一套里的不会带过来。

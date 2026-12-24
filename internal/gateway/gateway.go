@@ -832,13 +832,15 @@ func (s *Server) record(c Call) {
 		c = withoutText(c)
 	}
 	s.mu.Lock()
-	if hide {
-		s.forgetRingText()
-	}
-	s.calls++
-	c.ID = s.calls
-	s.recent = keepRecent(s.recent, c)
-	s.mu.Unlock()
+	func() {
+		defer s.mu.Unlock()
+		if hide {
+			s.forgetRingText()
+		}
+		s.calls++
+		c.ID = s.calls
+		s.recent = keepRecent(s.recent, c)
+	}()
 	// Logged once the ring is let go: the line waits on the log's file, and
 	// no other request waits behind it for this one's place in the ring.
 	if s.debug {
@@ -888,7 +890,7 @@ func failedCallLine(c Call, now time.Time) (string, bool) {
 // within callLogEvery is counted into the next line, as a failure's is,
 // so a client asking in a loop can't fill the log.
 func answeredCallLine(c Call, now time.Time) (string, bool) {
-	if c.Status < 200 || c.Status >= 400 || c.Error != "" {
+	if c.Status < 200 || c.Status >= 300 || c.Error != "" {
 		return "", false
 	}
 	key := c.Agent + "|" + c.Provider + "|" + c.Model + "|" + strconv.Itoa(c.Status)
@@ -921,29 +923,52 @@ type callLog struct {
 	last map[string]callSeen
 }
 
+// callLogMost is the most keys a callLog keeps at once. A key that comes
+// in while that many are held is not logged or counted until one lets go,
+// so a client changing its User-Agent (or anything else in the key) every
+// request can neither grow the map without bound nor fill the log.
+const callLogMost = 256
+
 // due reports whether key's line may be written at now, and how many
-// times it came in since its last line.
+// times it came in since its last line. A time before seen.at counts as
+// over, so a clock that goes back doesn't hold a key for good.
 func (l *callLog) due(key string, now time.Time) (skipped int, ok bool) {
 	l.Lock()
 	defer l.Unlock()
 	if l.last == nil {
 		l.last = map[string]callSeen{}
 	}
-	seen := l.last[key]
-	if !seen.at.IsZero() && now.Sub(seen.at) < callLogEvery {
-		seen.skipped++
-		l.last[key] = seen
-		return 0, false
+	seen, had := l.last[key]
+	if had {
+		if d := now.Sub(seen.at); d >= 0 && d < callLogEvery {
+			seen.skipped++
+			l.last[key] = seen
+			return 0, false
+		}
+		l.last[key] = callSeen{at: now}
+		return seen.skipped, true
 	}
-	if len(l.last) >= 256 {
-		for k, v := range l.last {
-			if now.Sub(v.at) >= callLogEvery {
-				delete(l.last, k)
-			}
+	if len(l.last) >= callLogMost {
+		l.prune(now)
+		if len(l.last) >= callLogMost {
+			return 0, false
 		}
 	}
 	l.last[key] = callSeen{at: now}
-	return seen.skipped, true
+	return 0, true
+}
+
+// prune lets go of keys whose window is over: one with nothing left to
+// report at once, and any at all after callLogEvery×10 (so a key that
+// never comes back can't stay for good, and one whose repeats wait to be
+// reported keeps them for the next line).
+func (l *callLog) prune(now time.Time) {
+	for k, v := range l.last {
+		d := now.Sub(v.at)
+		if d < 0 || d >= 10*callLogEvery || (d >= callLogEvery && v.skipped == 0) {
+			delete(l.last, k)
+		}
+	}
 }
 
 var failedLog callLog

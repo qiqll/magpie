@@ -3966,8 +3966,9 @@ cached. Clicked, one opens the Requests tab at that period.
 
 The *Gateway* tab in the app has this as copy buttons and ready-made
 snippets (shell, curl, Python, Node) for each API, the list of model ids,
-and the recent calls; every call is logged as one line (an answered call and
-a failed one alike), and `MAGPIE_DEBUG=1` logs every call to the terminal.
+and the recent calls; every call is logged as one line (a repeat within a minute
+is counted into the next line), and `MAGPIE_DEBUG=1` prints every call in its raw
+form instead.
 
 **Claude Code** gets `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and the
 model variables in the `env` block of `settings.json`; picking a native
