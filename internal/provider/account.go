@@ -62,8 +62,9 @@ type Account struct {
 	// logins_on.go): the access token to run the agent's binary with.
 	token func(ctx context.Context) (string, error)
 
-	// standIn is a saved Claude account served in the place of Claude
-	// Code's own while Claude Code is signed out (claude_dirs.go).
+	// standIn is a saved account served in the place of the agent's own
+	// while the agent is signed out: Claude's (claude_dirs.go), or a
+	// Codex one kept access token only (codex_access_only.go).
 	standIn bool
 
 	// off is an account the user turned off, made only for a test sent
@@ -989,14 +990,27 @@ type refreshRefused string
 
 func (e refreshRefused) Error() string { return string(e) }
 
-// refreshFailed is a refresh that didn't go through: refused when the vendor
-// turned the token down (400 invalid_grant, 401), a hiccup otherwise — a 403
-// is as likely a proxy or bot check in the way as the vendor's answer.
-func refreshFailed(status int, agent, msg string) error {
-	if status == http.StatusBadRequest || status == http.StatusUnauthorized {
-		return refreshRefused(msg)
+// codexRefreshFailed is a ChatGPT refresh answered with no new token:
+// refused only by Codex's own rule (codexRefreshGone: a 400 invalid_grant,
+// refresh_token_expired, _reused or _invalidated, or a 401 with OpenAI's
+// code in it), a hiccup otherwise, which may go through next time. Any 400
+// or 401 used to be a refusal, so a 400 with another code, or a proxy's
+// 401 page, marked the account signed out ("sign-in has expired") while
+// its refresh token was good: the JSON exported from magpie refreshed
+// elsewhere (AAAblwzw on X). A 403 is as likely a proxy or bot check in
+// the way as OpenAI's answer.
+func codexRefreshFailed(status int, b []byte) error {
+	if status != http.StatusOK && codexRefreshGone(status, b) {
+		// refused for good, by Codex's own rule (#4308)
+		return codexRefreshGoneError{refreshRefused("Codex is signed out (token refresh failed); sign in to this account again")}
 	}
-	return fmt.Errorf("%s token refresh failed (HTTP %d)", agent, status)
+	if status == http.StatusOK {
+		return errors.New("Codex token refresh: the answer had no access token")
+	}
+	if code := codexRefreshCode(b); code != "" && len(code) <= 64 {
+		return fmt.Errorf("Codex token refresh failed (HTTP %d, %s)", status, code)
+	}
+	return fmt.Errorf("Codex token refresh failed (HTTP %d)", status)
 }
 
 // Accounts lists the signed-in agents as providers.
@@ -1150,7 +1164,7 @@ func codexAccount(home string) (Provider, bool) {
 	b, _, err := readCodexLogin(dir, false)
 	var a codexAuth
 	if err != nil || json.Unmarshal(b, &a) != nil || a.Tokens.AccessToken == "" || a.AuthMode == "apikey" {
-		return Provider{}, false
+		return codexStandInAccount()
 	}
 	id := jwtClaims(a.Tokens.IDToken)
 	acct := &Account{Agent: "codex", Stream: true,
@@ -1166,6 +1180,12 @@ func codexAccount(home string) (Provider, bool) {
 	acct.renew = func(ctx context.Context, stale string) (string, string, error) {
 		return codexTokenRenewing(ctx, dir, stale)
 	}
+	return codexProvider(acct), true
+}
+
+// codexProvider is the Codex provider of acct: Codex's own sign-in, or
+// the saved account in its place (codexStandInAccount).
+func codexProvider(acct *Account) Provider {
 	acct.body = codexBody
 	acct.models = catalog.Codex
 	acct.listedOnly = true
@@ -1179,7 +1199,7 @@ func codexAccount(home string) (Provider, bool) {
 		ms = codexPoolModels(ms)
 		return ms, catalog.SaveLive("codex", CodexBase, ms)
 	}
-	return Provider{ID: "codex", Name: "Codex", Icon: "codex-color", Responses: CodexBase, Website: "https://chatgpt.com/codex", Account: acct}, true
+	return Provider{ID: "codex", Name: "Codex", Icon: "codex-color", Responses: CodexBase, Website: "https://chatgpt.com/codex", Account: acct}
 }
 
 // codexToken returns a usable access token for the Codex home dir,
@@ -1223,6 +1243,16 @@ func CodexSignInAsKept() (tok, accountID string, err error) {
 // refreshed meanwhile by Codex or another request, which is returned
 // instead: its refresh token is the one spent already.
 func codexTokenRenewing(ctx context.Context, dir, stale string) (tok, accountID string, err error) {
+	if stale == "" {
+		// nearly every ask: a token with time left is taken as it is, with
+		// no lock, which another request may hold through a refresh and
+		// which is a file of its own (#11204). The sign-in is only ever
+		// replaced whole (writePrivate)
+		var a codexAuth
+		if b, _, err := readCodexLogin(dir, false); err == nil && json.Unmarshal(b, &a) == nil && codexTokenGood(a.Tokens.AccessToken) {
+			return a.Tokens.AccessToken, codexAccountID(a), nil
+		}
+	}
 	codexMu.Lock()
 	defer codexMu.Unlock()
 	// a refresh asked for: the store's own, not a kept read
@@ -1233,7 +1263,7 @@ func codexTokenRenewing(ctx context.Context, dir, stale string) (tok, accountID 
 			if a.Tokens.AccessToken != stale {
 				return a.Tokens.AccessToken, codexAccountID(a), nil
 			}
-		} else if exp, _ := jwtClaims(a.Tokens.AccessToken)["exp"].(float64); exp == 0 || time.Until(time.Unix(int64(exp), 0)) > 5*time.Minute {
+		} else if codexTokenGood(a.Tokens.AccessToken) {
 			return a.Tokens.AccessToken, codexAccountID(a), nil
 		} else if st.keychain {
 			// about to be refreshed: the store's own, not a kept read,
@@ -1241,7 +1271,7 @@ func codexTokenRenewing(ctx context.Context, dir, stale string) (tok, accountID 
 			b, st, err = readCodexLogin(dir, true)
 			a = codexAuth{}
 			if err == nil && json.Unmarshal(b, &a) == nil && a.Tokens.AccessToken != "" {
-				if exp, _ := jwtClaims(a.Tokens.AccessToken)["exp"].(float64); exp == 0 || time.Until(time.Unix(int64(exp), 0)) > 5*time.Minute {
+				if codexTokenGood(a.Tokens.AccessToken) {
 					return a.Tokens.AccessToken, codexAccountID(a), nil
 				}
 			}
@@ -1299,6 +1329,16 @@ func codexTokenRenewing(ctx context.Context, dir, stale string) (tok, accountID 
 		}
 	}
 	return tok, accountID, nil
+}
+
+// codexTokenGood says an access token has more than five minutes left, or
+// doesn't say when it runs out: sent as it is, not refreshed first.
+func codexTokenGood(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	exp, _ := jwtClaims(tok)["exp"].(float64)
+	return exp == 0 || time.Until(time.Unix(int64(exp), 0)) > 5*time.Minute
 }
 
 // codexAccountID is the ChatGPT account a sign-in's requests name.
@@ -1386,12 +1426,7 @@ func codexRefresh(ctx context.Context, raw map[string]any, reason string) (strin
 		RefreshToken string `json:"refresh_token"`
 	}
 	if res.StatusCode != 200 || json.Unmarshal(b, &fresh) != nil || fresh.AccessToken == "" {
-		err := refreshFailed(res.StatusCode, "Codex", "Codex is signed out (token refresh failed); sign in to this account again")
-		if res.StatusCode != 200 && codexRefreshGone(res.StatusCode, b) {
-			// refused for good, by Codex's own rule (#4308)
-			err = codexRefreshGoneError{err}
-		}
-		return "", err
+		return "", codexRefreshFailed(res.StatusCode, b)
 	}
 	toks["access_token"] = fresh.AccessToken
 	if fresh.IDToken != "" {
