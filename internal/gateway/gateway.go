@@ -832,16 +832,20 @@ func (s *Server) record(c Call) {
 		c = withoutText(c)
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if hide {
 		s.forgetRingText()
 	}
 	s.calls++
 	c.ID = s.calls
 	s.recent = keepRecent(s.recent, c)
+	s.mu.Unlock()
+	// Logged once the ring is let go: the line waits on the log's file, and
+	// no other request waits behind it for this one's place in the ring.
 	if s.debug {
 		log.Printf("%s %s → %s (%s→%s) %d %dms %s", c.Model, c.Provider, c.Provider, c.From, c.To, c.Status, c.Millis, c.Error)
 	} else if line, ok := failedCallLine(c, time.Now()); ok {
+		log.Print(line)
+	} else if line, ok := answeredCallLine(c, time.Now()); ok {
 		log.Print(line)
 	}
 }
@@ -852,7 +856,7 @@ func (s *Server) record(c Call) {
 // report that came with app.log had no trace of it (wjh66 on Discord:
 // Codex's "error decoding response body" after "reconnecting 5/5", and
 // nothing in the log about the turns). The same failure again within
-// failedLogEvery is counted, not logged again, so a client asking in a
+// callLogEvery is counted, not logged again, so a client asking in a
 // loop can't fill the log.
 func failedCallLine(c Call, now time.Time) (string, bool) {
 	if c.Status < 400 && c.Error == "" {
@@ -863,47 +867,87 @@ func failedCallLine(c Call, now time.Time) (string, bool) {
 		said = string(r[:300]) + "…"
 	}
 	key := c.Agent + "|" + c.Provider + "|" + c.Model + "|" + strconv.Itoa(c.Status) + "|" + said
-	failedLog.Lock()
-	defer failedLog.Unlock()
-	if failedLog.last == nil {
-		failedLog.last = map[string]failedSeen{}
-	}
-	seen := failedLog.last[key]
-	if !seen.at.IsZero() && now.Sub(seen.at) < failedLogEvery {
-		seen.skipped++
-		failedLog.last[key] = seen
+	skipped, ok := failedLog.due(key, now)
+	if !ok {
 		return "", false
 	}
-	if len(failedLog.last) >= 256 {
-		for k, v := range failedLog.last {
-			if now.Sub(v.at) >= failedLogEvery {
-				delete(failedLog.last, k)
-			}
-		}
-	}
-	failedLog.last[key] = failedSeen{at: now}
 	agent := cmp.Or(c.Agent, "a client")
 	line := fmt.Sprintf("gateway: %s's call to %s on %s failed: %d after %s: %s",
 		agent, cmp.Or(c.Model, "(no model)"), cmp.Or(c.Provider, "(none)"), c.Status,
 		(time.Duration(c.Millis) * time.Millisecond).Round(time.Millisecond), cmp.Or(said, "(nothing said)"))
-	if seen.skipped > 0 {
-		line += fmt.Sprintf(" (and %d times more like it since the last line)", seen.skipped)
+	if skipped > 0 {
+		line += fmt.Sprintf(" (and %d times more like it since the last line)", skipped)
 	}
 	return line, true
 }
 
-// failedLogEvery is how often the same failure is logged at most.
-const failedLogEvery = time.Minute
+// answeredCallLine is the app.log line of a call that was answered: its
+// agent, model, provider, status and how long it took. It is the one line
+// a successful call leaves, so a service's log shows the requests it
+// served and not only the ones that failed (T-401). The same call again
+// within callLogEvery is counted into the next line, as a failure's is,
+// so a client asking in a loop can't fill the log.
+func answeredCallLine(c Call, now time.Time) (string, bool) {
+	if c.Status < 200 || c.Status >= 400 || c.Error != "" {
+		return "", false
+	}
+	key := c.Agent + "|" + c.Provider + "|" + c.Model + "|" + strconv.Itoa(c.Status)
+	skipped, ok := answeredLog.due(key, now)
+	if !ok {
+		return "", false
+	}
+	agent := cmp.Or(c.Agent, "a client")
+	line := fmt.Sprintf("gateway: %s's call to %s on %s succeeded: %d after %s",
+		agent, cmp.Or(c.Model, "(no model)"), cmp.Or(c.Provider, "(none)"), c.Status,
+		(time.Duration(c.Millis) * time.Millisecond).Round(time.Millisecond))
+	if skipped > 0 {
+		line += fmt.Sprintf(" (and %d times more like it since the last line)", skipped)
+	}
+	return line, true
+}
 
-type failedSeen struct {
+// callLogEvery is how often the same failure or answer is logged at most.
+const callLogEvery = time.Minute
+
+type callSeen struct {
 	at      time.Time
 	skipped int
 }
 
-var failedLog struct {
+// callLog counts the calls of each key that came within callLogEvery of
+// the last line written for it.
+type callLog struct {
 	sync.Mutex
-	last map[string]failedSeen
+	last map[string]callSeen
 }
+
+// due reports whether key's line may be written at now, and how many
+// times it came in since its last line.
+func (l *callLog) due(key string, now time.Time) (skipped int, ok bool) {
+	l.Lock()
+	defer l.Unlock()
+	if l.last == nil {
+		l.last = map[string]callSeen{}
+	}
+	seen := l.last[key]
+	if !seen.at.IsZero() && now.Sub(seen.at) < callLogEvery {
+		seen.skipped++
+		l.last[key] = seen
+		return 0, false
+	}
+	if len(l.last) >= 256 {
+		for k, v := range l.last {
+			if now.Sub(v.at) >= callLogEvery {
+				delete(l.last, k)
+			}
+		}
+	}
+	l.last[key] = callSeen{at: now}
+	return seen.skipped, true
+}
+
+var failedLog callLog
+var answeredLog callLog
 
 // recentMost is how many calls the Recent-calls ring keeps.
 const recentMost = 40
