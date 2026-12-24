@@ -156,6 +156,12 @@ type QuotaWindow struct {
 	// starts again, so a sum over accounts counts it as nothing left
 	// (#4791).
 	HeldBy string `json:"heldBy,omitempty"`
+	// Unstarted is set on the 5-hour window magpie made up for one
+	// /wham/usage left out because it hasn't started yet
+	// (codexShownWindows): not a window the vendor told, so
+	// codexSeenFiveHour doesn't take it for one seen before and quota
+	// history keeps no point for it.
+	Unstarted bool `json:"unstarted,omitempty"`
 	// matches further scopes pools whose membership isn't one model word.
 	matches func(string) bool
 	// models and notModels are the lists a plugin's window named matches
@@ -1198,7 +1204,11 @@ func codexSubscriptionUsage(ctx context.Context, dir, user string) SubscriptionQ
 	var left *float64
 	q.Plan, q.Windows, q.Resets, q.Balance, left, q.Held, err = codexWindowsLeftRenewing(ctx, token, accountID, renew)
 	if err == nil {
-		q.Windows = codexShownWindows(user, q.Plan, q.Windows)
+		plan := q.Plan
+		if plan == "" {
+			plan = savedLoginPlan("codex", user)
+		}
+		q.Windows = codexShownWindows(user, plan, q.Windows)
 		noteWeekCredits(user, q.Windows, q.Resets, left, time.Now())
 	}
 	if b, _, rerr := readCodexLogin(dir, false); rerr == nil {
@@ -1286,12 +1296,12 @@ func codexWindowsLeft(ctx context.Context, token, accountID string) (plan string
 
 // codexWeeklyOnlyPlan says whether plan's Codex allowance has only a
 // weekly window: Pro (prolite, pro, promax) and the *_prolite plans
-// (self_serve_business_prolite, rosalind_academic_prolite). OpenAI's
-// limits say Pro and Business Premium have no 5-hour limit; the real Pro
-// answer (realCodexUsage) has the weekly window alone. Any other plan has
-// both, the 5-hour one starting on the account's first request after the
-// last one ends (codex_warmup.go: a Codex window starts at the account's
-// first request after it resets, not at the reset).
+// (self_serve_business_prolite). OpenAI's limits say Pro and Business
+// Premium have no 5-hour limit; the real Pro answer (realCodexUsage) has
+// the weekly window alone. Any other plan has both, the 5-hour one
+// starting on the account's first request after the last one ends
+// (codex_warmup.go: a Codex window starts at the account's first request
+// after it resets, not at the reset).
 func codexWeeklyOnlyPlan(plan string) bool {
 	plan = strings.ToLower(strings.TrimSpace(plan))
 	return plan == "pro" || plan == "promax" || strings.HasSuffix(plan, "prolite")
@@ -1318,13 +1328,13 @@ func codexShownWindows(user, plan string, ws []QuotaWindow) []QuotaWindow {
 	if slices.ContainsFunc(ws, codexFiveHour) {
 		return ws
 	}
-	if !slices.ContainsFunc(ws, func(w QuotaWindow) bool { return w.Span >= 24*time.Hour }) {
+	if !slices.ContainsFunc(ws, func(w QuotaWindow) bool { return windowSpan(w) >= 24*time.Hour }) {
 		return ws // no week: not a whole reading, or an account with none
 	}
 	if !codexSeenFiveHour(user) {
 		return ws
 	}
-	five := QuotaWindow{Name: "5 hours", Span: 5 * time.Hour}
+	five := QuotaWindow{Name: "5 hours", Span: 5 * time.Hour, Unstarted: true}
 	for _, w := range ws {
 		if w.Credits {
 			five.Credits = true
@@ -1336,20 +1346,24 @@ func codexShownWindows(user, plan string, ws []QuotaWindow) []QuotaWindow {
 
 // codexSeenFiveHour says whether user's Codex account was read with a
 // 5-hour window before: in its last reading kept in memory or on disk, or
-// in its quota history (kept 45 days).
+// in its quota history (kept 45 days). A window magpie made up
+// (QuotaWindow.Unstarted) is not one the vendor told, so it doesn't count.
 func codexSeenFiveHour(user string) bool {
 	if user == "" {
 		return false
 	}
 	key := strings.ToLower(user)
+	seen := func(ws []QuotaWindow) bool {
+		return slices.ContainsFunc(ws, func(w QuotaWindow) bool { return codexFiveHour(w) && !w.Unstarted })
+	}
 	c := &loginUsageCache
 	c.Lock()
-	if e, ok := c.m["codex/"+key]; ok && (slices.ContainsFunc(e.q.Windows, codexFiveHour) || slices.ContainsFunc(e.read.Windows, codexFiveHour)) {
+	if e, ok := c.m["codex/"+key]; ok && (seen(e.q.Windows) || seen(e.read.Windows)) {
 		c.Unlock()
 		return true
 	}
 	c.Unlock()
-	if q, ok := lastReading("codex/" + key); ok && slices.ContainsFunc(q.Windows, codexFiveHour) {
+	if q, ok := lastReading("codex/" + key); ok && seen(q.Windows) {
 		return true
 	}
 	return quotaHistHasWindow("codex", key, "5 hours")
