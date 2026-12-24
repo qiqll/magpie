@@ -556,6 +556,7 @@ func loginQuota(ctx context.Context, l Login) SubscriptionQuota {
 				q.Plan = plan
 			}
 			if err == nil {
+				q.Windows = codexShownWindows(l.User, q.Plan, q.Windows)
 				noteWeekCredits(l.User, q.Windows, q.Resets, left, time.Now())
 			}
 			q.Until = codexUntil(codexLoginAuth(l), time.Now())

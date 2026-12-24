@@ -296,6 +296,14 @@ func (h quotaHist) prune(now time.Time) {
 
 func quotaHistKey(provider, user string) string { return provider + "|" + strings.ToLower(user) }
 
+// quotaHistHasWindow says whether the history kept for provider's account
+// user has any point for the window named name.
+func quotaHistHasWindow(provider, user, name string) bool {
+	quotaHistMu.Lock()
+	defer quotaHistMu.Unlock()
+	return len(heldQuotaHist()[quotaHistKey(provider, user)][name]) > 0
+}
+
 // noteQuotaHistory keeps what each window among qs says, at when it was
 // read (ReadAt), or now: a reading handed back again from a cache (a
 // Claude account's, kept until Claude Code tells it again) keeps its time

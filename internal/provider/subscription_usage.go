@@ -1198,6 +1198,7 @@ func codexSubscriptionUsage(ctx context.Context, dir, user string) SubscriptionQ
 	var left *float64
 	q.Plan, q.Windows, q.Resets, q.Balance, left, q.Held, err = codexWindowsLeftRenewing(ctx, token, accountID, renew)
 	if err == nil {
+		q.Windows = codexShownWindows(user, q.Plan, q.Windows)
 		noteWeekCredits(user, q.Windows, q.Resets, left, time.Now())
 	}
 	if b, _, rerr := readCodexLogin(dir, false); rerr == nil {
@@ -1281,6 +1282,77 @@ func codexWindowsLeft(ctx context.Context, token, accountID string) (plan string
 		}
 	}
 	return data.PlanType, out, resets, credits, left, codexHeld(data), nil
+}
+
+// codexWeeklyOnlyPlan says whether plan's Codex allowance has only a
+// weekly window: Pro (prolite, pro, promax) and the *_prolite plans
+// (self_serve_business_prolite, rosalind_academic_prolite). OpenAI's
+// limits say Pro and Business Premium have no 5-hour limit; the real Pro
+// answer (realCodexUsage) has the weekly window alone. Any other plan has
+// both, the 5-hour one starting on the account's first request after the
+// last one ends (codex_warmup.go: a Codex window starts at the account's
+// first request after it resets, not at the reset).
+func codexWeeklyOnlyPlan(plan string) bool {
+	plan = strings.ToLower(strings.TrimSpace(plan))
+	return plan == "pro" || plan == "promax" || strings.HasSuffix(plan, "prolite")
+}
+
+// codexFiveHour says whether w is the account's 5-hour window.
+func codexFiveHour(w QuotaWindow) bool { return w.Span == 5*time.Hour || w.Name == "5 hours" }
+
+// codexShownWindows is ws of user's Codex account, read with plan from
+// /wham/usage, with the 5-hour window added as not started when the
+// reading leaves it out. An idle account's answer can have the weekly
+// window alone, the 5-hour one not started yet (primary_window weekly,
+// secondary_window null), the shape a plan with no 5-hour window sends
+// too (the real Pro answer, realCodexUsage); the card then showed no
+// 5-hour window at all until a request started one. A plan without one is
+// left as read. Another plan keeps the 5-hour window only when this
+// account had one before (its last reading or its quota history), as
+// Claude's claudeNoFiveHour does, so one never seen with a 5-hour window
+// gets none made up.
+func codexShownWindows(user, plan string, ws []QuotaWindow) []QuotaWindow {
+	if len(ws) == 0 || codexWeeklyOnlyPlan(plan) {
+		return ws
+	}
+	if slices.ContainsFunc(ws, codexFiveHour) {
+		return ws
+	}
+	if !slices.ContainsFunc(ws, func(w QuotaWindow) bool { return w.Span >= 24*time.Hour }) {
+		return ws // no week: not a whole reading, or an account with none
+	}
+	if !codexSeenFiveHour(user) {
+		return ws
+	}
+	five := QuotaWindow{Name: "5 hours", Span: 5 * time.Hour}
+	for _, w := range ws {
+		if w.Credits {
+			five.Credits = true
+			break
+		}
+	}
+	return append([]QuotaWindow{five}, ws...)
+}
+
+// codexSeenFiveHour says whether user's Codex account was read with a
+// 5-hour window before: in its last reading kept in memory or on disk, or
+// in its quota history (kept 45 days).
+func codexSeenFiveHour(user string) bool {
+	if user == "" {
+		return false
+	}
+	key := strings.ToLower(user)
+	c := &loginUsageCache
+	c.Lock()
+	if e, ok := c.m["codex/"+key]; ok && (slices.ContainsFunc(e.q.Windows, codexFiveHour) || slices.ContainsFunc(e.read.Windows, codexFiveHour)) {
+		c.Unlock()
+		return true
+	}
+	c.Unlock()
+	if q, ok := lastReading("codex/" + key); ok && slices.ContainsFunc(q.Windows, codexFiveHour) {
+		return true
+	}
+	return quotaHistHasWindow("codex", key, "5 hours")
 }
 
 // codexGoesOnCredits reports whether the ChatGPT account goes on past its
