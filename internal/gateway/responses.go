@@ -1791,6 +1791,10 @@ type responsesDecoder struct {
 	// output_index: an upstream whose ids change per event (Copilot's)
 	// does the same item done by another (#2974)
 	addedID map[int]string
+	// echoReasoning and echoTier: the reply's own reasoning echo and
+	// service tier, as the last event that named each said them (Result)
+	echoReasoning json.RawMessage
+	echoTier      string
 }
 
 // rCall is a function_call item added before its arguments came (#3985):
@@ -1968,6 +1972,8 @@ func (d *responsesDecoder) decode(data string, emit func(Event)) error {
 			Model             string          `json:"model"`
 			Status            string          `json:"status"`
 			Usage             json.RawMessage `json:"usage"`
+			Reasoning         json.RawMessage `json:"reasoning"`
+			ServiceTier       any             `json:"service_tier"`
 			IncompleteDetails *struct {
 				Reason string `json:"reason"`
 			} `json:"incomplete_details"`
@@ -1988,6 +1994,15 @@ func (d *responsesDecoder) decode(data string, emit func(Event)) error {
 			emit(e)
 		}
 		return nil
+	}
+	// the reply's own reasoning echo and service tier, as last said: OpenAI's
+	// response.created carries them already, and a relay may cut the response
+	// object its terminal event repeats down to its id and usage
+	if r := rawReasoningEcho(ev.Response.Reasoning); r != nil {
+		d.echoReasoning = r
+	}
+	if t, _ := ev.Response.ServiceTier.(string); t != "" {
+		d.echoTier = t
 	}
 	switch ev.Type {
 	case "response.created":
@@ -2144,7 +2159,8 @@ func (d *responsesDecoder) decode(data string, emit func(Event)) error {
 			}
 		}
 		emit(Event{Kind: KStop, Stop: stop})
-		emit(Event{Kind: KUsage, Usage: responsesUsage(ev.Response.Usage)})
+		emit(Event{Kind: KUsage, Usage: responsesUsage(ev.Response.Usage),
+			Reasoning: d.echoReasoning, ServiceTier: d.echoTier})
 	case "error":
 		d.endCall(emit)
 		msg := ev.Message
@@ -2162,6 +2178,18 @@ func (d *responsesDecoder) decode(data string, emit func(Event)) error {
 		emit(Event{Kind: KError, Text: cmp.Or(msg, streamErrorText(data)), Code: code, Status: status, Said: said, Resets: saidResets(data, time.Now())})
 	}
 	return nil
+}
+
+// rawReasoningEcho is a Responses reply's reasoning object as it came, or
+// nil when it named none of its own: null, a string or anything else that
+// isn't a JSON object is left out, so a reply never carries a reasoning
+// field the upstream didn't write.
+func rawReasoningEcho(raw json.RawMessage) json.RawMessage {
+	r := bytes.TrimSpace(raw)
+	if len(r) == 0 || r[0] != '{' || !json.Valid(r) {
+		return nil
+	}
+	return r
 }
 
 // requestRefused is 400 and the vendor's error, as {"error":{…}}, when a
@@ -2600,6 +2628,12 @@ func (e *responsesEncoder) finish() {
 	res := e.col.finish()
 	status, typ := "completed", "response.completed"
 	extra := map[string]any{"usage": res.Usage.responses(), "incomplete_details": nil}
+	if r := rawReasoningEcho(res.Reasoning); r != nil {
+		extra["reasoning"] = r
+	}
+	if res.ServiceTier != "" {
+		extra["service_tier"] = res.ServiceTier
+	}
 	if res.Stop == "length" || res.Stop == "filter" {
 		status, typ = "incomplete", "response.incomplete"
 		reason := "max_output_tokens"
@@ -2701,9 +2735,18 @@ func renderResponses(res Result, model string, named map[string]nsTool) []byte {
 		status, incomplete = "incomplete", map[string]any{"reason": "content_filter"}
 	}
 	phaseOutput(output, status == "completed")
-	b, _ := json.Marshal(map[string]any{"id": id, "object": "response", "created_at": time.Now().Unix(), "status": status,
+	out := map[string]any{"id": id, "object": "response", "created_at": time.Now().Unix(), "status": status,
 		"model": model, "output": output, "usage": res.Usage.responses(), "incomplete_details": incomplete,
-		"parallel_tool_calls": true, "tool_choice": "auto", "tools": []any{}, "error": nil})
+		"parallel_tool_calls": true, "tool_choice": "auto", "tools": []any{}, "error": nil}
+	// the upstream's own reasoning echo and service tier go back as they
+	// came: the effort that took effect, which the client asked to know
+	if r := rawReasoningEcho(res.Reasoning); r != nil {
+		out["reasoning"] = r
+	}
+	if res.ServiceTier != "" {
+		out["service_tier"] = res.ServiceTier
+	}
+	b, _ := json.Marshal(out)
 	return b
 }
 

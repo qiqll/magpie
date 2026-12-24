@@ -534,6 +534,10 @@ type Event struct {
 	// StopDetails: Anthropic's stop_details, what its classifier said of
 	// a refusal (#1768), carried to the client as it came
 	StopDetails json.RawMessage
+	// Reasoning and ServiceTier: the upstream reply's own reasoning echo
+	// (Result.Reasoning) and service tier, when its last event said them
+	Reasoning   json.RawMessage
+	ServiceTier string
 	// Estimated: the vendor's estimated_tokens on an empty thinking_delta,
 	// its live progress beat during a long think (#5390); nil when the
 	// delta carried none
@@ -783,6 +787,18 @@ type Result struct {
 	Usage            Usage
 	SafeguardResults json.RawMessage
 	StopDetails      json.RawMessage
+	// Reasoning is the upstream reply's own reasoning echo: the effort,
+	// summary, context and mode it says it applied. OpenAI's Responses
+	// reply carries it (official Codex's: {"effort":"high","summary":
+	// "detailed","context":"all_turns","mode":"standard"}, whether or not
+	// the request asked for all of those), and a translated Responses reply
+	// gives it back as it came, so a client can see the effort that took
+	// effect rather than the one it asked for (magpie #10878: persistent
+	// went as disabled). Empty when the upstream said none.
+	Reasoning json.RawMessage
+	// ServiceTier is the tier the upstream reply says it served the request
+	// at, as it came, when it said one.
+	ServiceTier string
 }
 
 // collector assembles a Result from events. Encoders use the same logic to
@@ -923,6 +939,12 @@ func (c *collector) add(ev Event) {
 		c.res.Usage.add(Usage{RequestID: ev.RequestID})
 		if ev.Model != "" {
 			c.res.Model = ev.Model // another model went on with the reply
+		}
+		if r := rawReasoningEcho(ev.Reasoning); r != nil {
+			c.res.Reasoning = r
+		}
+		if ev.ServiceTier != "" {
+			c.res.ServiceTier = ev.ServiceTier
 		}
 	case KError:
 		c.err, c.errStatus, c.errCode, c.errSaid, c.errResets = ev.Text, ev.Status, ev.Code, ev.Said, ev.Resets
