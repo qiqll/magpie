@@ -111,7 +111,7 @@ func metaBackend(t *testing.T) *metaHeard {
 // routing group it named the group there: text the user typed, sent on to
 // ChatGPT with every turn. Each try names the model it asks for now, the
 // header and the body alike, and nothing else of the metadata changes.
-func TestTurnMetadataNamesTheModelAsked(t *testing.T) {
+func TestCodexMainTurnMetadataNamesTheModelAsked(t *testing.T) {
 	for _, path := range []string{CodexPath + "/responses", "/v1/responses"} {
 		t.Run(path, func(t *testing.T) {
 			codexSignedIn(t, "spare@example.com")
@@ -164,7 +164,7 @@ func TestTurnMetadataNamesTheModelAsked(t *testing.T) {
 // On Codex's own sign-in a turn goes as Codex wrote it, whatever its
 // metadata names; one magpie put on another model (a subagent on its
 // lead's) names that one, every other byte of its metadata as it was.
-func TestTurnMetadataOnCodexSignIn(t *testing.T) {
+func TestCodexMainTurnMetadataOnCodexSignIn(t *testing.T) {
 	codexSignedIn(t)
 	heard := metaBackend(t)
 	if err := provider.SetCodexSubagentModel(provider.CodexSubagentLead); err != nil {
@@ -198,7 +198,7 @@ func TestTurnMetadataOnCodexSignIn(t *testing.T) {
 
 // Codex's web.run on a group is searched on a ChatGPT account of it, its
 // metadata naming the model searched on.
-func TestSearchMetadataNamesTheModelAsked(t *testing.T) {
+func TestCodexMainSearchMetadataNamesTheModelAsked(t *testing.T) {
 	codexSignedIn(t, "spare@example.com")
 	var heads []http.Header
 	var models []string

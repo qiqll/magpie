@@ -9,7 +9,7 @@ import (
 
 // A Codex turn holding no agent message, as written or escaped, is told
 // so off a look through its bytes, without walking its input's items.
-func TestHasSealedAgentMessageWalksNoItem(t *testing.T) {
+func TestCodexMainHasSealedAgentMessageWalksNoItem(t *testing.T) {
 	body := largeConversation(provider.Responses, "m", 75_000)
 	if mayBeAgentMessage(body) {
 		t.Skip("the fixture has an ASCII escape")
@@ -30,7 +30,7 @@ func TestHasSealedAgentMessageWalksNoItem(t *testing.T) {
 // An agent message written as \u escapes is still found: the fast look
 // can't rule one out when the body carries an escape that may write a
 // printable ASCII letter.
-func TestHasSealedAgentMessageEscaped(t *testing.T) {
+func TestCodexMainHasSealedAgentMessageEscaped(t *testing.T) {
 	item := `{"type":"agent_message","content":[{"type":"encrypted_content","encrypted_content":"gAAAAABoXyZ_abc"}]}`
 	escaped := strings.Replace(item, "agent_message", "agent_mess\\u0061ge", 1)
 	if !mayBeAgentMessage([]byte(escaped)) {

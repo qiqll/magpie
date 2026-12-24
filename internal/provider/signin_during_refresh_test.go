@@ -109,7 +109,7 @@ func codexAuthOf(t *testing.T, user string) codexAuth {
 // A sign-in made while the old one's refresh is out stays: the refresh's
 // new tokens are dropped and who asked is served with the new sign-in's
 // token.
-func TestSignInDuringARefreshStays(t *testing.T) {
+func TestCodexMainSignInDuringARefreshStays(t *testing.T) {
 	savedCodexAccount(t, fakeJWT(map[string]any{"exp": float64(time.Now().Add(time.Minute).Unix()), "of": "the old sign-in"}))
 	h := holdRefresh(t, false, func() {
 		if err := againCodex("old@example.com", "acct-old"); err != nil {
@@ -133,7 +133,7 @@ func TestSignInDuringARefreshStays(t *testing.T) {
 
 // The same when the refresh is refused: the new sign-in is not marked
 // lapsed, and its token is the answer.
-func TestSignInDuringARefusedRefreshStays(t *testing.T) {
+func TestCodexMainSignInDuringARefusedRefreshStays(t *testing.T) {
 	savedCodexAccount(t, fakeJWT(map[string]any{"exp": float64(time.Now().Add(time.Minute).Unix()), "of": "the old sign-in"}))
 	holdRefresh(t, true, func() {
 		if err := againCodex("old@example.com", "acct-old"); err != nil {
@@ -158,7 +158,7 @@ func TestSignInDuringARefusedRefreshStays(t *testing.T) {
 
 // An account removed while its refresh is out stays removed: what came
 // back is dropped, and the token in hand still serves the one request.
-func TestRemovedDuringARefreshStaysRemoved(t *testing.T) {
+func TestCodexMainRemovedDuringARefreshStaysRemoved(t *testing.T) {
 	savedCodexAccount(t, fakeJWT(map[string]any{"exp": float64(time.Now().Add(time.Minute).Unix()), "of": "the old sign-in"}))
 	holdRefresh(t, false, func() {
 		if err := ForgetLogin("codex", "old@example.com"); err != nil {
@@ -178,7 +178,7 @@ func TestRemovedDuringARefreshStaysRemoved(t *testing.T) {
 
 // A refusal of the sign-in the account still has marks it lapsed as
 // before: the old sign-in is gone and has to be made again.
-func TestRefusedRefreshStillMarksTheAccount(t *testing.T) {
+func TestCodexMainRefusedRefreshStillMarksTheAccount(t *testing.T) {
 	savedCodexAccount(t, fakeJWT(map[string]any{"exp": float64(time.Now().Add(time.Minute).Unix()), "of": "the old sign-in"}))
 	holdRefresh(t, true, nil)
 	if _, _, err := renewSavedLogin(context.Background(), "codex", "old@example.com", false); err == nil {
@@ -192,7 +192,7 @@ func TestRefusedRefreshStillMarksTheAccount(t *testing.T) {
 // The ChatGPT API's own sign-in: signed in to again while the refresh of
 // its old sign-in is out, the account keeps the new sign-in, whatever
 // comes back, and the request goes with it.
-func TestChatGPTAPISignInDuringARefreshStays(t *testing.T) {
+func TestCodexMainChatGPTAPISignInDuringARefreshStays(t *testing.T) {
 	const api = "api@example.com"
 	for _, refused := range []bool{false, true} {
 		name := "refreshed"
@@ -229,7 +229,7 @@ func TestChatGPTAPISignInDuringARefreshStays(t *testing.T) {
 
 // An account kept by an access token alone, whose token ran out and was
 // brought in again meanwhile, isn't marked for the one before.
-func TestAccessOnlyLapseIsOfItsToken(t *testing.T) {
+func TestCodexMainAccessOnlyLapseIsOfItsToken(t *testing.T) {
 	savedCodexAccount(t, fakeJWT(map[string]any{"exp": float64(time.Now().Add(-time.Minute).Unix()), "of": "the old sign-in"}))
 	var before codexAuth
 	if err := json.Unmarshal(loginOf(t, readLogins(), "codex", "old@example.com").Auth, &before); err != nil {
@@ -249,7 +249,7 @@ func TestAccessOnlyLapseIsOfItsToken(t *testing.T) {
 // Two requests that find one account's token turned down refresh it once:
 // its refresh token is spent by the first, and the second goes with what
 // that one got.
-func TestTwoRefreshesOfOneAccountAskOnce(t *testing.T) {
+func TestCodexMainTwoRefreshesOfOneAccountAskOnce(t *testing.T) {
 	due := fakeJWT(map[string]any{"exp": float64(time.Now().Add(time.Minute).Unix()), "of": "the old sign-in"})
 	savedCodexAccount(t, due)
 	renew := func() (string, error) {

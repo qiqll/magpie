@@ -71,7 +71,7 @@ func startCodexTokenServer(t *testing.T) *codexTokenServer {
 // request_chatgpt_token_refresh): refused for good on a 400 invalid_grant,
 // the three refresh_token_* codes, or a 401 with OpenAI's code; anything
 // else is a refresh to try again, the sign-in kept.
-func TestCodexRefreshRefusedOnlyByCodexRule(t *testing.T) {
+func TestCodexMainCodexRefreshRefusedOnlyByCodexRule(t *testing.T) {
 	isolate(t)
 	s := startCodexTokenServer(t)
 	for _, c := range []struct {
@@ -115,7 +115,7 @@ func TestCodexRefreshRefusedOnlyByCodexRule(t *testing.T) {
 // A saved account whose refresh OpenAI answered with a 400 that isn't
 // invalid_grant, or a proxy's 401 page, is not signed out: its row says
 // nothing, and the next refresh, the token kept, goes through.
-func TestSavedCodexRefreshHiccupKeepsTheSignIn(t *testing.T) {
+func TestCodexMainSavedCodexRefreshHiccupKeepsTheSignIn(t *testing.T) {
 	home := signIn(t)
 	soon := fakeJWT(map[string]any{"exp": float64(time.Now().Add(time.Minute).Unix()), "who": "old"})
 	codexSavedAccount(t, home, "old@example.com", "acct-old", soon, "r-old")
@@ -156,7 +156,7 @@ func TestSavedCodexRefreshHiccupKeepsTheSignIn(t *testing.T) {
 // A 401 token_revoked whose refresh got no answer, or a 5xx, leaves the
 // account unmarked, so the gateway keeps asking OpenAI, and the next 401
 // refreshes it. Only a refresh refused marks it.
-func TestRevokedCodexRefreshHiccupLeavesItUnmarked(t *testing.T) {
+func TestCodexMainRevokedCodexRefreshHiccupLeavesItUnmarked(t *testing.T) {
 	sent := fakeJWT(map[string]any{"exp": float64(time.Now().Add(240 * time.Hour).Unix()), "who": "old"})
 	savedCodexAccount(t, sent)
 	p, err := Find("codex")
@@ -209,7 +209,7 @@ func TestRevokedCodexRefreshHiccupLeavesItUnmarked(t *testing.T) {
 // Codex's own sign-in answered 401 token_revoked is refreshed where Codex
 // keeps it before it is marked, as Codex does on a 401: magpie marked it
 // without a refresh, and passed over it till its access token ran out.
-func TestRevokedCodexOwnSignInRefreshedFirst(t *testing.T) {
+func TestCodexMainRevokedCodexOwnSignInRefreshedFirst(t *testing.T) {
 	home := signIn(t)
 	resetRevoked()
 	t.Cleanup(resetRevoked)

@@ -301,7 +301,7 @@ func TestHighRiskErrorSplitAfterContent(t *testing.T) {
 	}
 }
 
-func TestLateInvalidPromptKeepsCode(t *testing.T) {
+func TestCodexMainLateInvalidPromptKeepsCode(t *testing.T) {
 	for _, client := range []provider.Protocol{provider.Anthropic, provider.Chat} {
 		t.Run(string(client), func(t *testing.T) {
 			fresh(t)

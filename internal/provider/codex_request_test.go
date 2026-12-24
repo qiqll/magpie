@@ -75,7 +75,7 @@ func TestCodexSignSessionHeaders(t *testing.T) {
 // went as the key: every subagent's thread was its parent's. A Codex is
 // known by what it puts on each turn, not its name, which is the app's in
 // an app; any other agent's request is named by its key, as before.
-func TestCodexSignKeepsCodexsOwnIDs(t *testing.T) {
+func TestCodexMainCodexSignKeepsCodexsOwnIDs(t *testing.T) {
 	signIn(t)
 	p, _ := find(All(), "codex")
 	const install = `"client_metadata":{"x-codex-installation-id":"11111111-2222-3333-4444-555555555555"}`
@@ -254,7 +254,7 @@ func TestCodexBodyLiteGetsNoInstructions(t *testing.T) {
 // went with the prompt again on top, some 3.6K more tokens (sleepy_bin_cat
 // on X). A developer message that isn't Codex's prompt, or one told after
 // the user spoke, still gets Codex's with it.
-func TestCodexBodyPromptInInputGoesOnce(t *testing.T) {
+func TestCodexMainCodexBodyPromptInInputGoesOnce(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CODEX_HOME", dir)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -645,7 +645,7 @@ func TestCodexInputDropsStatusWithID(t *testing.T) {
 // kept, with a message's status beside it; a reasoning item without its
 // encrypted content, or an id with no prefix, goes without, as Codex
 // itself drops an unprefixed one. Another agent's turn keeps no id.
-func TestCodexOwnInputKeepsItsIDs(t *testing.T) {
+func TestCodexMainCodexOwnInputKeepsItsIDs(t *testing.T) {
 	input := `[
 	  {"type":"additional_tools","id":"at_01a2","tools":[]},
 	  {"type":"message","id":"msg_01a2","role":"user","content":[{"type":"input_text","text":"hi"}]},
@@ -769,7 +769,7 @@ func TestCodexBodyKeepsToolChoice(t *testing.T) {
 // A turn's metadata names the model the request asks for, every other byte
 // as Codex wrote it; metadata that names none, or that can't be read, is
 // left alone.
-func TestCodexTurnModel(t *testing.T) {
+func TestCodexMainCodexTurnModel(t *testing.T) {
 	for _, c := range []struct{ meta, model, want string }{
 		{`{"turn_id":"t","model":"group/\u4e00 \"x\"","z":{"model":"kept"}}`, "gpt-6.2-sol", `{"turn_id":"t","model":"gpt-6.2-sol","z":{"model":"kept"}}`},
 		{`{"z":{"model":"kept"}, "a":"\u5de5<&>" , "model" : "group/一","n":1.0}`, "gpt-5.6-sol", `{"z":{"model":"kept"}, "a":"\u5de5<&>" , "model" : "gpt-5.6-sol","n":1.0}`},

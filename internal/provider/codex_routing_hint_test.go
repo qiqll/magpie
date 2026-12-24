@@ -7,7 +7,7 @@ import (
 
 // CodexRoutingHint says what Codex's build_routing_hint_header would for
 // the body that goes, in place of whatever the request carried.
-func TestCodexRoutingHint(t *testing.T) {
+func TestCodexMainCodexRoutingHint(t *testing.T) {
 	for _, c := range []struct {
 		body, guardian, had, want string
 	}{

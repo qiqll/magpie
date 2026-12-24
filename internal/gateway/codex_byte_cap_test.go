@@ -173,7 +173,7 @@ func TestByteCapBeforeStreamStaysStatusForOthers(t *testing.T) {
 // "stream disconnected before completion" (GoldenLoaf12h on X).
 // invalid_prompt is the code Codex stops on and shows the message of
 // (codex-api error.rs parse_terminal_provider_error).
-func TestCodexRefusalInStreamStops(t *testing.T) {
+func TestCodexMainCodexRefusalInStreamStops(t *testing.T) {
 	quietFast(t)
 	fresh(t)
 	const said = "agy bridge: this message's images come to 32.0 MB, more than the 30.0 MB agy takes in one request, so it was not sent. The largest is image 1 of 17 (13.8 MB)."

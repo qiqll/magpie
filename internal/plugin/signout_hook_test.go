@@ -88,7 +88,7 @@ func TestSignOutOutlastsRunningHook(t *testing.T) {
 // (a models list spending a rotating refresh token) lands after the sign-in
 // and must not go over it. The next hook reads the new sign-in, and what it
 // saves is kept.
-func TestSignInOutlastsRunningHook(t *testing.T) {
+func TestCodexMainSignInOutlastsRunningHook(t *testing.T) {
 	sandbox(t)
 	hold := filepath.Join(t.TempDir(), "hold")
 	t.Setenv("FAKE_MODELS_HOLD", hold)

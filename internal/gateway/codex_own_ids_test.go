@@ -131,7 +131,7 @@ func twoOfMagpies(t *testing.T) {
 // asked by the model or by a group's name, over HTTP and over the socket.
 // Signed for an account both went as the body's key: a subagent's turn
 // named its parent's thread, and a review's a session of its key's name.
-func TestCodexTurnKeepsItsIDsOnEveryAccount(t *testing.T) {
+func TestCodexMainCodexTurnKeepsItsIDsOnEveryAccount(t *testing.T) {
 	for _, over := range []string{"POST", "socket"} {
 		for _, model := range []string{"gpt-5.5", "mine"} {
 			for _, k := range codexKinds {
@@ -160,7 +160,7 @@ func TestCodexTurnKeepsItsIDsOnEveryAccount(t *testing.T) {
 
 // The same turn on Codex's own socket to magpie, whose handshake names the
 // ids, and a compaction asked of the backend's own route for one.
-func TestCodexSocketAndCompactKeepTheIDs(t *testing.T) {
+func TestCodexMainCodexSocketAndCompactKeepTheIDs(t *testing.T) {
 	for _, over := range []string{"POST", "socket"} {
 		t.Run("Codex's socket, sent on over "+over, func(t *testing.T) {
 			twoOfMagpies(t)
@@ -204,7 +204,7 @@ func TestCodexSocketAndCompactKeepTheIDs(t *testing.T) {
 // Another agent's request on the same accounts is named by its key, or by
 // one from how its conversation starts, whatever session it names itself:
 // the ChatGPT backend finds its cached prompt by that (#1473).
-func TestOtherAgentsTurnNamedByItsKey(t *testing.T) {
+func TestCodexMainOtherAgentsTurnNamedByItsKey(t *testing.T) {
 	twoOfMagpies(t)
 	heard := idsBackend(t)
 	req := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(
@@ -222,7 +222,7 @@ func TestOtherAgentsTurnNamedByItsKey(t *testing.T) {
 // A ChatGPT API account (#933) is asked on OpenAI's API, which gets none of
 // Codex's headers but the session and the thread: a subagent's thread there
 // is its own too. Another agent's go as its key.
-func TestChatGPTAPIKeepsCodexsIDs(t *testing.T) {
+func TestCodexMainChatGPTAPIKeepsCodexsIDs(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)

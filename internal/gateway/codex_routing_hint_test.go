@@ -14,7 +14,7 @@ import (
 // way, and sent none at all on a turn of a Codex that reaches magpie as its
 // own provider. Every turn to the backend now says the model and tier its
 // body goes at, and none for the guardian's reviews, as Codex.
-func TestCodexRoutingHintSaysWhatGoes(t *testing.T) {
+func TestCodexMainCodexRoutingHintSaysWhatGoes(t *testing.T) {
 	codexSignedIn(t, "spare@example.com")
 	heard := metaBackend(t)
 	s := New()

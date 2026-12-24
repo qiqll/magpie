@@ -18,7 +18,7 @@ import (
 // other agents, Codex itself never signed in). It is renewed in magpie's
 // own copy, nothing written where Codex keeps its sign-in, and one with no
 // refresh token is never the one serving.
-func TestCodexSavedStandInWithoutLocalLogin(t *testing.T) {
+func TestCodexMainCodexSavedStandInWithoutLocalLogin(t *testing.T) {
 	isolate(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -143,7 +143,7 @@ func TestCodexSavedStandInWithoutLocalLogin(t *testing.T) {
 // A saved account the user marked banned or disabled in magpie is never
 // the one serving Codex while it is signed out: a healthy account on
 // beside it serves, and with only those none does (and signed out is said).
-func TestCodexSavedStandInSkipsUnusable(t *testing.T) {
+func TestCodexMainCodexSavedStandInSkipsUnusable(t *testing.T) {
 	isolate(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)

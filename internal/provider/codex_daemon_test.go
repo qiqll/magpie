@@ -729,7 +729,7 @@ func TestStopIdleCodexDaemon(t *testing.T) {
 // folder: codex reads the folder it starts in, and on macOS a command that
 // answers for itself waits on a consent prompt nobody sees when that folder
 // is on a removable drive (a restart run from a folder on one hung so).
-func TestCodexDaemonCommandRunsInItsHome(t *testing.T) {
+func TestCodexMainCodexDaemonCommandRunsInItsHome(t *testing.T) {
 	fakeCodex(t, 0)
 	home := t.TempDir()
 	for _, verb := range []string{"restart", "stop"} {

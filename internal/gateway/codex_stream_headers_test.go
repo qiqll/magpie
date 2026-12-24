@@ -18,7 +18,7 @@ import (
 // client buffered the whole SSE stream and answered 502 "the reply was
 // neither a stream nor a response" (WaiooT on X). Cache-Control and
 // X-Accel-Buffering keep intermediate proxies from buffering it too.
-func TestCodexUpstreamStreamHeaders(t *testing.T) {
+func TestCodexMainCodexUpstreamStreamHeaders(t *testing.T) {
 	o := &overloadedBackend{replies: []reply{
 		{529, "application/json", overloadedStatus},
 		{529, "application/json", overloadedStatus},
@@ -47,7 +47,7 @@ func TestCodexUpstreamStreamHeaders(t *testing.T) {
 
 // A backend that says its own Cache-Control and X-Accel-Buffering keeps
 // them: only an unset one is filled in.
-func TestCodexUpstreamStreamHeadersKeepsUpstreams(t *testing.T) {
+func TestCodexMainCodexUpstreamStreamHeadersKeepsUpstreams(t *testing.T) {
 	codexSignedIn(t)
 	var n int
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

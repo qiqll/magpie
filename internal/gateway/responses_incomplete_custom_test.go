@@ -9,7 +9,7 @@ import (
 // #10476: a failed or truncated translated Responses stream must not emit
 // custom_tool_call_input.done or output_item.done (completed) for a custom
 // tool whose JSON argument wrapper is still incomplete.
-func TestResponsesEncoderDropsIncompleteCustomToolOnFailure(t *testing.T) {
+func TestCodexMainResponsesEncoderDropsIncompleteCustomToolOnFailure(t *testing.T) {
 	named := map[string]nsTool{"apply_patch": {Name: "apply_patch", Custom: true}}
 	run := func(events []Event, finish bool) string {
 		rec := httptest.NewRecorder()

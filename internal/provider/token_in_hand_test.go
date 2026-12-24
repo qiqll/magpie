@@ -71,7 +71,7 @@ func holdCodexRefresh(t *testing.T, during func()) *codexRefreshHeld {
 // the test likes. A request of another saved account goes with the token
 // it has meanwhile: each waited for the lock of the refresh, one for all
 // the accounts, before it was routed (#11204).
-func TestTokenWithTimeLeftWaitsForNoRefresh(t *testing.T) {
+func TestCodexMainTokenWithTimeLeftWaitsForNoRefresh(t *testing.T) {
 	home := signIn(t) // me@example.com, acct-1
 	good := fakeJWT(map[string]any{"exp": float64(time.Now().Add(time.Hour).Unix()), "of": "good"})
 	due := fakeJWT(map[string]any{"exp": float64(time.Now().Add(time.Minute).Unix()), "of": "the one refreshed"})
@@ -135,7 +135,7 @@ func TestTokenWithTimeLeftWaitsForNoRefresh(t *testing.T) {
 // Codex's own account likewise: a token with time left is taken with no
 // lock, so a refresh of it that is out (in this magpie, or another holding
 // the lock's file) keeps no request waiting.
-func TestCodexTokenWithTimeLeftTakesNoLock(t *testing.T) {
+func TestCodexMainCodexTokenWithTimeLeftTakesNoLock(t *testing.T) {
 	signIn(t)
 	done := make(chan struct{})
 	codexMu.Lock() // a refresh is out
@@ -158,7 +158,7 @@ func TestCodexTokenWithTimeLeftTakesNoLock(t *testing.T) {
 // asked for afresh and one the backend turned down go through the refresh,
 // a kept access token is left to renewSaved, and an account signed out has
 // none.
-func TestTokenInHandIsOnlyAGoodOne(t *testing.T) {
+func TestCodexMainTokenInHandIsOnlyAGoodOne(t *testing.T) {
 	home := signIn(t)
 	good := fakeJWT(map[string]any{"exp": float64(time.Now().Add(time.Hour).Unix()), "of": "good"})
 	due := fakeJWT(map[string]any{"exp": float64(time.Now().Add(time.Minute).Unix()), "of": "due"})

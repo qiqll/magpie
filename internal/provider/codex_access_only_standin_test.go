@@ -14,14 +14,14 @@ import (
 	"time"
 )
 
-// TestCodexAccessOnlyStandInWithoutLocalLogin (#6141): a gateway with no local
+// TestCodexMainCodexAccessOnlyStandInWithoutLocalLogin (#6141): a gateway with no local
 // Codex sign-in (~/.codex/auth.json absent) must still offer the codex provider
 // backed by an imported, enabled access-only ChatGPT account, sign/renew via
 // savedLoginToken/renewSavedLoginFrom with zero OAuth refresh calls and without
 // creating ~/.codex/auth.json, omit the signed-out exclusion, and avoid
 // duplicating the stand-in entry in AlsoOn while still including additional
 // enabled saved accounts.
-func TestCodexAccessOnlyStandInWithoutLocalLogin(t *testing.T) {
+func TestCodexMainCodexAccessOnlyStandInWithoutLocalLogin(t *testing.T) {
 	isolate(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
