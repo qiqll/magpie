@@ -274,6 +274,15 @@ func TestChatGPTAPIKeepsCodexsIDs(t *testing.T) {
 			t.Errorf("%s %q sent to OpenAI's API", k, v)
 		}
 	}
+	// a Codex turn whose body names no installation: known by its turn
+	// headers alone, its thread still its own
+	h = codexKindHeaders("collab_spawn", "th-child")
+	h.Set("Authorization", "Bearer "+TokenFor("codex"))
+	h.Del("chatgpt-account-id")
+	got = ask("/v1/responses", h, `{"model":"chatgpt-api/gpt-5.5","stream":true,"prompt_cache_key":"th-parent","input":`+userHi+`}`)
+	if s, th := got.Get("session-id"), got.Get("thread-id"); s != "th-parent" || th != "th-child" {
+		t.Errorf("Codex's subagent with no installation id went as session %q thread %q", s, th)
+	}
 	other := http.Header{}
 	other.Set("Authorization", "Bearer "+TokenFor("opencode"))
 	other.Set("session-id", "its-session")

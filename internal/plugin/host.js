@@ -1089,6 +1089,8 @@ function readAuth() {
 // change.
 function authCopy(key) {
   const all = readAuth()
+  const s = scope.getStore()
+  if (s && s.key === key) s.signIns = signInsOf(key) // what it saves next is of this one
   const v = key === undefined ? all : all[key]
   return v === undefined ? undefined : structuredClone(v)
 }
@@ -1265,9 +1267,19 @@ function changeAuth(change) {
   return run
 }
 
+// signIns counts the sign-ins this host saved at each account's key: one
+// made while a hook runs is newer than the one the hook read, and stays
+// when the hook saves the token it renewed from the old one (auth.set).
+// Told by counting, not by comparing tokens: two hooks of one account
+// that both renew go on saving over each other, the last one kept.
+const signIns = new Map()
+const signInsOf = (key) => signIns.get(key) ?? 0
+const signedIn = (key) => signIns.set(key, signInsOf(key) + 1)
+
 async function setAuth(key, info) {
   await changeAuth((all) => {
     all[key] = info
+    signedIn(key)
   })
   forgetAccount(key)
   send({ event: "auth", provider: providerOf(key), account: key })
@@ -1335,7 +1347,9 @@ function newKey(provider) {
 
 // inScope runs fn for provider's account key. had is whether the account
 // was signed in as fn began: a hook's auth.set for one signed out while it
-// ran (a models list spending a rotating token) doesn't sign it in again.
+// ran (a models list spending a rotating token) doesn't sign it in again,
+// and one for an account signed in to again since the hook read it doesn't
+// go over the new sign-in (signIns).
 // A sign-in's steps (signIn) save whatever they are given, but those of
 // one to a new account only (fresh, saveNew) save nothing themselves
 // while fresh.on: until it is saved, in what it starts too (a timer that
@@ -1350,7 +1364,7 @@ function inScope(provider, key, fn, signIn = false, fresh = false, keep = undefi
       had = key in readAuth()
     } catch {}
   }
-  return scope.run({ provider, key, had, fresh, keep }, fn)
+  return scope.run({ provider, key, had, fresh, keep, signIns: signInsOf(key) }, fn)
 }
 
 // kept is whether key is one keep names, magpie's list of the accounts an
@@ -1440,6 +1454,7 @@ async function settle(provider, key, keep, prior) {
       const renamed = renamedBy(now, was)
       all[k] = renamed && typeof was.accountId === "string" && was.accountId ? { ...now, accountId: was.accountId } : now
       delete all[key]
+      signedIn(k)
       return k
     }
     return false
@@ -1491,8 +1506,9 @@ function makeClient() {
           const s = scope.getStore()
           const had = s?.provider === id && s.had
           const wrote = await changeAuth((all) => {
-            // signed out while the hook ran: it stays signed out
-            if (had && !(key in all)) return false
+            // signed out while the hook ran: it stays signed out; and
+            // signed in to again, it keeps the new sign-in
+            if (had && (!(key in all) || signInsOf(key) !== s.signIns)) return false
             // the owner's sign-in writes no account an area owns (T-228)
             if (key in all && kept(s?.keep, key)) return false
             if (JSON.stringify(all[key]) === JSON.stringify(body)) return false

@@ -11,6 +11,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -148,4 +151,116 @@ func TestSavedCodexRefreshHiccupKeepsTheSignIn(t *testing.T) {
 			t.Fatalf("the account was marked lapsed after a refresh went through: %q", l.Lapsed)
 		}
 	}
+}
+
+// A 401 token_revoked whose refresh got no answer, or a 5xx, leaves the
+// account unmarked, so the gateway keeps asking OpenAI, and the next 401
+// refreshes it. Only a refresh refused marks it.
+func TestRevokedCodexRefreshHiccupLeavesItUnmarked(t *testing.T) {
+	sent := fakeJWT(map[string]any{"exp": float64(time.Now().Add(240 * time.Hour).Unix()), "who": "old"})
+	savedCodexAccount(t, sent)
+	p, err := Find("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	also := p.AlsoOn()
+	if len(also) != 1 || also[0].Account.User != "old@example.com" {
+		t.Fatalf("not the saved account: %+v", also)
+	}
+	a := also[0].Account
+	s := startCodexTokenServer(t)
+	ctx := context.Background()
+
+	s.set(http.StatusServiceUnavailable, `upstream connect error`)
+	NoteRevokedSignIn(ctx, a, revokedReq(t, sent))
+	if why, ok := RevokedSignIn(a, revokedReq(t, sent)); ok {
+		t.Fatalf("its refresh unanswered, the account is marked: %q", why)
+	}
+	if l := savedCodexLogin(t, "old@example.com"); l.Lapsed != "" || l.Refused != "" {
+		t.Fatalf("its refresh unanswered, said signed out: %+v", l)
+	}
+
+	s.set(http.StatusOK, "")
+	NoteRevokedSignIn(ctx, a, revokedReq(t, sent))
+	if _, ok := RevokedSignIn(a, revokedReq(t, sent)); ok {
+		t.Fatal("refreshed, still marked")
+	}
+	fresh, err := a.token(ctx)
+	if err != nil || fresh == sent {
+		t.Fatalf("the next request goes with %q (%v)", fresh, err)
+	}
+	if got := strings.Join(s.asked(), ","); got != "r-old,r-old" {
+		t.Fatalf("refreshed with %s", got)
+	}
+	// a second 401 for the token sent before the refresh: renewed since,
+	// nothing refreshed again
+	NoteRevokedSignIn(ctx, a, revokedReq(t, sent))
+	if got := len(s.asked()); got != 2 {
+		t.Fatalf("refreshed again for a token renewed already: %v", s.asked())
+	}
+
+	s.set(400, `{"error":"invalid_grant"}`)
+	NoteRevokedSignIn(ctx, a, revokedReq(t, fresh))
+	if _, ok := RevokedSignIn(a, revokedReq(t, fresh)); !ok {
+		t.Fatal("its refresh refused, the account isn't marked")
+	}
+}
+
+// Codex's own sign-in answered 401 token_revoked is refreshed where Codex
+// keeps it before it is marked, as Codex does on a 401: magpie marked it
+// without a refresh, and passed over it till its access token ran out.
+func TestRevokedCodexOwnSignInRefreshedFirst(t *testing.T) {
+	home := signIn(t)
+	resetRevoked()
+	t.Cleanup(resetRevoked)
+	s := startCodexTokenServer(t)
+	p, err := Find("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := p.Account
+	readAuth := func() codexAuth {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(home, ".codex", "auth.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var live codexAuth
+		if err := json.Unmarshal(b, &live); err != nil {
+			t.Fatal(err)
+		}
+		return live
+	}
+	live := readAuth()
+	sent := live.Tokens.AccessToken
+
+	NoteRevokedSignIn(context.Background(), a, revokedReq(t, sent))
+	if _, ok := RevokedSignIn(a, revokedReq(t, sent)); ok {
+		t.Fatal("marked with no refresh tried")
+	}
+	live = readAuth()
+	if live.Tokens.AccessToken == sent || live.Tokens.RefreshToken != "r-2" {
+		t.Fatalf("Codex's sign-in after the refresh: %+v", live.Tokens)
+	}
+	if got := strings.Join(s.asked(), ","); got != "r" {
+		t.Fatalf("refreshed with %s", got)
+	}
+
+	s.set(401, `{"error":{"code":"refresh_token_invalidated"}}`)
+	NoteRevokedSignIn(context.Background(), a, revokedReq(t, live.Tokens.AccessToken))
+	if _, ok := RevokedSignIn(a, revokedReq(t, live.Tokens.AccessToken)); !ok {
+		t.Fatal("its refresh refused, Codex's sign-in isn't marked")
+	}
+}
+
+// savedCodexLogin is the saved ChatGPT account user as the gateway keeps it.
+func savedCodexLogin(t *testing.T, user string) savedLogin {
+	t.Helper()
+	for _, l := range readLogins() {
+		if l.Agent == "codex" && l.User == user {
+			return l
+		}
+	}
+	t.Fatalf("%s isn't saved", user)
+	return savedLogin{}
 }

@@ -139,3 +139,62 @@ func TestCodexSavedStandInWithoutLocalLogin(t *testing.T) {
 		t.Fatalf("Codex's auth.json was written (stat: %v)", err)
 	}
 }
+
+// A saved account the user marked banned or disabled in magpie is never
+// the one serving Codex while it is signed out: a healthy account on
+// beside it serves, and with only those none does (and signed out is said).
+func TestCodexSavedStandInSkipsUnusable(t *testing.T) {
+	isolate(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("CODEX_HOME", "")
+	auth := func(email, acctID, refresh string) json.RawMessage {
+		idTok := fakeJWT(map[string]any{
+			"email": email,
+			"https://api.openai.com/auth": map[string]any{
+				"chatgpt_plan_type":  "plus",
+				"chatgpt_account_id": acctID,
+			},
+		})
+		b, err := json.Marshal(map[string]any{
+			"auth_mode": "chatgpt",
+			"tokens": map[string]any{
+				"id_token":      idTok,
+				"access_token":  fakeJWT(map[string]any{"exp": float64(time.Now().Add(time.Hour).Unix()), "sub": email}),
+				"refresh_token": refresh,
+				"account_id":    acctID,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	banned := savedLogin{Agent: "codex", User: "banned@example.com", On: true, Banned: true, Auth: auth("banned@example.com", "acct-banned", "r-banned")}
+	healthy := savedLogin{Agent: "codex", User: "ok@example.com", On: true, Auth: auth("ok@example.com", "acct-ok", "r-ok")}
+	if err := writeLogins([]savedLogin{banned, healthy}); err != nil {
+		t.Fatal(err)
+	}
+	p, ok := codexAccount(home)
+	if !ok || p.Account == nil || p.Account.User != "ok@example.com" {
+		t.Fatalf("served by %+v, want ok@example.com", p.Account)
+	}
+	// only the banned one: Codex is signed out, as before
+	if err := writeLogins([]savedLogin{banned}); err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := codexAccount(home); ok {
+		t.Fatalf("served by %+v with only a banned account", p.Account)
+	}
+	signedOut := false
+	for _, x := range Excluded() {
+		if x.Agent == "codex" && x.SignedOut {
+			signedOut = true
+		}
+	}
+	if !signedOut {
+		t.Fatal("Codex signed out with only a banned account isn't said")
+	}
+}

@@ -467,7 +467,7 @@ func siwcFresh(ctx context.Context, user string, force bool) (siwcCreds, error) 
 	// alone: signed in to again while the refresh was out, by this magpie
 	// or another, the account keeps that one, which serves who asked
 	sent := c.Refresh
-	keep := func(f func(l *savedLogin)) (newer *siwcCreds, err error) {
+	keep := func(f func(l *savedLogin) error) (newer *siwcCreds, err error) {
 		err = editSideLogin(ChatGPTAPIID, user, func(ls []savedLogin, i int) ([]savedLogin, error) {
 			if n, ok := siwcSaved(ls[i]); ok && n.Refresh != sent {
 				newer = &n
@@ -475,7 +475,9 @@ func siwcFresh(ctx context.Context, user string, force bool) (siwcCreds, error) 
 			if newer != nil || f == nil {
 				return nil, errUnchanged
 			}
-			f(&ls[i])
+			if ferr := f(&ls[i]); ferr != nil {
+				return nil, ferr
+			}
 			return ls, nil
 		})
 		if errors.Is(err, errUnchanged) {
@@ -492,9 +494,15 @@ func siwcFresh(ctx context.Context, user string, force bool) (siwcCreds, error) 
 	dead := errors.As(err, &te) && slices.Contains(siwcDead, te.Code)
 	if err != nil {
 		msg := user + "'s ChatGPT sign-in has expired — sign in again"
-		var mark func(l *savedLogin)
+		var mark func(l *savedLogin) error
 		if dead {
-			mark = func(l *savedLogin) { l.Lapsed = msg }
+			mark = func(l *savedLogin) error {
+				if l.Lapsed == msg {
+					return errUnchanged // said already: nothing to write
+				}
+				l.Lapsed = msg
+				return nil
+			}
 		}
 		newer, keepErr := keep(mark)
 		if newer != nil {
@@ -525,12 +533,13 @@ func siwcFresh(ctx context.Context, user string, force bool) (siwcCreds, error) 
 		return siwcCreds{}, err
 	}
 	lapsed := false
-	newer, err := keep(func(l *savedLogin) {
+	newer, err := keep(func(l *savedLogin) error {
 		lapsed = l.Lapsed != ""
 		l.Auth, l.Lapsed = auth, ""
 		if p := siwcPlan(c); p != "" {
 			l.Plan = p
 		}
+		return nil
 	})
 	if err != nil {
 		return siwcCreds{}, err
@@ -840,7 +849,11 @@ func siwcProvider(l Login) Provider {
 			return err
 		}
 		req.Header.Set("Authorization", "Bearer "+c.Access)
-		if body != nil {
+		if body != nil && (req.Header.Get("Session-Id") == "" || req.Header.Get("Thread-Id") == "") {
+			// a Codex turn's own session and thread (set in forwardOnce)
+			// stay: sessionHeaders would name them by the key, Codex's
+			// thread no longer its parent's when the body names no
+			// installation (sessionHeaders)
 			sessionHeaders(req.Header, body)
 		}
 		return nil

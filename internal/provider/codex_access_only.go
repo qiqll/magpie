@@ -140,16 +140,16 @@ var errAccessOnlyHeld = errors.New("Codex on this computer is signed in to this 
 // with time left before one run out or lapsed: an account kept access
 // token only, which Codex is never signed in to, or one with a refresh
 // token, which magpie renews itself as it does an account on beside
-// Codex's (renewSaved). Never one with no refresh token to renew it by or
-// one Codex keeps in another CODEX_HOME (codexHeldIn): it belongs to that
-// agent. With none, the provider is missing and savedButSignedOut says
-// why, as before.
+// Codex's (renewSaved). Never one with no refresh token to renew it by,
+// one marked banned or disabled here (unusable), or one Codex keeps in
+// another CODEX_HOME (codexHeldIn): it belongs to that agent. With none,
+// the provider is missing and savedButSignedOut says why, as before.
 func codexStandIn(ls []savedLogin) (savedLogin, bool) {
 	now := time.Now()
 	var picked savedLogin
 	best := 0
 	for _, l := range ls {
-		if l.Agent != "codex" || !l.On {
+		if l.Agent != "codex" || !l.On || l.unusable() {
 			continue
 		}
 		var a codexAuth

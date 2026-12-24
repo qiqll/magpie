@@ -566,12 +566,11 @@ func savedRefreshFailedTo(agent, user string, err error, sent ...json.RawMessage
 	msg := user + "'s sign-in has expired — add the account again to use it"
 	marked := false
 	for i := range ls {
-		if ls[i].Agent == agent && strings.EqualFold(ls[i].User, user) && holdsAuth(ls[i], sent...) {
-			marked = marked || ls[i].Lapsed != msg
-			ls[i].Lapsed = msg
+		if ls[i].Agent == agent && strings.EqualFold(ls[i].User, user) && holdsAuth(ls[i], sent...) && ls[i].Lapsed != msg {
+			ls[i].Lapsed, marked = msg, true
 		}
 	}
-	if writeLogins(ls) != nil {
+	if marked && writeLogins(ls) != nil {
 		marked = false
 	}
 	loginsMu.Unlock()
