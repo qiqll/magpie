@@ -129,6 +129,9 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 		// it, as handle's and gemini's do (Jason on Discord: a held Codex
 		// turn showed as no model, "magpie · 0 on")
 		noteAsked(r.Context(), model)
+		// and kept for what Codex is told of the model that ran it
+		// (servedOnlyMoved), whatever magpie puts the turn on below
+		r = withCodexAsked(r, model)
 		// normalize Codex's "fast" word before the configured tier override,
 		// as /v1/responses does (gateway.go)
 		body = fastTier(body)
@@ -672,30 +675,49 @@ func leadFirst(scope, parent string, cands []candidate, pl planned) ([]candidate
 // Only native sealed agent tasks need this guidance. Other encrypted_content
 // fields (including ordinary model history) keep their existing handling.
 func hasSealedAgentMessage(body []byte) bool {
-	var request map[string]json.RawMessage
-	if decodeJSONView(body, &request) != nil {
+	// every item is a slice of the body: with no agent_message in it, as
+	// written or through an escape, no item can be one, and its input
+	// isn't walked (~0.9 ms a 2 MB Codex turn, asked up to three times)
+	if !mayBeAgentMessage(body) {
 		return false
 	}
-	items, isList := inputList(request["input"])
-	if !isList {
+	found := false
+	sealedWalk(body, func(raw []byte) bool {
+		found = mayBeAgentMessage(raw) && sealedAgentItem(raw)
+		return !found
+	})
+	return found
+}
+
+// sealedWalk walks a body's input items for hasSealedAgentMessage; a test
+// counts its walks.
+var sealedWalk = inputItems
+
+// mayBeAgentMessage says raw, an input item, holds agent_message as it is
+// or a \u escape that could write one of its characters (mayEscapeASCII).
+func mayBeAgentMessage(raw []byte) bool {
+	return bytes.Contains(raw, agentMessageBytes) || mayEscapeASCII(raw)
+}
+
+var agentMessageBytes = []byte("agent_message")
+
+// sealedAgentItem says raw, an input item, is an agent message with a
+// native sealed payload.
+func sealedAgentItem(raw []byte) bool {
+	var item struct {
+		Type    string          `json:"type"`
+		Content json.RawMessage `json:"content"`
+	}
+	if decodeJSONView(raw, &item) != nil || item.Type != "agent_message" {
 		return false
 	}
-	for _, raw := range items {
-		var item struct {
-			Type    string          `json:"type"`
-			Content json.RawMessage `json:"content"`
+	for _, content := range elementsOf(trimJSON(item.Content)) {
+		var part struct {
+			Type             string `json:"type"`
+			EncryptedContent string `json:"encrypted_content"`
 		}
-		if decodeJSONView(raw, &item) != nil || item.Type != "agent_message" {
-			continue
-		}
-		for _, content := range elementsOf(trimJSON(item.Content)) {
-			var part struct {
-				Type             string `json:"type"`
-				EncryptedContent string `json:"encrypted_content"`
-			}
-			if decodeJSON(content, &part) == nil && part.Type == "encrypted_content" && nativeSealedAgentPayload.MatchString(part.EncryptedContent) {
-				return true
-			}
+		if decodeJSON(content, &part) == nil && part.Type == "encrypted_content" && nativeSealedAgentPayload.MatchString(part.EncryptedContent) {
+			return true
 		}
 	}
 	return false
@@ -1205,6 +1227,41 @@ func sealedCompact(r *http.Request, model string, body []byte) (writer *provider
 	return nil, "", false
 }
 
+// codexAskedKey is the model Codex asked for, kept on the request before
+// magpie put the turn on any other (withCodexAsked).
+type codexAskedKey struct{}
+
+// withCodexAsked is r noting model as the one Codex asked for, before
+// magpie put the turn on any other.
+func withCodexAsked(r *http.Request, model string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), codexAskedKey{}, model))
+}
+
+// codexAskedOf is the model Codex asked for, "" when not noted.
+func codexAskedOf(ctx context.Context) string {
+	m, _ := ctx.Value(codexAskedKey{}).(string)
+	return m
+}
+
+// withTurnModel is body, a Codex request, with the turn's metadata in its
+// client_metadata naming model (provider.CodexTurnModel), every other byte
+// as it was.
+func withTurnModel(body []byte, model string) []byte {
+	meta := gjson.GetBytes(body, "client_metadata.x-codex-turn-metadata")
+	if meta.Type != gjson.String || meta.Index <= 0 {
+		return body
+	}
+	to := provider.CodexTurnModel(meta.Str, model)
+	if to == meta.Str {
+		return body
+	}
+	raw, err := marshalPlain(to)
+	if err != nil {
+		return body
+	}
+	return slices.Concat(body[:meta.Index], raw, body[meta.Index+len(meta.Raw):])
+}
+
 // withModel is a request body asking for another model; a body of null
 // goes as it came (it was a panic, writing into no map).
 func withModel(body []byte, model string) []byte {
@@ -1329,6 +1386,17 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		// the thread (#7793); keep only the tiers the backend takes,
 		// matching provider.codexBody on /v1/responses
 		body = codexTierTakenOut(body)
+	}
+	// a turn Codex asked on another model, a routing group's name say, and
+	// magpie put on this one: its metadata names the model that goes, as
+	// on an account's. One on the model Codex asked for goes as it came.
+	moved := ""
+	if base == provider.CodexBase {
+		if strings.HasPrefix(rest, "/images/") {
+			moved = modelOf(body) // for a chat on one of magpie's names
+		} else if asked, sent := codexAskedOf(r.Context()), modelOf(body); asked != "" && asked != sent {
+			moved, body = sent, withTurnModel(body, sent)
+		}
 	}
 	u := base + rest
 	if r.URL.RawQuery != "" {
@@ -1560,6 +1628,13 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				return
 			}
 			copyHeaders(req.Header, r.Header)
+			provider.CodexTurnModelHeader(req.Header, rest, moved)
+			if rest == "/responses" && base == provider.CodexBase {
+				// the model and tier the turn goes at, which magpie may
+				// have changed from Codex's (codexTiered,
+				// codexTierTakenOut), as Codex says them
+				provider.CodexRoutingHint(req.Header, body)
+			}
 			if on != nil {
 				// the account's own token and id in place of the sign-in's;
 				// what Codex said it takes back stays as it said it
@@ -1820,10 +1895,21 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				out.Header()[k] = vs
 			}
 		}
-		if hw != nil && res.StatusCode < 400 && res.Header.Get("Content-Type") == "" {
-			// the ChatGPT backend streams without saying so: held as the
-			// stream it is
+		if r.Method == http.MethodPost && rest == "/responses" && streams && base == provider.CodexBase && res.StatusCode < 400 && res.Header.Get("Content-Type") == "" {
+			// the ChatGPT backend (and codexSocket over it) streams without
+			// saying so: keep text/event-stream even without holdWriter
+			// (RetryCount=0, or the final retry with no fallback), or
+			// socketTurnWriter buffers the whole SSE stream and answers 502
+			// (WaiooT on X)
 			out.Header().Set("Content-Type", "text/event-stream")
+		}
+		if res.StatusCode < 400 && strings.Contains(out.Header().Get("Content-Type"), "event-stream") {
+			if out.Header().Get("Cache-Control") == "" {
+				out.Header().Set("Cache-Control", "no-cache")
+			}
+			if out.Header().Get("X-Accel-Buffering") == "" {
+				out.Header().Set("X-Accel-Buffering", "no")
+			}
 		}
 		modelsEtag(out.Header())
 		out.WriteHeader(res.StatusCode)
@@ -3247,7 +3333,7 @@ func codexInputItemChanges(it []byte, magpieModel, native bool) bool {
 
 // turnMetadataHeader is where Codex says what a request is for, as it does
 // in client_metadata's x-codex-turn-metadata too.
-const turnMetadataHeader = "X-Codex-Turn-Metadata"
+const turnMetadataHeader = provider.CodexTurnMetadata
 
 // localCompactionTurn is Codex's turn metadata for a compaction magpie
 // summarises itself, as Codex says it of the summary it asks a provider

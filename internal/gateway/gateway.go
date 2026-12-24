@@ -8212,6 +8212,16 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 			}
 		}
 	}
+	if p.Account != nil && p.Account.Agent == provider.ChatGPTAPIID && codexTurnHeaders(in) {
+		// OpenAI's API gets none of Codex's headers but the two signing
+		// names the conversation in: a subagent's thread is its own there
+		// too, not its parent's (provider.sessionHeaders)
+		for _, k := range []string{"Session-Id", "Thread-Id"} {
+			if v := in.Get(k); v != "" {
+				req.Header.Set(k, v)
+			}
+		}
+	}
 	if p.IsPlugin() {
 		req.Header.Set(provider.ConversationHeader, conversationID(in, body))
 		// the session and subagent the agent named, for a plugin that
@@ -13263,6 +13273,34 @@ func writeErrorSaid(w http.ResponseWriter, proto provider.Protocol, status int, 
 		}
 	}
 	return writeErrorAs(w, proto, status, typ, msg, code, param)
+}
+
+// responsesCodeFor is the code a Responses error event magpie writes
+// names for a failure of status with msg, when the upstream named none of
+// its own: the ones Codex reads (codex-rs codex-api
+// sse/responses_error.rs). server_error, which Codex asks again as a
+// dropped stream, went for every failure, so an overload from an
+// upstream of another protocol was asked again where the same overload
+// relayed was the model at capacity (#9421, #1418). A 400 that is no
+// overflow is invalid_prompt, the code Codex stops on and shows the
+// message of (codex-api error.rs parse_terminal_provider_error): as
+// server_error, Antigravity's refusal of a turn's 32 MB of images reached
+// Codex as a dropped stream, sent again five times and refused each time,
+// "reconnecting 5/5" (GoldenLoaf12h on X).
+func responsesCodeFor(status int, msg string) string {
+	switch {
+	case tooLong(status, msg):
+		return "context_length_exceeded"
+	case saidOverloaded(status, msg):
+		return "server_is_overloaded"
+	case status == http.StatusTooManyRequests:
+		return "rate_limit_exceeded"
+	case status == http.StatusPaymentRequired:
+		return "insufficient_quota"
+	case status == http.StatusBadRequest:
+		return "invalid_prompt"
+	}
+	return "server_error"
 }
 
 // errorTypeFor is the error type an OpenAI- or Anthropic-shaped answer
