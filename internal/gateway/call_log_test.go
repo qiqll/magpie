@@ -29,7 +29,7 @@ func resetCallLogs(t *testing.T) {
 // agent, model, provider, status and how long it took. Before, a gateway
 // with MAGPIE_DEBUG off wrote only failures, so a service's journal and
 // app.log had no trace of the requests it answered (T-401).
-func TestAnsweredCallLogged(t *testing.T) {
+func TestCallLogAnsweredLogged(t *testing.T) {
 	fresh(t)
 	resetCallLogs(t)
 	logs := catchLog(t)
@@ -52,7 +52,7 @@ func TestAnsweredCallLogged(t *testing.T) {
 
 // A failed call still writes its failure line, and not an answered line
 // beside it.
-func TestFailedCallStillLogged(t *testing.T) {
+func TestCallLogFailedStillLogged(t *testing.T) {
 	fresh(t)
 	resetCallLogs(t)
 	logs := catchLog(t)
@@ -79,7 +79,7 @@ func TestFailedCallStillLogged(t *testing.T) {
 // record writes one line for the first of two alike answers, and counts
 // the second into the next; with MAGPIE_DEBUG on it writes the raw debug
 // line alone, as before.
-func TestRecordAnsweredOncePerMinute(t *testing.T) {
+func TestCallLogRecordAnsweredOncePerMinute(t *testing.T) {
 	fresh(t)
 	resetCallLogs(t)
 	logs := catchLog(t)
@@ -101,7 +101,7 @@ func TestRecordAnsweredOncePerMinute(t *testing.T) {
 // The same answer over and over is logged once a minute, with how many
 // times it came in between, as a failure is, so a client asking in a loop
 // can't fill the log.
-func TestAnsweredCallLineOncePerMinute(t *testing.T) {
+func TestCallLogAnsweredLineOncePerMinute(t *testing.T) {
 	resetCallLogs(t)
 	c := Call{Agent: "logtest", Model: "answered-m", Provider: "logp", Status: 200, Millis: 1200}
 	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
