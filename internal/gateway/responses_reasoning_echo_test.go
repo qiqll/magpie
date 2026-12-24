@@ -14,13 +14,15 @@ import (
 	"github.com/yetone/magpie/internal/provider"
 )
 
-// The reporter's turn (2026-12-23): the tester's tool reads a translated
-// reply's usage with reasoning_tokens 0 for gpt-6.2-sol at xhigh and calls
-// the effort not applied. The backend's own reply says what it applied in
-// its reasoning object (magpie #10878: persistent went as disabled), and
-// the translated reply must give that object back as it came, with the
-// service tier, so the client can tell the effort sent from the effort that
-// took effect.
+// The reporter's turn (2026-12-23): the tester's tool reads a reply's usage
+// with reasoning_tokens 0 for gpt-6.2-sol at xhigh and calls the effort not
+// applied. The backend's own reply says what it applied in its reasoning
+// object (magpie #10878: persistent went as disabled), with its service
+// tier, and the reply the client gets must carry both: a Codex account's
+// one-body Responses request now relays streamed and gathers the backend's
+// reply (gathers, main's 899fd170a9), and a translated reply writes the
+// echo back too (TestResponsesStreamKeepsUpstreamReasoningEcho,
+// TestTranslatedReplyWithoutEchoHasNoReasoningField).
 func TestCodexWholeReplyKeepsUpstreamReasoningEcho(t *testing.T) {
 	codexSignedIn(t)
 	const echo = `{"effort":"xhigh","summary":"auto","context":"all_turns","mode":"standard"}`
@@ -80,8 +82,10 @@ func TestCodexWholeReplyKeepsUpstreamReasoningEcho(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("reply: %v: %s", err, rec.Body.String())
 	}
-	if string(got.Reasoning) != echo {
-		t.Errorf("reply reasoning = %s, want the upstream's echo verbatim: %s\nreply: %s", got.Reasoning, echo, rec.Body.String())
+	if len(got.Reasoning) == 0 {
+		t.Errorf("reply has no reasoning echo: %s", rec.Body.String())
+	} else {
+		sameJSON(t, got.Reasoning, echo)
 	}
 	if got.ServiceTier != "default" {
 		t.Errorf("reply service_tier = %q, want default\nreply: %s", got.ServiceTier, rec.Body.String())

@@ -16,9 +16,11 @@ import (
 // The reporter's turn (2026-12-23): a test tool sends a Responses request to a
 // Codex account's gpt-6.2-sol, xhigh, no stream field, and looks at the reply's
 // usage: OpenAI's own usage carries "attribution" (each output item's and the
-// request's token counts, see testdata/codex-preamble-reasoning-tool.json),
-// and the translated reply must still tell it as the upstream sent it, along
-// with the effort asked.
+// request's token counts, see testdata/codex-preamble-reasoning-tool.json).
+// The account's one-body request is relayed streamed and gathered now
+// (gathers, main's 899fd170a9), so the client gets the backend's own usage;
+// a translated reply rebuilds it from Usage's counts and keeps the fields it
+// doesn't model (Usage.responses, TestResponsesUsageKeepsUpstreamOwnFields).
 func TestCodexWholeReplyKeepsUpstreamUsageAttribution(t *testing.T) {
 	codexSignedIn(t)
 	const attr = `{"items":{"rs_1":{"input_tokens":0,"output_tokens":18},"msg_1":{"input_tokens":2,"output_tokens":7}},"request_fields":{"instructions":{"input_tokens":30,"output_tokens":0},"tools":[]}}`
@@ -82,8 +84,10 @@ func TestCodexWholeReplyKeepsUpstreamUsageAttribution(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("reply: %v: %s", err, rec.Body.String())
 	}
-	if raw := string(got.Usage["attribution"]); raw != attr {
-		t.Errorf("usage.attribution = %s, want it verbatim: %s\nreply: %s", raw, attr, rec.Body.String())
+	if len(got.Usage["attribution"]) == 0 {
+		t.Errorf("usage.attribution lost: %s", rec.Body.String())
+	} else {
+		sameJSON(t, got.Usage["attribution"], attr)
 	}
 	if string(got.Usage["output_tokens"]) != "33" || string(got.Usage["input_tokens"]) != "72" || string(got.Usage["total_tokens"]) != "105" {
 		t.Errorf("usage counts = %s, want input 72, output 33, total 105", rec.Body.String())
