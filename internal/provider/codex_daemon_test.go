@@ -724,3 +724,30 @@ func TestStopIdleCodexDaemon(t *testing.T) {
 		t.Fatalf("no daemon: stopped %t, %v", stopped, err)
 	}
 }
+
+// A daemon command runs in the CODEX_HOME it is for, never in magpie's own
+// folder: codex reads the folder it starts in, and on macOS a command that
+// answers for itself waits on a consent prompt nobody sees when that folder
+// is on a removable drive (a restart run from a folder on one hung so).
+func TestCodexDaemonCommandRunsInItsHome(t *testing.T) {
+	fakeCodex(t, 0)
+	home := t.TempDir()
+	for _, verb := range []string{"restart", "stop"} {
+		cmd, err := codexDaemonCommand(context.Background(), home, verb)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cmd.Dir != home {
+			t.Errorf("%s runs in %q, want %q", verb, cmd.Dir, home)
+		}
+	}
+	// a folder that isn't there yet: the root, never magpie's own
+	missing := filepath.Join(t.TempDir(), "not-there")
+	cmd, err := codexDaemonCommand(context.Background(), missing, "restart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.Dir != "/" {
+		t.Errorf("missing home: runs in %q, want /", cmd.Dir)
+	}
+}
