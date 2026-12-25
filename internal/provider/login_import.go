@@ -47,6 +47,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/settings"
 )
 
@@ -398,6 +399,12 @@ func ImportLoginsWith(ctx context.Context, agent string, files []string, accessO
 	}
 	if agent != "codex" && agent != "claude" {
 		return nil, fmt.Errorf("accounts can't be imported for %s", agent)
+	}
+	if netproxy.Choice(ctx) == "" {
+		// no proxy picked for this import (the window's, the command line's):
+		// the checks with the vendor go through the subscription's proxy, as
+		// the account's requests will (#1663)
+		ctx = Via(ctx, agent)
 	}
 	var all []loginImport
 	for i, f := range files {

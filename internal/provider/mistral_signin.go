@@ -41,6 +41,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/redact"
 )
 
@@ -131,6 +132,11 @@ func mistralBrowserBase() string {
 // to ask MistralSignInState with, and the page the user signs in on, in
 // their own browser. magpie waits on it itself until the page runs out.
 func StartMistralSignIn(ctx context.Context) (id, page string, err error) {
+	if netproxy.Choice(ctx) == "" {
+		// the Vibe key is the mistral provider's: its requests go through
+		// the provider's proxy, so the sign-in's do too
+		ctx = Via(ctx, "mistral")
+	}
 	verifier, challenge := mistralPKCE()
 	code, raw, err := mistralAsk(ctx, http.MethodPost, mistralConsoleAPI+"/vibe/sign-in",
 		map[string]string{"code_challenge": challenge, "code_challenge_method": "S256"})
@@ -158,7 +164,7 @@ func StartMistralSignIn(ctx context.Context) (id, page string, err error) {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	id = base64.RawURLEncoding.EncodeToString(b)
-	wait, cancel := context.WithTimeout(context.Background(), life)
+	wait, cancel := context.WithTimeout(context.WithoutCancel(ctx), life)
 	f := &mistralFlow{state: "pending", cancel: cancel}
 	mistralFlows.Lock()
 	mistralFlows.m[id] = f

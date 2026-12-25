@@ -92,8 +92,11 @@ func writeClaudeProxyRecord(m map[string]string) error {
 // through, as an address its env takes; "" for none of magpie's. Only
 // while the subscription has a proxy for one of its accounts: without
 // one, every account goes the same way, and the subscription's proxy alone
-// was never Claude Code's. A SOCKS proxy is left out: Claude Code takes
-// http:// and https:// ones only.
+// was never Claude Code's. A SOCKS proxy is bridged on loopback, as the
+// runs magpie starts are (netproxy.EnvForBunWith): Claude Code takes only
+// http:// and https:// ones, and left unbridged it went direct. An
+// account proxy that can't be read or bridged goes nowhere (DeadProxy),
+// never direct.
 func claudeAccountProxy(user string) string {
 	s, ok := storedPicks("claude")
 	if !ok || len(s.AccountProxies) == 0 || user == "" {
@@ -110,11 +113,20 @@ func claudeAccountProxy(user string) string {
 		return netproxy.DeadProxy
 	}
 	if err != nil || u.Host == "" {
-		return ""
+		log.Printf("claude: %s's proxy %s can't be read; Claude Code is sent nowhere", user, netproxy.Redact(v))
+		return netproxy.DeadProxy
 	}
 	if netproxy.IsSOCKS(u) {
-		log.Printf("claude: %s's proxy %s is SOCKS, which Claude Code can't use; its sessions go the way they did", user, netproxy.Redact(v))
-		return ""
+		// Claude Code takes only http:// and https:// proxies (#2651): a
+		// SOCKS one is bridged on loopback, as its runs are, so its
+		// sessions never go direct
+		a, err := netproxy.Bridge(u)
+		if err != nil {
+			log.Printf("claude: %s's proxy %s is SOCKS and magpie's bridge to it didn't start (%v); Claude Code is sent nowhere", user, netproxy.Redact(v), err)
+			return netproxy.DeadProxy
+		}
+		log.Printf("claude: %s's proxy %s is SOCKS; Claude Code goes through magpie's bridge at %s", user, netproxy.Redact(v), a)
+		return a
 	}
 	return u.String()
 }

@@ -153,28 +153,47 @@ func TestClaudeAccountProxyEditedByTheUserStays(t *testing.T) {
 }
 
 // The subscription's proxy is the way of an account without its own, once
-// any account has one; "direct" and a SOCKS proxy, which Claude Code can't
-// use, write none.
+// any account has one; "direct" writes none. A SOCKS proxy, which Claude
+// Code can't use, is bridged on loopback; one that can't be read or
+// bridged goes nowhere, never direct.
 func TestClaudeAccountProxyChoice(t *testing.T) {
 	claudeTwoAccounts(t)
 	for _, c := range []struct {
-		name string
-		p    Provider
-		user string
-		want string
+		name    string
+		p       Provider
+		user    string
+		want    string
+		bridged bool
 	}{
-		{"no account has one", Provider{ID: "claude", Proxy: "http://sub:1"}, "a@example.com", ""},
-		{"the subscription's", Provider{ID: "claude", Proxy: "http://sub:1", AccountProxies: map[string]string{"b@example.com": "http://b:2"}}, "a@example.com", "http://sub:1"},
-		{"its own", Provider{ID: "claude", Proxy: "http://sub:1", AccountProxies: map[string]string{"b@example.com": "http://b:2"}}, "B@example.com", "http://b:2"},
-		{"direct", Provider{ID: "claude", Proxy: "http://sub:1", AccountProxies: map[string]string{"b@example.com": "direct"}}, "b@example.com", ""},
-		{"socks", Provider{ID: "claude", AccountProxies: map[string]string{"b@example.com": "socks5://127.0.0.1:1080"}}, "b@example.com", ""},
+		{"no account has one", Provider{ID: "claude", Proxy: "http://sub:1"}, "a@example.com", "", false},
+		{"the subscription's", Provider{ID: "claude", Proxy: "http://sub:1", AccountProxies: map[string]string{"b@example.com": "http://b:2"}}, "a@example.com", "http://sub:1", false},
+		{"its own", Provider{ID: "claude", Proxy: "http://sub:1", AccountProxies: map[string]string{"b@example.com": "http://b:2"}}, "B@example.com", "http://b:2", false},
+		{"direct", Provider{ID: "claude", Proxy: "http://sub:1", AccountProxies: map[string]string{"b@example.com": "direct"}}, "b@example.com", "", false},
+		{"socks", Provider{ID: "claude", AccountProxies: map[string]string{"b@example.com": "socks5://127.0.0.1:1080"}}, "b@example.com", "", true},
+		{"socks with login", Provider{ID: "claude", AccountProxies: map[string]string{"b@example.com": "socks5://alice:s3cret@127.0.0.1:1080"}}, "b@example.com", "", true},
 	} {
 		if err := Save(c.p); err != nil {
 			t.Fatal(c.name, err)
 		}
-		if got := claudeAccountProxy(c.user); got != c.want {
+		got := claudeAccountProxy(c.user)
+		if c.bridged {
+			if !netproxy.Bridged(got) || !strings.HasPrefix(got, "http://127.0.0.1:") {
+				t.Errorf("%s: %q, want an HTTP bridge on loopback", c.name, got)
+			}
+			if strings.Contains(got, "alice") || strings.Contains(got, "s3cret") {
+				t.Errorf("%s: %q carries the proxy's login", c.name, got)
+			}
+			continue
+		}
+		if got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
+	}
+	// one written past the editor's check, or synced from another magpie:
+	// it can't be read, so Claude Code is sent nowhere, never direct
+	setProxies(t, "claude", "", map[string]string{"b@example.com": "socks5://"})
+	if got := claudeAccountProxy("b@example.com"); got != netproxy.DeadProxy {
+		t.Errorf("unreadable: %q, want the dead proxy", got)
 	}
 }
 
@@ -222,9 +241,9 @@ func TestClaudeAccountProxyLogsNoCredentials(t *testing.T) {
 		{"alice:s3cret@10.0.0.9:8080", "http://alice:s3cret@10.0.0.9:8080", "http://10.0.0.9:8080"},
 		{"http://ali%40ce:s3%3Acr%2Fet@10.0.0.9:8080", "http://ali%40ce:s3%3Acr%2Fet@10.0.0.9:8080", "http://10.0.0.9:8080"},
 		{"http://alice@10.0.0.9:8080", "http://alice@10.0.0.9:8080", "http://10.0.0.9:8080"},
-		{"socks5://alice:s3cret@127.0.0.1:1080", "", "socks5://127.0.0.1:1080"},
-		{"socks5h://ali%40ce:s3%40cret@127.0.0.1:1080", "", "socks5h://127.0.0.1:1080"},
-		{"socks5://alice@127.0.0.1:1080", "", "socks5://127.0.0.1:1080"},
+		{"socks5://alice:s3cret@127.0.0.1:1080", "<bridge>", "socks5://127.0.0.1:1080"},
+		{"socks5h://ali%40ce:s3%40cret@127.0.0.1:1080", "<bridge>", "socks5h://127.0.0.1:1080"},
+		{"socks5://alice@127.0.0.1:1080", "<bridge>", "socks5://127.0.0.1:1080"},
 	} {
 		if err := Save(Provider{ID: "claude", AccountProxies: map[string]string{"b@example.com": c.proxy}}); err != nil {
 			t.Fatal(c.proxy, err)
@@ -239,7 +258,16 @@ func TestClaudeAccountProxyLogsNoCredentials(t *testing.T) {
 				t.Errorf("%s: the log shows %q:\n%s", c.proxy, secret, got)
 			}
 		}
-		if v := claudeEnvOf(t, settingsPath, "HTTPS_PROXY"); v != c.env {
+		v := claudeEnvOf(t, settingsPath, "HTTPS_PROXY")
+		if c.env == "<bridge>" {
+			// a SOCKS proxy is bridged on loopback for Claude Code, the
+			// bridge's address without the proxy's login
+			if !netproxy.Bridged(v) || !strings.HasPrefix(v, "http://127.0.0.1:") {
+				t.Errorf("%s: Claude Code's HTTPS_PROXY = %q, want an HTTP bridge on loopback", c.proxy, v)
+			}
+			continue
+		}
+		if v != c.env {
 			t.Errorf("%s: Claude Code's HTTPS_PROXY = %q, want %q", c.proxy, v, c.env)
 		}
 	}

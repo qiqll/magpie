@@ -28,6 +28,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/proc"
 )
 
@@ -393,6 +394,12 @@ func codexDaemonCommand(ctx context.Context, home, verb string) (*exec.Cmd, erro
 	}
 	cmd := proc.CommandContext(ctx, exe, "app-server", "daemon", verb)
 	env := slices.DeleteFunc(codexDaemonEnv(os.Environ()), func(kv string) bool { return strings.HasPrefix(kv, "CODEX_HOME=") })
+	if choice := codexDaemonProxy(home); choice != "" {
+		// the signed-in account's own proxy (else Codex's), not only the
+		// terminal's: the daemon reads that sign-in and asks chatgpt.com
+		// with it (workspace routing discovery, account/read)
+		env = netproxy.EnvWith(netproxy.ForBun(choice), env)
+	}
 	cmd.Env = append(env, "CODEX_HOME="+home)
 	cmd.Stdin = nil // os/exec reads it from the null device
 	// codex reads the folder it starts in before it moves to its own, and
@@ -408,6 +415,19 @@ func codexDaemonCommand(ctx context.Context, home, verb string) (*exec.Cmd, erro
 // daemonProxyVars are the proxy variables Codex reads, as proc.ProxyVars
 // names them for the login shell.
 var daemonProxyVars = []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"}
+
+// codexDaemonProxy is the proxy the daemon for home goes through: the
+// signed-in Codex account's own, else Codex's (ProxyOfLogin), as its
+// requests do; "" when neither names one, and the daemon keeps the login
+// shell's proxy (codexDaemonEnv). Only magpie's own Codex home holds a
+// sign-in it reads.
+func codexDaemonProxy(home string) string {
+	if filepath.Clean(home) != filepath.Clean(codexHome()) {
+		return ""
+	}
+	user, _ := CodexSignedIn()
+	return ProxyOfLogin("codex", user)
+}
 
 // daemonLoginEnv and daemonLoginPath are the login shell's variables and
 // PATH ("" for none); vars so tests can say.

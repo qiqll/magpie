@@ -28,6 +28,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/settings"
 )
 
@@ -200,6 +201,12 @@ func ImportGoogleAccountsWith(ctx context.Context, agent string, files []string,
 	app, ok := googleAppOf(agent)
 	if !ok {
 		return nil, fmt.Errorf("accounts can't be imported for %s", agent)
+	}
+	if netproxy.Choice(ctx) == "" {
+		// no proxy picked for this import (the window's, the command line's):
+		// the checks with Google go through the subscription's proxy, as the
+		// account's requests will (#1663)
+		ctx = Via(ctx, agent)
 	}
 	var all []googleImport
 	for i, f := range files {

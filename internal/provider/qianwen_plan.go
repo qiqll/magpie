@@ -52,6 +52,7 @@ import (
 	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/lastgood"
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/redact"
 )
 
@@ -253,6 +254,11 @@ func qianwenPost(ctx context.Context, u, contentType string, body []byte, bearer
 // waits for the approval itself (QianwenSignInState), until the page runs
 // out.
 func StartQianwenSignIn(ctx context.Context, id string) (string, error) {
+	if netproxy.Choice(ctx) == "" {
+		// the platform's sign-in is the provider's: its requests go through
+		// the provider's proxy, so the sign-in's do too
+		ctx = Via(ctx, id)
+	}
 	clientID := qianwenUUID()
 	verifier, challenge := qianwenPKCE()
 	q := url.Values{"client_id": {clientID}, "code_challenge": {challenge}, "code_challenge_method": {"S256"}}
@@ -281,7 +287,7 @@ func StartQianwenSignIn(ctx context.Context, id string) (string, error) {
 		every = qianwenPoll
 	}
 	every = min(every, qianwenPoll)
-	wait, cancel := context.WithTimeout(context.Background(), life)
+	wait, cancel := context.WithTimeout(context.WithoutCancel(ctx), life)
 	f := &qianwenFlow{url: r.Data.VerificationURL, state: "pending", cancel: cancel}
 	qianwenFlows.Lock()
 	if old := qianwenFlows.m[id]; old != nil && old.cancel != nil {

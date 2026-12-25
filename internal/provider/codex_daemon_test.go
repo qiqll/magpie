@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/proc"
+	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/testenv"
 )
 
@@ -652,6 +654,89 @@ func TestCodexDaemonEnvIsTheTerminals(t *testing.T) {
 	in := []string{"PATH=/usr/bin", "HTTPS_PROXY=http://p:1"}
 	if got := codexDaemonEnv(in); !slices.Equal(got, in) {
 		t.Errorf("env %q, want %q", got, in)
+	}
+}
+
+// The daemon magpie restarts goes through the signed-in Codex account's
+// proxy, else Codex's (ProxyOfLogin), as its requests do: it reads that
+// sign-in and asks chatgpt.com with it. A saved proxy is resolved, a
+// SOCKS one bridged, and one that isn't there or is "direct" leaves no
+// proxy, never the terminal's. Without any, the login shell's stays.
+func TestCodexDaemonTakesTheAccountsProxy(t *testing.T) {
+	home := claudeHome(t)
+	t.Setenv("CODEX_HOME", "")
+	codexSignedIn(t, home)
+	fakeCodex(t, 0)
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
+		t.Setenv(k, "")
+	}
+	daemonLoginEnv = func(k string) string {
+		if k == "HTTPS_PROXY" {
+			return "http://127.0.0.1:7890"
+		}
+		return ""
+	}
+	daemonLoginPath = func() string { return "" }
+	proxyOf := func() string {
+		t.Helper()
+		cmd, err := codexDaemonCommand(context.Background(), codexHome(), "restart")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return envValue(cmd.Env, "HTTPS_PROXY")
+	}
+	// no account or subscription proxy: the login shell's, as before
+	if got := proxyOf(); got != "http://127.0.0.1:7890" {
+		t.Fatalf("no account proxy: HTTPS_PROXY %q, want the login shell's", got)
+	}
+	// the subscription's proxy is the way of an account without its own
+	if err := Save(Provider{ID: "codex", Proxy: "http://127.0.0.1:1082"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := proxyOf(); got != "http://127.0.0.1:1082" {
+		t.Fatalf("subscription's: HTTPS_PROXY %q", got)
+	}
+	// the signed-in account's own
+	if err := Save(Provider{ID: "codex", Proxy: "http://127.0.0.1:1082", AccountProxies: map[string]string{"me@example.com": "http://127.0.0.1:1081"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := proxyOf(); got != "http://127.0.0.1:1081" {
+		t.Fatalf("account's own: HTTPS_PROXY %q", got)
+	}
+	// a saved proxy is resolved to its address
+	s := settings.Load()
+	s.Proxies = []settings.NamedProxy{{ID: "pxd", Name: "D", URL: "10.0.0.9:8080", User: "me", Pass: "pw"}}
+	if err := settings.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(Provider{ID: "codex", AccountProxies: map[string]string{"me@example.com": "@pxd"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := proxyOf(); got != "http://me:pw@10.0.0.9:8080" {
+		t.Fatalf("saved proxy: HTTPS_PROXY %q", got)
+	}
+	// gone from this computer: nowhere, never the terminal's proxy
+	s.Proxies = nil
+	if err := settings.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	if got := proxyOf(); got != netproxy.DeadProxy {
+		t.Fatalf("saved proxy gone: HTTPS_PROXY %q, want the dead proxy", got)
+	}
+	// SOCKS: bridged on loopback, as Codex can't use one (reqwest has no
+	// SOCKS) and the bridge's HTTP one it can
+	if err := Save(Provider{ID: "codex", AccountProxies: map[string]string{"me@example.com": "socks5://127.0.0.1:1080"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := proxyOf(); !netproxy.Bridged(got) || !strings.HasPrefix(got, "http://127.0.0.1:") {
+		t.Fatalf("socks: HTTPS_PROXY %q, want an HTTP bridge on loopback", got)
+	}
+	// direct: no proxy at all, the login shell's dropped
+	if err := Save(Provider{ID: "codex", Proxy: "http://127.0.0.1:1082", AccountProxies: map[string]string{"me@example.com": "direct"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := proxyOf(); got != "" {
+		t.Fatalf("direct: HTTPS_PROXY %q, want none", got)
 	}
 }
 
