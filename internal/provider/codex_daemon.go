@@ -16,6 +16,8 @@ package provider
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -381,6 +383,7 @@ func restartCodexDaemon(ctx context.Context, home string) error {
 		}
 		return errors.New("codex app-server daemon restart: " + err.Error())
 	}
+	writeCodexDaemonProxy(home, codexDaemonProxyEnv(home))
 	return nil
 }
 
@@ -394,7 +397,7 @@ func codexDaemonCommand(ctx context.Context, home, verb string) (*exec.Cmd, erro
 	}
 	cmd := proc.CommandContext(ctx, exe, "app-server", "daemon", verb)
 	env := slices.DeleteFunc(codexDaemonEnv(os.Environ()), func(kv string) bool { return strings.HasPrefix(kv, "CODEX_HOME=") })
-	if choice := codexDaemonProxy(home); choice != "" {
+	if choice := codexDaemonProxyChoice(); choice != "" {
 		// the signed-in account's own proxy (else Codex's), not only the
 		// terminal's: the daemon reads that sign-in and asks chatgpt.com
 		// with it (workspace routing discovery, account/read)
@@ -416,17 +419,78 @@ func codexDaemonCommand(ctx context.Context, home, verb string) (*exec.Cmd, erro
 // names them for the login shell.
 var daemonProxyVars = []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"}
 
-// codexDaemonProxy is the proxy the daemon for home goes through: the
+// codexDaemonProxyChoice is the proxy choice the daemon goes through: the
 // signed-in Codex account's own, else Codex's (ProxyOfLogin), as its
-// requests do; "" when neither names one, and the daemon keeps the login
-// shell's proxy (codexDaemonEnv). Only magpie's own Codex home holds a
-// sign-in it reads.
-func codexDaemonProxy(home string) string {
-	if filepath.Clean(home) != filepath.Clean(codexHome()) {
+// requests do; "direct" when the user chose it; "" when none names one,
+// and the daemon keeps the login shell's proxy (codexDaemonEnv). With the
+// sign-in unreadable and accounts that have proxies of their own, which
+// one Codex is on is unknown: nowhere (DeadProxy), never the terminal's
+// proxy. One that can't be read is nowhere too.
+func codexDaemonProxyChoice() string {
+	choice := ""
+	if user, ok := CodexSignedIn(); ok {
+		choice = ProxyOfLogin("codex", user)
+	} else if p := ProxyOf("codex"); p != "" {
+		choice = p
+	} else if s, ok := storedPicks("codex"); ok && len(s.AccountProxies) > 0 && !CodexAPIKeySignedIn() {
+		choice = netproxy.DeadProxy
+	}
+	if choice == "" || choice == "direct" {
+		return choice
+	}
+	u, err := netproxy.Parse(choice)
+	if err != nil || u.Host == "" {
+		return netproxy.DeadProxy
+	}
+	if netproxy.IsSOCKS(u) {
+		// Codex has no SOCKS: bridged on loopback, or nowhere when the
+		// bridge can't start (ForBun leaves the SOCKS address as it is)
+		if b, err := netproxy.Parse(netproxy.ForBun(choice)); err != nil || netproxy.IsSOCKS(b) {
+			return netproxy.DeadProxy
+		}
+	}
+	return choice
+}
+
+// codexDaemonProxyEnv is the HTTPS_PROXY value the daemon for home is
+// given now, "" when the login shell's stands. It is kept (its digest)
+// when magpie restarts the daemon: a bridge on magpie's loopback changes
+// port with every magpie, and a daemon left on the old one is restarted
+// once magpie is back (codexDaemonProxyChanged).
+func codexDaemonProxyEnv(home string) string {
+	choice := codexDaemonProxyChoice()
+	if choice == "" {
 		return ""
 	}
-	user, _ := CodexSignedIn()
-	return ProxyOfLogin("codex", user)
+	for _, kv := range netproxy.EnvWith(netproxy.ForBun(choice), []string{}) {
+		if v, ok := strings.CutPrefix(kv, "HTTPS_PROXY="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+// codexDaemonProxyPath is where magpie keeps the digest of the proxy env
+// it last gave the daemon of home, beside Codex's config.
+func codexDaemonProxyPath(home string) string { return filepath.Join(home, "magpie-daemon-proxy") }
+
+// writeCodexDaemonProxy records the proxy env the daemon was just
+// restarted with.
+func writeCodexDaemonProxy(home, envValue string) {
+	sum := sha256.Sum256([]byte(envValue))
+	_ = writePrivate(codexDaemonProxyPath(home), []byte(hex.EncodeToString(sum[:])+"\n"))
+}
+
+// codexDaemonProxyChanged says whether the proxy env the daemon of home
+// was last restarted with (a digest, no credentials) isn't the one it
+// would get now: false when none was ever recorded, or none was given.
+func codexDaemonProxyChanged(home string) bool {
+	b, err := os.ReadFile(codexDaemonProxyPath(home))
+	if err != nil {
+		return false
+	}
+	want := sha256.Sum256([]byte(codexDaemonProxyEnv(home)))
+	return strings.TrimSpace(string(b)) != hex.EncodeToString(want[:])
 }
 
 // daemonLoginEnv and daemonLoginPath are the login shell's variables and
@@ -505,6 +569,12 @@ var codexRestarting sync.Mutex
 // be found or timed, or a restart already under way, is left as it is.
 func KeepCodexDaemonCurrent(ctx context.Context, home string, changed time.Time) CodexDaemonCheck {
 	var c CodexDaemonCheck
+	if codexDaemonProxyChanged(home) {
+		// the proxy env magpie last restarted the daemon with isn't the one
+		// it would get now (a bridge on magpie's loopback changes port
+		// with every magpie): a change of what it reads at start
+		changed = time.Now()
+	}
 	if changed.IsZero() || !pidFileBehind(home, changed) {
 		return c
 	}

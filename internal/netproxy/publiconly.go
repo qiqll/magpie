@@ -229,11 +229,11 @@ func dialPublic(ctx context.Context, dial DialFunc, network, addr string) (net.C
 	return nil, last
 }
 
-// refusedProxy is the proxy a child process is given in place of a
+// RefusedProxy is the proxy a child process is given in place of a
 // public-only one whose address isn't public: under .invalid, a name no
 // resolver answers (RFC 6761), so the child's requests fail rather than
 // leave by another way.
-const refusedProxy = "http://proxy-not-public.invalid:9"
+const RefusedProxy = "http://proxy-not-public.invalid:9"
 
 // pinPublic is choice as a child process is given it: when it is
 // public-only, with its host checked public and an http:// or SOCKS one's
@@ -264,11 +264,11 @@ func pinPublic(choice string) (string, error) {
 
 // PinChoice is pinPublic for a child process netproxy doesn't start (the
 // plugin host): a public-only proxy whose address isn't public is a proxy
-// that reaches nothing (refusedProxy), never "" (the global one).
+// that reaches nothing (RefusedProxy), never "" (the global one).
 func PinChoice(choice string) string {
 	p, err := pinPublic(choice)
 	if err != nil {
-		return refusedProxy
+		return RefusedProxy
 	}
 	return p
 }

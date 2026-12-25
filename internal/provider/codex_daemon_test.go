@@ -731,12 +731,60 @@ func TestCodexDaemonTakesTheAccountsProxy(t *testing.T) {
 	if got := proxyOf(); !netproxy.Bridged(got) || !strings.HasPrefix(got, "http://127.0.0.1:") {
 		t.Fatalf("socks: HTTPS_PROXY %q, want an HTTP bridge on loopback", got)
 	}
+	// a value that can't be read (written past the editor, or synced from
+	// another magpie): nowhere, never the terminal's proxy
+	setProxies(t, "codex", "", map[string]string{"me@example.com": "http://[::1"})
+	if got := proxyOf(); got != netproxy.DeadProxy {
+		t.Fatalf("unreadable: HTTPS_PROXY %q, want the dead proxy", got)
+	}
 	// direct: no proxy at all, the login shell's dropped
 	if err := Save(Provider{ID: "codex", Proxy: "http://127.0.0.1:1082", AccountProxies: map[string]string{"me@example.com": "direct"}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := proxyOf(); got != "" {
 		t.Fatalf("direct: HTTPS_PROXY %q, want none", got)
+	}
+	// signed in to no account magpie can name, with accounts that have
+	// proxies of their own: nowhere, never the terminal's proxy
+	if err := Save(Provider{ID: "codex", AccountProxies: map[string]string{"other@example.com": "http://127.0.0.1:1081"}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", t.TempDir()) // Codex signed out
+	if got := proxyOf(); got != netproxy.DeadProxy {
+		t.Fatalf("signed out: HTTPS_PROXY %q, want the dead proxy", got)
+	}
+}
+
+// The proxy env magpie restarts the daemon with is recorded (a digest):
+// when a new magpie would give it another (a bridge on loopback changes
+// port), the daemon is behind and restarts as for a change of config.
+func TestCodexDaemonRestartsWhenItsProxyChanged(t *testing.T) {
+	pid := fakeDaemon(t)
+	out := fakeCodex(t, 0)
+	home, _ := os.UserHomeDir()
+	home = filepath.Join(home, ".codex")
+	listProcesses = func(context.Context) ([]proc.Process, error) {
+		if *pid == 0 {
+			return nil, nil
+		}
+		return []proc.Process{{PID: *pid, Args: home + "/packages/app-server-daemon/releases/0.162.0/bin/codex app-server --listen unix:///x --managed-daemon"}}, nil
+	}
+	ran := func() bool {
+		b, err := os.ReadFile(out + ".args")
+		os.Remove(out + ".args")
+		return err == nil && strings.TrimSpace(string(b)) == "app-server daemon restart"
+	}
+	*pid = 50
+	writeDaemonPID(t, home, `{"pid":50,"processStartTime":"x"}`, time.Now().Add(-time.Hour).Truncate(time.Second))
+	// magpie last restarted it with another proxy
+	writeCodexDaemonProxy(home, "http://127.0.0.1:1")
+	c := KeepCodexDaemonCurrent(context.Background(), home, time.Time{})
+	if !c.Behind || !c.Restarted || c.Err != nil || !ran() {
+		t.Fatalf("proxy changed: %+v", c)
+	}
+	// now the record is the proxy it gets: nothing changed
+	if c := KeepCodexDaemonCurrent(context.Background(), home, time.Time{}); c.Behind || ran() {
+		t.Fatalf("proxy the same: %+v", c)
 	}
 }
 

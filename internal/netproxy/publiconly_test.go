@@ -183,7 +183,7 @@ func TestAreaProxyDialRefusesRebind(t *testing.T) {
 	}
 
 	// a child process is given no proxy that reaches this computer
-	if env := EnvWith(area, []string{"PATH=/bin"}); !hasEnv(env, "HTTPS_PROXY="+refusedProxy) {
+	if env := EnvWith(area, []string{"PATH=/bin"}); !hasEnv(env, "HTTPS_PROXY="+RefusedProxy) {
 		t.Fatalf("a child's env for a rebound proxy: %q", env)
 	}
 	if _, err := EnvForBunWith(area, []string{"PATH=/bin"}, true); !errors.Is(err, ErrNotPublic) {

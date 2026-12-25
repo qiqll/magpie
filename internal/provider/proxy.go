@@ -61,9 +61,9 @@ func (p Provider) Via(ctx context.Context) context.Context {
 func (p Provider) ProxyChoice() string {
 	if p.Account == nil {
 		if v := p.AccountProxies[keyID(p.Key)]; p.Key != "" && v != "" {
-			return v
+			return checkedChoice(v)
 		}
-		return p.Proxy
+		return checkedChoice(p.Proxy)
 	}
 	own, prov := p.AccountProxies, p.Proxy
 	if own == nil && prov == "" {
@@ -72,16 +72,33 @@ func (p Provider) ProxyChoice() string {
 		}
 	}
 	if v := own[accountKey(p.Account.User)]; v != "" {
-		return v
+		return checkedChoice(v)
 	}
-	return prov
+	return checkedChoice(prov)
+}
+
+// checkedChoice is a proxy choice as requests and the CLIs magpie runs
+// take it: a value that can't be read (written past the editor, or synced
+// from another magpie) is netproxy.DeadProxy, so a request meant for a
+// proxy goes nowhere, never direct or through the environment's proxy. A
+// saved proxy (@id) and an area's taken-back IP keep their own words: the
+// first says what it is missing, the second why nothing is sent.
+func checkedChoice(c string) string {
+	c = strings.TrimSpace(c)
+	if c == "" || c == "direct" || c == netproxy.DeadProxy || c == netproxy.IPTakenBack || settings.IsProxyRef(c) {
+		return c
+	}
+	if _, err := netproxy.Parse(c); err != nil {
+		return netproxy.DeadProxy
+	}
+	return c
 }
 
 // ProxyOf is the own proxy of the provider or signed-in account with id,
 // "" when it follows the global one.
 func ProxyOf(id string) string {
 	if s, ok := storedPicks(id); ok {
-		return s.Proxy
+		return checkedChoice(s.Proxy)
 	}
 	return ""
 }
@@ -103,10 +120,10 @@ func proxyOfLoginFrom(id, user string) (proxy, from string) {
 		return "", ""
 	}
 	if v := s.AccountProxies[accountKey(user)]; v != "" {
-		return v, "account"
+		return checkedChoice(v), "account"
 	}
 	if s.Proxy != "" {
-		return s.Proxy, "subscription"
+		return checkedChoice(s.Proxy), "subscription"
 	}
 	return "", ""
 }

@@ -89,22 +89,28 @@ func writeClaudeProxyRecord(m map[string]string) error {
 }
 
 // claudeAccountProxy is the proxy Claude Code signed in to user should go
-// through, as an address its env takes; "" for none of magpie's. Only
-// while the subscription has a proxy for one of its accounts: without
-// one, every account goes the same way, and the subscription's proxy alone
-// was never Claude Code's. A SOCKS proxy is bridged on loopback, as the
-// runs magpie starts are (netproxy.EnvForBunWith): Claude Code takes only
-// http:// and https:// ones, and left unbridged it went direct. An
-// account proxy that can't be read or bridged goes nowhere (DeadProxy),
-// never direct.
+// through, as an address its env takes; "" for none of magpie's. It is
+// the account's own, else the subscription's (ProxyOfLogin), while either
+// names one; none and "direct" write nothing. A SOCKS proxy is one Claude
+// Code can't use, and the loopback bridge that could carry it lives only
+// while magpie runs, while this env outlives it: it goes nowhere
+// (DeadProxy), as does one that can't be read or an area's proxy that
+// isn't at a public address any more. Never direct.
 func claudeAccountProxy(user string) string {
 	s, ok := storedPicks("claude")
-	if !ok || len(s.AccountProxies) == 0 || user == "" {
+	if !ok || user == "" || s.Proxy == "" && len(s.AccountProxies) == 0 {
 		return ""
 	}
 	v := strings.TrimSpace(ProxyOfLogin("claude", user))
 	if v == "" || strings.EqualFold(v, "direct") {
 		return ""
+	}
+	if p := netproxy.PinChoice(v); p == netproxy.RefusedProxy {
+		log.Printf("claude: %s's proxy %s isn't at a public address any more; Claude Code is sent nowhere", user, netproxy.Redact(v))
+		return netproxy.DeadProxy
+	} else if p != v {
+		// an area's proxy, at the address checked public when this ran
+		v = p
 	}
 	u, err := netproxy.Parse(v)
 	if err != nil && (settings.IsProxyRef(v) || v == netproxy.IPTakenBack) {
@@ -117,16 +123,12 @@ func claudeAccountProxy(user string) string {
 		return netproxy.DeadProxy
 	}
 	if netproxy.IsSOCKS(u) {
-		// Claude Code takes only http:// and https:// proxies (#2651): a
-		// SOCKS one is bridged on loopback, as its runs are, so its
-		// sessions never go direct
-		a, err := netproxy.Bridge(u)
-		if err != nil {
-			log.Printf("claude: %s's proxy %s is SOCKS and magpie's bridge to it didn't start (%v); Claude Code is sent nowhere", user, netproxy.Redact(v), err)
-			return netproxy.DeadProxy
-		}
-		log.Printf("claude: %s's proxy %s is SOCKS; Claude Code goes through magpie's bridge at %s", user, netproxy.Redact(v), a)
-		return a
+		// Claude Code takes only http:// and https:// proxies (#2651), and
+		// magpie's bridge to a SOCKS one is on this process's loopback:
+		// gone the moment magpie quits, while this env stays. Nowhere, then,
+		// never direct
+		log.Printf("claude: %s's proxy %s is SOCKS, which Claude Code can't use; its sessions go nowhere (set an HTTP proxy for this account)", user, netproxy.Redact(v))
+		return netproxy.DeadProxy
 	}
 	return u.String()
 }
@@ -246,17 +248,26 @@ func setClaudeProxyEnv(want string) (string, error) {
 // is signed in to now, for a change the switch didn't make: the user's own
 // sign-in in Claude Code, or a proxy picked in the editor.
 func syncClaudeProxyEnvNow() {
-	if s, _ := storedPicks("claude"); len(s.AccountProxies) == 0 {
+	if s, _ := storedPicks("claude"); s.Proxy == "" && len(s.AccountProxies) == 0 {
 		if rec, err := readClaudeProxyRecord(); err == nil && len(rec) == 0 {
 			return // none to write, none written
 		}
 	}
+	ls := Logins("claude")
 	user := ""
-	for _, l := range Logins("claude") {
+	for _, l := range ls {
 		if l.Active && user == "" || l.Uses {
 			// the setup-token it uses over its sign-in, if any
 			user = l.User
 		}
+	}
+	if user == "" && (len(ls) > 0 || settings.AccountDiscoveryOff() || claudeKeychain) {
+		// whose Claude Code is signed in to isn't known: a keychain read
+		// refused, a credential being written, a stand-in account listed
+		// while Claude Code is signed out, or discovery off. What magpie
+		// wrote stays as it is: clearing it would send Claude Code direct.
+		// A sign-in made later syncs at the next look.
+		return
 	}
 	if _, err := SyncClaudeProxyEnv(user); err != nil {
 		log.Printf("claude: writing the account's proxy to settings.json: %v", err)

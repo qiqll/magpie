@@ -400,12 +400,11 @@ func ImportLoginsWith(ctx context.Context, agent string, files []string, accessO
 	if agent != "codex" && agent != "claude" {
 		return nil, fmt.Errorf("accounts can't be imported for %s", agent)
 	}
-	if netproxy.Choice(ctx) == "" {
-		// no proxy picked for this import (the window's, the command line's):
-		// the checks with the vendor go through the subscription's proxy, as
-		// the account's requests will (#1663)
-		ctx = Via(ctx, agent)
-	}
+	// no proxy picked for this import (the window's, the command line's):
+	// each account's checks with the vendor go through the proxy its
+	// requests will (ProxyOfLogin: its own, else the subscription's), as a
+	// sign-in's do (#1663)
+	picked := netproxy.Choice(ctx) != ""
 	var all []loginImport
 	for i, f := range files {
 		es, err := parseLoginImport(agent, f)
@@ -550,6 +549,9 @@ func ImportLoginsWith(ctx context.Context, agent string, files []string, accessO
 			defer func() { <-sem }()
 			c, cancel := context.WithTimeout(ctx, 45*time.Second)
 			defer cancel()
+			if !picked {
+				c = ViaLogin(c, agent, importLoginEmail(agent, e, name))
+			}
 			if accessOnly {
 				out[i] = end(importAccessOnly(c, e, name, kept, o))
 				return
@@ -580,6 +582,24 @@ func ImportLoginsWith(ctx context.Context, agent string, files []string, accessO
 		}
 	}
 	return out, nil
+}
+
+// importLoginEmail is the email an imported account is known by, for its
+// own proxy (ProxyOfLogin): the file's, else its token's, else its name
+// when that is one; "" when none says.
+func importLoginEmail(agent string, e loginImport, name string) string {
+	if e.email != "" {
+		return e.email
+	}
+	if agent == "codex" {
+		if who := codexFileWho(e).email; who != "" {
+			return who
+		}
+	}
+	if strings.Contains(name, "@") {
+		return name
+	}
+	return ""
 }
 
 // importNames gives each account brought in the name the tool it came from

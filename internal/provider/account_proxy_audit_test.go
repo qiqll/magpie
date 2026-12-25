@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/netproxy"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // choiceRecorder wraps a RoundTripper and notes the proxy choice
@@ -79,7 +80,7 @@ func TestImportCodexGoesThroughTheSubscriptionProxy(t *testing.T) {
 		t.Fatalf("without a proxy: %+v %v", rs, err)
 	}
 	if len(dialed()) == 0 {
-		t.Fatalf("without a proxy the refresh was dialed directly")
+		t.Fatalf("without a proxy the refresh reached the vendor without a proxy")
 	}
 	setProxies(t, "codex", proxy.URL, nil)
 	rs, err := ImportLogins(context.Background(), "codex", []string{file})
@@ -121,7 +122,7 @@ func TestImportGeminiGoesThroughTheSubscriptionProxy(t *testing.T) {
 		t.Fatalf("without a proxy: %+v %v", rs, err)
 	}
 	if len(dialed()) == 0 {
-		t.Fatalf("without a proxy the refresh was dialed directly")
+		t.Fatalf("without a proxy the refresh reached the vendor without a proxy")
 	}
 	setProxies(t, "gemini", proxy.URL, nil)
 	rs, err := ImportGoogleAccounts(context.Background(), "gemini", []string{file})
@@ -134,6 +135,7 @@ func TestImportGeminiGoesThroughTheSubscriptionProxy(t *testing.T) {
 // its background poll and its exchange all go through the provider's
 // proxy, as the key's requests will.
 func TestMistralSignInGoesThroughTheProvidersProxy(t *testing.T) {
+	claudeHome(t)
 	f := newFakeMistralConsole(t)
 	f.polls = []string{"pending", "completed"}
 	const proxy = "http://10.0.0.9:8080"
@@ -146,6 +148,7 @@ func TestMistralSignInGoesThroughTheProvidersProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { CancelMistralSignIn(id) })
 	state, why, key := waitMistral(t, id)
 	if state != "done" || key == "" || why != "" {
 		t.Fatalf("got %q %q %q", state, why, key)
@@ -158,6 +161,56 @@ func TestMistralSignInGoesThroughTheProvidersProxy(t *testing.T) {
 		if c != proxy {
 			t.Errorf("request %d went through %q, want the provider's proxy %q", i, c, proxy)
 		}
+	}
+}
+
+// A proxy value that can't be read (written past the editor, or synced
+// from another magpie) is nowhere, never direct or the environment's: the
+// same for a request's choice and a CLI's env.
+func TestUnreadableAccountProxyGoesNowhere(t *testing.T) {
+	claudeHome(t)
+	setProxies(t, "codex", "", map[string]string{"me@example.com": "http://[::1"})
+	if got := ProxyOfLogin("codex", "me@example.com"); got != netproxy.DeadProxy {
+		t.Fatalf("ProxyOfLogin %q, want the dead proxy", got)
+	}
+	p := Provider{ID: "codex", Account: &Account{User: "me@example.com"}}
+	if got := p.ProxyChoice(); got != netproxy.DeadProxy {
+		t.Fatalf("ProxyChoice %q, want the dead proxy", got)
+	}
+	env := netproxy.EnvWith(netproxy.Choice(ViaLogin(context.Background(), "codex", "me@example.com")), []string{"PATH=/bin"})
+	if got := envValue(env, "HTTPS_PROXY"); got != netproxy.DeadProxy {
+		t.Fatalf("CLI env HTTPS_PROXY %q, want the dead proxy", got)
+	}
+	// the subscription's own, unreadable too
+	setProxies(t, "codex", "http://[::1", nil)
+	if got := ProxyOf("codex"); got != netproxy.DeadProxy {
+		t.Fatalf("ProxyOf %q, want the dead proxy", got)
+	}
+}
+
+// While whose Claude Code is signed in to can't be told (account discovery
+// off, a keychain read refused), what magpie wrote to its settings.json
+// stays: clearing it would send Claude Code direct.
+func TestClaudeProxyEnvStaysWhenTheSignInIsUnknown(t *testing.T) {
+	settingsPath := claudeTwoAccounts(t)
+	if err := Save(Provider{ID: "claude", AccountProxies: map[string]string{"b@example.com": "http://10.0.0.9:8080"}}); err != nil {
+		t.Fatal(err)
+	}
+	claudeSwitch(t, "b@example.com")
+	if v := claudeEnvOf(t, settingsPath, "HTTPS_PROXY"); v != "http://10.0.0.9:8080" {
+		t.Fatalf("HTTPS_PROXY = %q, before discovery off", v)
+	}
+	if err := settings.Save(settings.Settings{NoAccountDiscovery: true}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		s := settings.Load()
+		s.NoAccountDiscovery = false
+		_ = settings.Save(s)
+	})
+	syncClaudeProxyEnvNow()
+	if v := claudeEnvOf(t, settingsPath, "HTTPS_PROXY"); v != "http://10.0.0.9:8080" {
+		t.Fatalf("HTTPS_PROXY = %q after the sign-in became unknown, want it kept", v)
 	}
 }
 

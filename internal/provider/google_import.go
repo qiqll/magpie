@@ -202,10 +202,12 @@ func ImportGoogleAccountsWith(ctx context.Context, agent string, files []string,
 	if !ok {
 		return nil, fmt.Errorf("accounts can't be imported for %s", agent)
 	}
-	if netproxy.Choice(ctx) == "" {
+	picked := netproxy.Choice(ctx) != ""
+	if !picked {
 		// no proxy picked for this import (the window's, the command line's):
 		// the checks with Google go through the subscription's proxy, as the
-		// account's requests will (#1663)
+		// account's requests will (#1663); each account's own proxy is asked
+		// for below when the file names it
 		ctx = Via(ctx, agent)
 	}
 	var all []googleImport
@@ -293,6 +295,11 @@ func ImportGoogleAccountsWith(ctx context.Context, agent string, files []string,
 			defer func() { <-sem }()
 			c, cancel := context.WithTimeout(ctx, 45*time.Second)
 			defer cancel()
+			if !picked {
+				// the account's own proxy when the file names it, else the
+				// subscription's (ViaLogin falls back to it)
+				c = ViaLogin(c, agent, e.email)
+			}
 			out[i] = end(importGoogleAccount(c, app, e, name, haveUser, own, o))
 		}()
 	}
